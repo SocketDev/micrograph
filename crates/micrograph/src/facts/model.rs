@@ -627,7 +627,6 @@ impl Rows for Tuples<'_> {
     }
 }
 
-/// Expands covered facts, keeping what it learns across relations.
 pub struct Expander<'d> {
     contexts: Contexts<'d>,
 }

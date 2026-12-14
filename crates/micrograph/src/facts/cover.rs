@@ -1,3 +1,4 @@
+use std::convert::Infallible;
 use std::ops::Range;
 
 use crate::facts::model::{NodeId, Part, Sort, Stored, Table, Tuples, WordId};
@@ -86,7 +87,10 @@ impl<R: Rows> Reach<R> {
     pub fn within(&mut self, group: NodeId, most: usize) -> Option<Vec<NodeId>> {
         let starts: Vec<NodeId> = self.direct_of(group).collect();
         let mut found = Vec::new();
-        let within = self.walk(&starts, self.replaced.rows_of(group), most, &mut found);
+        let replaced = self.replaced.rows_of(group);
+        let Ok(within) = self.walk(&starts, replaced, most, &mut found, |_| {
+            Ok::<(), Infallible>(())
+        });
         self.forget(&found);
         if !within {
             return None;
@@ -97,13 +101,15 @@ impl<R: Rows> Reach<R> {
 
     /// Adds to `found` what `starts` reach, read with the replacements in
     /// rows `replaced`, past what is already seen; false once past `most`.
-    pub fn walk(
+    /// `step` is told the rows each node it leaves from costs.
+    pub fn walk<E>(
         &mut self,
         starts: &[NodeId],
         replaced: Range<usize>,
         most: usize,
         found: &mut Vec<NodeId>,
-    ) -> bool {
+        mut step: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<bool, E> {
         let first = found.len();
         let mut stack = Vec::new();
         let mut push = |node: NodeId, found: &mut Vec<NodeId>, stack: &mut Vec<NodeId>| {
@@ -129,17 +135,18 @@ impl<R: Rows> Reach<R> {
         }
         while let Some(node) = stack.pop() {
             if found.len() - first > most {
-                return false;
+                return Ok(false);
             }
             let children = match self.children.get(node as usize..node as usize + 2) {
                 Some(&[start, end]) => start as usize..end as usize,
                 _ => self.depends_on.rows_of(node),
             };
+            step(1 + children.len())?;
             for at in children {
                 push(self.depends_on.at(1, at), found, &mut stack);
             }
         }
-        found.len() - first <= most
+        Ok(found.len() - first <= most)
     }
 
     pub fn forget(&mut self, found: &[NodeId]) {
@@ -235,7 +242,7 @@ enum Reached {
 /// would cover, so its work stays bounded by the facts stated.
 pub(crate) struct Contexts<'d> {
     reach: Reach<Tuples<'d>>,
-    reached: HashMap<NodeId, Reached>,
+    reached: Option<(NodeId, Reached)>,
     /// The workspace whose members are known, and the bound they were sought within.
     workspace: Option<(u32, usize)>,
     /// The workspace's members by key, each with the dependencies its groups
@@ -259,7 +266,7 @@ impl<'d> Contexts<'d> {
     fn with(reach: Reach<Tuples<'d>>, dependencies: u32) -> Contexts<'d> {
         Contexts {
             reach,
-            reached: HashMap::default(),
+            reached: None,
             workspace: None,
             members: None,
             reaching: vec![0; dependencies as usize],
@@ -277,9 +284,9 @@ impl<'d> Contexts<'d> {
 
     /// Sorted; none if it holds more than `most`.
     fn reach(&mut self, group: NodeId, most: usize) -> Option<&[NodeId]> {
-        let known = match self.reached.get(&group) {
-            Some(Reached::All(_)) => true,
-            Some(&Reached::Over(over)) => over >= most,
+        let known = match &self.reached {
+            Some((known, Reached::All(_))) => *known == group,
+            Some((known, Reached::Over(over))) => *known == group && *over >= most,
             None => false,
         };
         if !known {
@@ -287,10 +294,10 @@ impl<'d> Contexts<'d> {
                 Some(found) => Reached::All(found.into_boxed_slice()),
                 None => Reached::Over(most),
             };
-            self.reached.insert(group, found);
+            self.reached = Some((group, found));
         }
-        match &self.reached[&group] {
-            Reached::All(found) if found.len() <= most => Some(found),
+        match &self.reached {
+            Some((_, Reached::All(found))) if found.len() <= most => Some(found),
             _ => None,
         }
     }

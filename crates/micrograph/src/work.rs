@@ -576,7 +576,10 @@ impl Ticket {
     }
 
     pub fn add(&mut self, more: usize) -> Done<()> {
-        self.resize(self.bytes + more)
+        match self.bytes.checked_add(more) {
+            Some(bytes) => self.resize(bytes),
+            None => error("A count of bytes is past what memory holds"),
+        }
     }
 
     /// Room for `more` entries in `room`, which the ticket counts, counted

@@ -24,6 +24,8 @@ use crate::util::seeded::HashMap;
 use crate::work::{Done, Ticket, Work, error};
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::rc::Rc;
 
 pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
@@ -108,6 +110,7 @@ pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
     };
     let tables = &tables;
     let ticket = RefCell::new(work.ticket());
+    let skipped = RefCell::new(skipped);
     let mut decoded = Tables {
         named: named
             .iter()
@@ -123,6 +126,8 @@ pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
         tables,
         strings: &strings,
         ticket: &ticket,
+        kept: work.ticket(),
+        skipped: &skipped,
     };
     let named_keys: std::collections::HashSet<&str> = decoded
         .named
@@ -137,7 +142,7 @@ pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
                 .split_once('/')
                 .is_some_and(|(predicate, _)| predicate_keys.contains(predicate));
         if !known {
-            skipped.push(Skipped {
+            skipped.borrow_mut().push(Skipped {
                 at: format!("v.{key}").into(),
             });
         }
@@ -160,16 +165,19 @@ pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
                         predicate,
                         relation,
                         Scope {
-                            lists: &mut Lists::default(),
+                            lists: &mut Lists::new(Vec::new(), work.ticket()),
                             positions: None,
+                            work,
+                            path: format!("f.{key}"),
                         },
                     )?;
                     let width = builder.predicates()[predicate as usize].columns.len();
                     for row in rows.chunks_exact(width) {
                         builder.raw(None, predicate, row)?;
                     }
+                    ticket.borrow_mut().release(size_of_val(rows.as_slice()));
                 }
-                None => skipped.push(Skipped {
+                None => skipped.borrow_mut().push(Skipped {
                     at: format!("f.{key}").into(),
                 }),
             }
@@ -191,10 +199,7 @@ pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
                 Some(J::Array(lists)) => lists,
                 Some(_) => return error("contexts are no array"),
             };
-            let mut lists = Lists {
-                decoded: vec![None; lists.len()],
-                texts: lists,
-            };
+            let mut lists = Lists::new(lists, work.ticket());
             let mut relations: Vec<(String, Option<PredicateId>, J)> = graph
                 .into_iter()
                 .map(|(key, relation)| {
@@ -208,7 +213,7 @@ pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
             let mut started = false;
             for (key, predicate, relation) in relations {
                 let Some(predicate) = predicate else {
-                    skipped.push(Skipped {
+                    skipped.borrow_mut().push(Skipped {
                         at: format!("g.{at}.{key}").into(),
                     });
                     continue;
@@ -227,12 +232,15 @@ pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
                     Scope {
                         lists: &mut lists,
                         positions: (!spec).then_some(&mut positions),
+                        work,
+                        path: format!("g.{at}.{key}"),
                     },
                 )?;
                 let width = builder.predicates()[predicate as usize].columns.len();
                 for row in rows.chunks_exact(width) {
                     builder.raw(Some(index), predicate, row)?;
                 }
+                ticket.borrow_mut().release(size_of_val(rows.as_slice()));
                 match predicate {
                     GROUP => groups = Stored::from_rows(width, rows),
                     UNREACHED => unreached = Stored::from_rows(width, rows),
@@ -246,7 +254,7 @@ pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
     drop(terms);
     drop(ticket);
     let mut document = builder.finish(work)?;
-    document.skipped = skipped;
+    document.skipped = skipped.into_inner();
     Ok(document)
 }
 
@@ -269,94 +277,120 @@ fn declare(
     let J::Array(declarations) = declarations else {
         return error("Declarations are no array");
     };
+    let mut parsed: Vec<(&serde_json::Map<String, J>, &str, Vec<usize>)> =
+        Vec::with_capacity(declarations.len());
+    for (at, declaration) in declarations.iter().enumerate() {
+        let J::Object(members) = declaration else {
+            return error(format!("Declaration {at} is no object"));
+        };
+        let Some(name) = members.get("n").and_then(J::as_str) else {
+            return error(format!("Declaration {at} has no name"));
+        };
+        let uses: Vec<usize> = match members.get("u") {
+            None => Vec::new(),
+            Some(J::Array(uses)) => uses
+                .iter()
+                .map(|used| used.as_u64().map(|used| used as usize))
+                .collect::<Option<Vec<usize>>>()
+                .map_or_else(
+                    || error(format!("Declaration {at}'s uses are no indices")),
+                    Ok,
+                )?,
+            Some(_) => return error(format!("Declaration {at}'s uses are no array")),
+        };
+        if uses.iter().any(|&used| used >= declarations.len()) {
+            return error(format!("Declaration {at} uses one out of range"));
+        }
+        parsed.push((members, name, uses));
+    }
+    let mut waiting: Vec<usize> = parsed.iter().map(|(_, _, uses)| uses.len()).collect();
+    let mut users: Vec<Vec<usize>> = vec![Vec::new(); parsed.len()];
+    for (at, (_, _, uses)) in parsed.iter().enumerate() {
+        for &used in uses {
+            users[used].push(at);
+        }
+    }
+    // In the order repeated passes over the file would settle them.
+    let mut pass: BinaryHeap<Reverse<usize>> = (0..parsed.len())
+        .filter(|&at| waiting[at] == 0)
+        .map(Reverse)
+        .collect();
+    let mut next_pass: BinaryHeap<Reverse<usize>> = BinaryHeap::new();
+    let mut settled = 0;
     let mut types: Vec<Option<TypeId>> = vec![None; declarations.len()];
-    let mut done = vec![false; declarations.len()];
     let mut predicates: Vec<Option<(String, Option<PredicateId>)>> = vec![None; declarations.len()];
     loop {
-        let mut progressed = false;
-        for (at, declaration) in declarations.iter().enumerate() {
-            if done[at] {
-                continue;
+        let Some(Reverse(at)) = pass.pop() else {
+            if next_pass.is_empty() {
+                break;
             }
-            let J::Object(members) = declaration else {
-                return error(format!("Declaration {at} is no object"));
-            };
-            let Some(name) = members.get("n").and_then(J::as_str) else {
-                return error(format!("Declaration {at} has no name"));
-            };
-            let uses: Vec<usize> = match members.get("u") {
-                None => Vec::new(),
-                Some(J::Array(uses)) => uses
-                    .iter()
-                    .map(|used| used.as_u64().map(|used| used as usize))
-                    .collect::<Option<Vec<usize>>>()
-                    .map_or_else(
-                        || error(format!("Declaration {at}'s uses are no indices")),
-                        Ok,
-                    )?,
-                Some(_) => return error(format!("Declaration {at}'s uses are no array")),
-            };
-            if uses.iter().any(|&used| used >= declarations.len()) {
-                return error(format!("Declaration {at} uses one out of range"));
-            }
-            if uses.iter().any(|&used| !done[used]) {
-                continue;
-            }
-            let Some(used): Option<Vec<TypeId>> = uses.iter().map(|&used| types[used]).collect()
-            else {
-                if members.contains_key("c") {
-                    predicates[at] = Some((name.to_string(), None));
+            std::mem::swap(&mut pass, &mut next_pass);
+            continue;
+        };
+        settled += 1;
+        for &user in &users[at] {
+            waiting[user] -= 1;
+            if waiting[user] == 0 {
+                match user > at {
+                    true => pass.push(Reverse(user)),
+                    false => next_pass.push(Reverse(user)),
                 }
-                skipped.push(Skipped {
-                    at: format!("e.{at}").into(),
-                });
-                done[at] = true;
-                progressed = true;
-                continue;
+            }
+        }
+        let (members, name, uses) = &parsed[at];
+        let name = *name;
+        let whole = || Skipped {
+            at: format!("e.{at}").into(),
+        };
+        let Some(used): Option<Vec<TypeId>> = uses.iter().map(|&used| types[used]).collect() else {
+            if members.contains_key("c") {
+                predicates[at] = Some((name.to_string(), None));
+            }
+            skipped.push(whole());
+            continue;
+        };
+        if let Some(value) = members.get("v") {
+            let id = builder.declare_type(name, value, &used)?;
+            types[at] = Some(id);
+        } else if let Some(columns) = members.get("c") {
+            let J::Array(columns) = columns else {
+                return error(format!("Declaration {at}'s columns are no array"));
             };
-            if let Some(value) = members.get("v") {
-                let id = builder.declare_type(name, value, &used)?;
-                types[at] = Some(id);
-            } else if let Some(columns) = members.get("c") {
-                let J::Array(columns) = columns else {
-                    return error(format!("Declaration {at}'s columns are no array"));
-                };
-                let mut sorts = Vec::with_capacity(columns.len());
-                let mut known = true;
-                for column in columns {
-                    let ordered: Json = serde_json::from_value(column.clone())
-                        .map_err(|problem| crate::work::Fail::Error(problem.to_string()))?;
-                    match term_sort(&ordered) {
-                        Some(sort) => sorts.push(sort),
-                        None if column.is_object() => {
-                            sorts.push(Sort::Value(builder.compile(column, name, &used)?))
-                        }
-                        None => known = false,
+            let mut sorts = Vec::with_capacity(columns.len());
+            let mut known = true;
+            for column in columns {
+                let ordered: Json = serde_json::from_value(column.clone())
+                    .map_err(|problem| crate::work::Fail::Error(problem.to_string()))?;
+                match term_sort(&ordered) {
+                    Some(sort) => sorts.push(sort),
+                    None if column.is_object() => {
+                        sorts.push(Sort::Value(builder.compile(column, name, &used)?))
                     }
+                    None => known = false,
                 }
-                if known {
-                    predicates[at] =
-                        Some((name.to_string(), Some(builder.declare_sorts(name, sorts)?)));
-                } else {
-                    predicates[at] = Some((name.to_string(), None));
-                    skipped.push(Skipped {
-                        at: format!("e.{at}").into(),
-                    });
-                }
+            }
+            if known {
+                predicates[at] =
+                    Some((name.to_string(), Some(builder.declare_sorts(name, sorts)?)));
             } else {
+                predicates[at] = Some((name.to_string(), None));
+                skipped.push(whole());
+                continue;
+            }
+        } else {
+            skipped.push(whole());
+            continue;
+        }
+        for member in members.keys() {
+            if !["n", "u", "v", "c"].contains(&member.as_str()) {
                 skipped.push(Skipped {
-                    at: format!("e.{at}").into(),
+                    at: format!("e.{at}.{member}").into(),
                 });
             }
-            done[at] = true;
-            progressed = true;
         }
-        if done.iter().all(|&done| done) {
-            break;
-        }
-        if !progressed {
-            return error("Declarations use each other in a cycle");
-        }
+    }
+    if settled < parsed.len() {
+        return error("Declarations use each other in a cycle");
     }
     let mut declared = Declared {
         predicates: predicates.into_iter().flatten().collect(),
@@ -387,6 +421,8 @@ struct Tables<'a> {
     tables: &'a serde_json::Map<String, J>,
     strings: &'a [String],
     ticket: &'a RefCell<Ticket>,
+    kept: Ticket,
+    skipped: &'a RefCell<Vec<Skipped>>,
 }
 
 /// Nodes and workspaces renumbered densely, so a huge number in a file costs nothing.
@@ -445,6 +481,7 @@ impl Tables<'_> {
             self.named[at].value_type.clone(),
         );
         let ids: Rc<[u32]> = self.decode(values, &key, &value_type)?.into();
+        self.kept.add(size_of_val(&*ids))?;
         self.named[at].ids = Some(ids.clone());
         Ok(ids)
     }
@@ -454,7 +491,7 @@ impl Tables<'_> {
         let Some(column) = tables.get(key) else {
             return error(format!("No value table {key}"));
         };
-        self.column(values, value_type, column, None)
+        self.column(values, value_type, column, None, format!("v.{key}"))
     }
 
     fn column(
@@ -463,8 +500,9 @@ impl Tables<'_> {
         value_type: &Type,
         column: &J,
         count: Option<usize>,
+        path: String,
     ) -> Done<Vec<ValueId>> {
-        let (strings, ticket) = (self.strings, self.ticket);
+        let (strings, ticket, skipped) = (self.strings, self.ticket, self.skipped);
         let mut item = |values: &mut Values, named: &Type, code: Nat| -> Done<ValueId> {
             let ids = self.named_ids(values, named)?;
             ids.get(index(code))
@@ -476,6 +514,8 @@ impl Tables<'_> {
             strings,
             ticket,
             item: &mut item,
+            path,
+            skipped: Some(skipped),
         };
         reading.column(value_type, column, count, true)
     }
@@ -496,6 +536,7 @@ impl Tables<'_> {
             return Ok(ids.clone());
         }
         let ids: Rc<[u32]> = self.decode(values, &key, value_type)?.into();
+        self.kept.add(size_of_val(&*ids))?;
         self.interned.insert(key, ids.clone());
         Ok(ids)
     }
@@ -513,7 +554,10 @@ impl Tables<'_> {
         let Scope {
             lists,
             mut positions,
+            work,
+            path,
         } = scope;
+        let charged = self.ticket.borrow().bytes();
         let declared = builder.predicates()[predicate as usize].clone();
         let (list, numbers, inline): (Option<usize>, &J, &[J]) = if relation.is_string() {
             (None, relation, &[])
@@ -569,24 +613,30 @@ impl Tables<'_> {
         let width = usize::from(list.is_some()) + in_numbers.len();
         let context_rows: Option<Rc<[u32]>> = match list {
             None => None,
-            Some(list) => Some(self.list(
-                builder,
-                terms,
-                lists,
-                list,
-                context_sorts,
-                positions.as_deref_mut(),
-            )?),
+            Some(list) => Some(
+                self.list(
+                    builder,
+                    terms,
+                    lists,
+                    list,
+                    context_sorts,
+                    positions
+                        .as_deref_mut()
+                        .map(|positions| (positions, &mut *work)),
+                )?,
+            ),
         };
         let (marked, mut tuples) = read_marked(numbers, &mut self.ticket.borrow_mut())?;
         let mut count = numbers_to_tuples(&mut tuples, width)?;
         let mut placed: Vec<(usize, Vec<u32>)> = Vec::new();
-        for &column in &value_columns {
+        let first_inline = 1 + usize::from(list.is_some());
+        for (slot, &column) in value_columns.iter().enumerate() {
             if let (Some(entry), Sort::Value(value_type)) =
                 (in_place(column), &declared.columns[column])
             {
                 let count = (width > 0).then_some(count);
-                let ids = self.column(builder.values_mut(), value_type, entry, count)?;
+                let path = format!("{path}.{}", first_inline + slot);
+                let ids = self.column(builder.values_mut(), value_type, entry, count, path)?;
                 placed.push((column, ids));
             }
         }
@@ -605,10 +655,10 @@ impl Tables<'_> {
             None => positional_in(marked, context(&declared), positions.is_some())?,
         };
         let mut universes = match (positions, numbers_positional) {
-            (Some(positions), Some(_)) => Some(positions.universes(builder, terms)),
+            (Some(positions), Some(_)) => Some(positions.universes(builder, terms, work)),
             _ => None,
         };
-        let mut tables: HashMap<usize, Rc<[u32]>> = HashMap::default();
+        let mut tables: Vec<Option<Rc<[u32]>>> = vec![None; declared.columns.len()];
         for (column, sort) in declared.columns.iter().enumerate() {
             let Sort::Value(value_type) = sort else {
                 continue;
@@ -619,7 +669,7 @@ impl Tables<'_> {
                 } else {
                     builder.values_mut().null()
                 };
-                tables.insert(column, Rc::from([unit]));
+                tables[column] = Some(Rc::from([unit]));
             } else if in_numbers.contains(&column) && is_table_kind(value_type, true) {
                 let ids = self.table_ids(
                     builder.values_mut(),
@@ -628,10 +678,15 @@ impl Tables<'_> {
                     value_columns.len(),
                     value_type,
                 )?;
-                tables.insert(column, ids);
+                tables[column] = Some(ids);
             }
         }
-        let mut rows = Vec::with_capacity(count * declared.columns.len());
+        let mut placed_at: Vec<Option<usize>> = vec![None; declared.columns.len()];
+        for (slot, (column, _)) in placed.iter().enumerate() {
+            placed_at[*column] = Some(slot);
+        }
+        let cells = count.checked_mul(declared.columns.len());
+        let mut rows = held(self.ticket, cells.unwrap_or(usize::MAX))?;
         for at in 0..count {
             let start = rows.len();
             let mut numbers = (0..width).map(|column| tuples[column * count + at]);
@@ -646,15 +701,13 @@ impl Tables<'_> {
                 let sort = &declared.columns[column];
                 let number = match sort {
                     Sort::Value(value_type) => {
-                        if is_unit(value_type) {
-                            tables[&column][0]
-                        } else if let Some((_, ids)) =
-                            placed.iter().find(|(placed, _)| *placed == column)
-                        {
-                            ids[at]
+                        if let Some(slot) = placed_at[column] {
+                            placed[slot].1[at]
+                        } else if is_unit(value_type) {
+                            tables[column].as_ref().expect("a unit")[0]
                         } else {
                             let code = numbers.next().expect("a code");
-                            match tables.get(&column) {
+                            match &tables[column] {
                                 Some(ids) => *ids.get(index(code)).map_or_else(
                                     || error("A code is out of its table's range"),
                                     Ok,
@@ -666,7 +719,7 @@ impl Tables<'_> {
                     sort => {
                         let number = numbers.next().expect("a term");
                         let tuple = &rows[start..];
-                        let universes = universes.as_deref_mut();
+                        let universes = universes.as_deref_mut().map(|held| (held, &mut *work));
                         let at = (column, numbers_positional);
                         term(terms, universes, tuple, sort, number, at)?
                     }
@@ -674,6 +727,10 @@ impl Tables<'_> {
                 rows.push(number);
             }
         }
+        drop(tuples);
+        self.ticket
+            .borrow_mut()
+            .shrink(charged + size_of_val(rows.as_slice()));
         Ok(rows)
     }
 
@@ -685,7 +742,7 @@ impl Tables<'_> {
         lists: &mut Lists,
         at: usize,
         sorts: &[Sort],
-        positions: Option<&mut Positions>,
+        positions: Option<(&mut Positions, &mut Work)>,
     ) -> Done<Rc<[u32]>> {
         let Some(text) = lists.texts.get(at) else {
             return error("A contexts list is out of range");
@@ -696,11 +753,14 @@ impl Tables<'_> {
             }
             return Ok(rows.clone());
         }
+        let charged = self.ticket.borrow().bytes();
         let (marked, mut numbers) = read_marked(text, &mut self.ticket.borrow_mut())?;
         let count = numbers_to_tuples(&mut numbers, sorts.len())?;
         let positional = positional_in(marked, sorts, positions.is_some())?;
         let mut universes = match (positions, positional) {
-            (Some(positions), Some(_)) => Some(positions.universes(builder, terms)),
+            (Some((positions, work)), Some(_)) => {
+                Some((positions.universes(builder, terms, work), work))
+            }
             _ => None,
         };
         let mut rows = Vec::with_capacity(count * sorts.len());
@@ -708,7 +768,9 @@ impl Tables<'_> {
             let start = rows.len();
             for (column, sort) in sorts.iter().enumerate() {
                 let number = numbers[column * count + tuple];
-                let universes = universes.as_deref_mut();
+                let universes = universes
+                    .as_mut()
+                    .map(|(held, work)| (&mut **held, &mut **work));
                 let found = term(
                     terms,
                     universes,
@@ -720,6 +782,9 @@ impl Tables<'_> {
                 rows.push(found);
             }
         }
+        drop(numbers);
+        self.ticket.borrow_mut().shrink(charged);
+        lists.ticket.add(size_of_val(rows.as_slice()))?;
         let rows: Rc<[u32]> = rows.into();
         lists.decoded[at] = Some((sorts.to_vec(), rows.clone()));
         Ok(rows)
@@ -727,10 +792,32 @@ impl Tables<'_> {
 }
 
 /// A graph's contexts lists, each decoded when a relation first names it.
-#[derive(Default)]
 struct Lists {
     texts: Vec<J>,
     decoded: Vec<Option<Decoded>>,
+    ticket: Ticket,
+}
+
+impl Lists {
+    fn new(texts: Vec<J>, ticket: Ticket) -> Lists {
+        Lists {
+            decoded: vec![None; texts.len()],
+            texts,
+            ticket,
+        }
+    }
+}
+
+fn held(ticket: &RefCell<Ticket>, len: usize) -> Done<Vec<u32>> {
+    let Some(bytes) = len.checked_mul(size_of::<u32>()) else {
+        return error("Rows are past what memory holds");
+    };
+    ticket.borrow_mut().add(bytes)?;
+    let mut rows = Vec::new();
+    if rows.try_reserve_exact(len).is_err() {
+        return error("Rows are past what memory holds");
+    }
+    Ok(rows)
 }
 
 type Decoded = (Vec<Sort>, Rc<[u32]>);
@@ -738,6 +825,8 @@ type Decoded = (Vec<Sort>, Rc<[u32]>);
 struct Scope<'s> {
     lists: &'s mut Lists,
     positions: Option<&'s mut Positions>,
+    work: &'s mut Work,
+    path: String,
 }
 
 /// The positional column of leading `sorts` where numbers are marked as positions.
@@ -754,16 +843,18 @@ fn positional_in(marked: bool, sorts: &[Sort], held: bool) -> Done<Option<(usize
 /// Term `number` of column `at.0`, a position where `at.1` makes that column positional.
 fn term(
     terms: &mut Terms,
-    universes: Option<&mut Universes<Flat>>,
+    universes: Option<(&mut Universes<Flat>, &mut Work)>,
     tuple: &[u32],
     sort: &Sort,
     number: Nat,
     at: (usize, Option<(usize, Universe)>),
 ) -> Done<u32> {
     match (at, universes) {
-        ((column, Some((positional, universe))), Some(universes)) if column == positional => {
+        ((column, Some((positional, universe))), Some((universes, work)))
+            if column == positional =>
+        {
             universes
-                .of(universe, tuple)
+                .of(universe, tuple, work)?
                 .get(index(number))
                 .copied()
                 .map_or_else(|| error("A position is out of its universe"), Ok)
@@ -898,6 +989,7 @@ impl Positions {
         &'p mut self,
         builder: &mut Builder,
         terms: &Terms,
+        work: &Work,
     ) -> &'p mut Universes<Flat> {
         let (pending, ordered) = (&mut self.pending, &self.ordered);
         self.universes.get_or_insert_with(|| {
@@ -932,7 +1024,7 @@ impl Positions {
                     ranks[dense as usize] = rank as u32;
                 }
             }
-            let mut universes = Universes::new(reach, sorted(PACKAGE, 2), ranks);
+            let mut universes = Universes::new(reach, sorted(PACKAGE, 2), ranks, work.ticket());
             if let Some((groups, unreached)) = pending.take() {
                 universes.graph(groups, unreached);
             }

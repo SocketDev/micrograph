@@ -22,7 +22,7 @@ use crate::overlay::types::{Type, ValueType, same_type};
 use crate::util::js::compare_code_units;
 use crate::util::seeded::HashMap;
 use crate::util::stack::deeper;
-use crate::work::{Done, error};
+use crate::work::{Done, Work, error};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Coding {
@@ -141,7 +141,7 @@ impl Planner<'_> {
     }
 }
 
-pub fn text(document: &Document) -> Done<String> {
+pub fn text(document: &Document, work: &mut Work) -> Done<String> {
     let used: Vec<bool> = (0..document.predicates.len())
         .map(|predicate| {
             document.predicates[predicate].built_in
@@ -347,7 +347,7 @@ pub fn text(document: &Document) -> Done<String> {
             if at > 0 {
                 out.push(',');
             }
-            out.push_str(&json.canonical());
+            out.push_str(json);
         }
         out.push(']');
     }
@@ -382,13 +382,14 @@ pub fn text(document: &Document) -> Done<String> {
         write_string(key_of(planned.predicate), &mut out);
         out.push(':');
         let rows = rows_of(&mut expander, planned, document.define(planned.predicate));
-        write_relation(&mut out, &mut writing, document, planned, &rows, None, None);
+        write_relation(&mut out, &mut writing, document, planned, &rows, None, None)?;
     }
     out.push_str("},\"g\":[");
     let mut universes = Universes::new(
         Reach::indexed(&document.define, document.dependencies),
         document.define[PACKAGE as usize].all(),
         Vec::new(),
+        work.ticket(),
     );
     let graphs_start = out.len();
     let mut written: Vec<Range<usize>> = Vec::with_capacity(graphs.len());
@@ -473,9 +474,9 @@ pub fn text(document: &Document) -> Done<String> {
                         &mut out,
                         rows,
                         sorts,
-                        Some(&mut universes),
+                        Some((&mut universes, &mut *work)),
                         document.dependencies,
-                    );
+                    )?;
                 }
                 out.push(']');
                 lists_written = true;
@@ -495,8 +496,8 @@ pub fn text(document: &Document) -> Done<String> {
                 &planned[at],
                 &rows,
                 shared,
-                Some(&mut universes),
-            );
+                Some((&mut universes, &mut *work)),
+            )?;
         }
         out.push('}');
         written.push(graph_start..out.len());
@@ -638,8 +639,8 @@ fn write_relation(
     planned: &Planned,
     rows: &Rows,
     shared: Option<(usize, &Rows)>,
-    universes: Option<&mut Universes<Tuples>>,
-) {
+    universes: Option<(&mut Universes<Tuples>, &mut Work)>,
+) -> Done<()> {
     let declared = &document.predicates[planned.predicate as usize];
     let inline = rows.inline_width > 0;
     let wrapped = shared.is_some() || inline;
@@ -675,7 +676,7 @@ fn write_relation(
                 context(declared),
                 universes,
                 document.dependencies,
-            );
+            )?;
         }
     }
     if inline {
@@ -699,6 +700,7 @@ fn write_relation(
     if wrapped {
         out.push(']');
     }
+    Ok(())
 }
 
 /// `rows` as a `Numbers` string, the positional column of their leading
@@ -707,14 +709,14 @@ fn write_numbers_of(
     out: &mut String,
     rows: &Rows,
     sorts: &[Sort],
-    universes: Option<&mut Universes<Tuples>>,
+    universes: Option<(&mut Universes<Tuples>, &mut Work)>,
     dependencies: u32,
-) {
+) -> Done<()> {
     let start = out.len();
     let number = |at: usize, column: usize| rows.row(at)[column];
     tuples_json(None, rows.len, rows.width, number, out);
-    let (Some(universes), Some((column, universe))) = (universes, positional(sorts)) else {
-        return;
+    let (Some((universes, work)), Some((column, universe))) = (universes, positional(sorts)) else {
+        return Ok(());
     };
     let mut positions: Vec<Nat> = Vec::with_capacity(rows.len);
     let mut tuple: Vec<u32> = Vec::with_capacity(column);
@@ -731,14 +733,14 @@ fn write_numbers_of(
         if within.is_none() || !tuple.iter().copied().eq(leading.clone()) {
             tuple.clear();
             tuple.extend(leading);
-            within = Some(universes.of(universe, &tuple));
+            within = Some(universes.of(universe, &tuple, work)?);
         }
         let Ok(position) = within
             .as_deref()
             .expect("a universe")
             .binary_search(&(row[column] as u32))
         else {
-            return;
+            return Ok(());
         };
         positions.push(position as Nat);
     }
@@ -752,6 +754,7 @@ fn write_numbers_of(
         out.truncate(start);
         out.push_str(&text);
     }
+    Ok(())
 }
 
 /// A top-level column, `[count, {…}]` where an object column does not tell its count.
@@ -922,19 +925,21 @@ fn inline_shorter(
 }
 
 struct Declarations {
-    json: Vec<Json>,
+    json: Vec<String>,
     predicates: Vec<PredicateId>,
     types: Vec<Type>,
 }
 
 impl Declarations {
+    /// Declarations in rounds, each after those it uses, a round in the
+    /// code-unit order of its canonical JSON.
     fn of(document: &Document, used: &[bool]) -> Done<Declarations> {
         enum Entry {
             Type(Type),
             Predicate(PredicateId),
         }
         let mut entries: Vec<(Entry, Json, Vec<Type>)> = Vec::new();
-        let mut types: Vec<Type> = Vec::new();
+        let mut by_name: HashMap<String, Vec<usize>> = HashMap::default();
         let mut pending: Vec<Type> = Vec::new();
         for (predicate, declared) in document.predicates.iter().enumerate() {
             if declared.built_in || !used[predicate] {
@@ -960,11 +965,21 @@ impl Declarations {
             ]);
             entries.push((Entry::Predicate(predicate as PredicateId), json, uses));
         }
+        let type_entry =
+            |entries: &[(Entry, Json, Vec<Type>)],
+             by_name: &HashMap<String, Vec<usize>>,
+             named: &Type| {
+                let ValueType::Named { name, .. } = &**named else {
+                    unreachable!("a named type");
+                };
+                by_name.get(name)?.iter().copied().find(
+                    |&at| matches!(&entries[at].0, Entry::Type(known) if same_type(known, named)),
+                )
+            };
         while let Some(named) = pending.pop() {
-            if types.iter().any(|known| same_type(known, &named)) {
+            if type_entry(&entries, &by_name, &named).is_some() {
                 continue;
             }
-            types.push(named.clone());
             let ValueType::Named { name, value, .. } = &*named else {
                 unreachable!("a named type");
             };
@@ -977,51 +992,68 @@ impl Declarations {
                 ("n".to_string(), Json::String(name.clone())),
                 ("v".to_string(), json),
             ]);
-            entries.push((Entry::Type(named), json, uses));
+            by_name.entry(name.clone()).or_default().push(entries.len());
+            entries.push((Entry::Type(named.clone()), json, uses));
+        }
+        let uses_of: Vec<Vec<usize>> = entries
+            .iter()
+            .map(|(_, _, uses)| {
+                uses.iter()
+                    .map(|used| type_entry(&entries, &by_name, used).expect("a declared type"))
+                    .collect()
+            })
+            .collect();
+        let mut waiting: Vec<usize> = uses_of.iter().map(Vec::len).collect();
+        let mut users: Vec<Vec<usize>> = vec![Vec::new(); entries.len()];
+        for (at, uses) in uses_of.iter().enumerate() {
+            for &used in uses {
+                users[used].push(at);
+            }
         }
         let mut placed: Vec<Option<usize>> = vec![None; entries.len()];
         let mut order: Vec<usize> = Vec::with_capacity(entries.len());
-        let mut json: Vec<Json> = Vec::with_capacity(entries.len());
-        let type_entry = |named: &Type| {
-            entries
+        let mut json: Vec<String> = Vec::with_capacity(entries.len());
+        let mut round: Vec<usize> = (0..entries.len()).filter(|&at| waiting[at] == 0).collect();
+        while !round.is_empty() {
+            round.sort_unstable();
+            let mut level: Vec<(usize, String)> = round
                 .iter()
-                .position(
-                    |(entry, _, _)| matches!(entry, Entry::Type(known) if same_type(known, named)),
-                )
-                .expect("a declared type")
-        };
-        while order.len() < entries.len() {
-            let mut level: Vec<(usize, Json)> = Vec::new();
-            for (at, (_, written, uses)) in entries.iter().enumerate() {
-                if placed[at].is_some() {
-                    continue;
-                }
-                let indices: Option<Vec<usize>> =
-                    uses.iter().map(|used| placed[type_entry(used)]).collect();
-                let Some(mut indices) = indices else {
-                    continue;
-                };
-                indices.sort_unstable();
-                let mut written = written.clone();
-                if let Json::Object(members) = &mut written
-                    && !indices.is_empty()
-                {
-                    members.push((
-                        "u".to_string(),
-                        Json::Array(indices.iter().map(|&at| Json::Number(at as f64)).collect()),
-                    ));
-                }
-                level.push((at, written));
-            }
-            if level.is_empty() {
-                return error("Named types name each other in a cycle");
-            }
-            level.sort_by(|x, y| compare_code_units(&x.1.canonical(), &y.1.canonical()));
+                .map(|&at| {
+                    let mut indices: Vec<usize> = uses_of[at]
+                        .iter()
+                        .map(|&used| placed[used].expect("used in an earlier round"))
+                        .collect();
+                    indices.sort_unstable();
+                    let mut written = entries[at].1.clone();
+                    if let Json::Object(members) = &mut written
+                        && !indices.is_empty()
+                    {
+                        members.push((
+                            "u".to_string(),
+                            Json::Array(
+                                indices.iter().map(|&at| Json::Number(at as f64)).collect(),
+                            ),
+                        ));
+                    }
+                    (at, written.canonical())
+                })
+                .collect();
+            level.sort_by(|x, y| compare_code_units(&x.1, &y.1));
+            round.clear();
             for (at, written) in level {
                 placed[at] = Some(order.len());
                 order.push(at);
                 json.push(written);
+                for &user in &users[at] {
+                    waiting[user] -= 1;
+                    if waiting[user] == 0 {
+                        round.push(user);
+                    }
+                }
             }
+        }
+        if order.len() < entries.len() {
+            return error("Named types name each other in a cycle");
         }
         let mut predicates = Vec::new();
         let mut declared_types = Vec::new();
