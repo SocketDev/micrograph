@@ -1,5 +1,5 @@
 use crate::facts::codec::layout::{is_reference, is_unit};
-use crate::facts::codec::numbers::{Encoding, Nat, numbers_json, read_numbers};
+use crate::facts::codec::numbers::{Nat, numbers_json, read_numbers};
 use crate::facts::model::ValueId;
 use crate::facts::value::{Value, Values};
 use crate::overlay::chunks::hex;
@@ -15,7 +15,6 @@ use std::cell::RefCell;
 
 pub struct Writing<'a> {
     pub values: &'a Values,
-    pub encoding: Encoding,
     pub pool: Option<&'a HashMap<Box<str>, Nat>>,
     pub counted: Option<&'a mut HashMap<Box<str>, usize>>,
     pub code: &'a dyn Fn(&Type, ValueId) -> Nat,
@@ -62,7 +61,7 @@ impl Writing<'_> {
                 .iter()
                 .map(|&value| (self.code)(value_type, value))
                 .collect();
-            numbers_json(&codes, self.encoding, out);
+            numbers_json(&codes, out);
             return true;
         }
         match value_type.named() {
@@ -79,7 +78,7 @@ impl Writing<'_> {
                     .iter()
                     .map(|&value| scalar_code(self.values, value_type, value))
                     .collect();
-                numbers_json(&codes, self.encoding, out);
+                numbers_json(&codes, out);
             }
             ValueType::True | ValueType::Null => out.push_str("\"\""),
             ValueType::Hex { .. } => {
@@ -115,7 +114,7 @@ impl Writing<'_> {
                     flat.extend(list.ids());
                 }
                 out.push('[');
-                numbers_json(&lengths, self.encoding, out);
+                numbers_json(&lengths, out);
                 out.push(',');
                 deeper(|| self.column(items, &flat, false, out));
                 out.push(']');
@@ -134,7 +133,7 @@ impl Writing<'_> {
                     }
                 }
                 out.push('[');
-                numbers_json(&lengths, self.encoding, out);
+                numbers_json(&lengths, out);
                 out.push(',');
                 self.strings(&names, out);
                 out.push(',');
@@ -179,12 +178,7 @@ impl Writing<'_> {
                         if every {
                             out.push_str("\"\"");
                         } else {
-                            let marks = if self.encoding.gaps {
-                                gaps(&present)
-                            } else {
-                                present
-                            };
-                            numbers_json(&marks, self.encoding, out);
+                            numbers_json(&gaps(&present), out);
                         }
                         out.push(',');
                         let tells = deeper(|| self.column(property, &held, false, out));
@@ -207,7 +201,7 @@ impl Writing<'_> {
                     held[tag].push(value);
                 }
                 out.push('[');
-                numbers_json(&tags, self.encoding, out);
+                numbers_json(&tags, out);
                 out.push_str(",{");
                 let mut first = true;
                 for ((name, alternative), held) in alternatives.iter().zip(&held) {
@@ -239,7 +233,7 @@ impl Writing<'_> {
             && texts.iter().all(|&text| pool.contains_key(text))
         {
             let codes: Vec<Nat> = texts.iter().map(|&text| pool[text]).collect();
-            numbers_json(&codes, self.encoding, out);
+            numbers_json(&codes, out);
             return;
         }
         out.push('[');
@@ -283,7 +277,6 @@ pub fn gaps(sorted: &[Nat]) -> Vec<Nat> {
 }
 
 pub struct Reading<'a> {
-    pub encoding: Encoding,
     pub strings: &'a [String],
     pub ticket: &'a RefCell<Ticket>,
     pub item: &'a mut dyn FnMut(&Type, Nat) -> Done<serde_json::Value>,
@@ -299,16 +292,15 @@ impl Reading<'_> {
     ) -> Done<Vec<serde_json::Value>> {
         use serde_json::Value as J;
         if !top && is_reference(value_type) {
-            let codes = read_numbers(column, self.encoding, &mut self.ticket.borrow_mut())?;
+            let codes = read_numbers(column, &mut self.ticket.borrow_mut())?;
             return codes
                 .into_iter()
                 .map(|code| (self.item)(value_type, code))
                 .collect();
         }
         let at = value_type.named();
-        let encoding = self.encoding;
         let ticket = self.ticket;
-        let numbers = |column: &J| read_numbers(column, encoding, &mut ticket.borrow_mut());
+        let numbers = |column: &J| read_numbers(column, &mut ticket.borrow_mut());
         Ok(match at {
             ValueType::Named { .. } => unreachable!("resolved"),
             ValueType::String => self.strings(column)?.into_iter().map(J::String).collect(),
@@ -445,10 +437,9 @@ impl Reading<'_> {
                             let mut present: Vec<usize> = Vec::new();
                             for mark in numbers(presence)? {
                                 let mark = index(mark);
-                                let at = match present.last() {
-                                    Some(&last) if self.encoding.gaps => last.saturating_add(mark),
-                                    _ => mark,
-                                };
+                                let at = present
+                                    .last()
+                                    .map_or(mark, |&last| last.saturating_add(mark));
                                 if present.last().is_some_and(|&last| at <= last) {
                                     return error(format!("member {name}'s items do not increase"));
                                 }
@@ -543,7 +534,7 @@ impl Reading<'_> {
                     })
                     .collect()
             }
-            _ => read_numbers(column, self.encoding, &mut self.ticket.borrow_mut())?
+            _ => read_numbers(column, &mut self.ticket.borrow_mut())?
                 .into_iter()
                 .map(pooled)
                 .collect(),

@@ -5,7 +5,7 @@ use crate::facts::codec::layout::{
     CONTEXTS, column_json, context, has_value, is_reference, is_table_kind, is_unit, keys,
     named_tables, same_context, table_key, type_name,
 };
-use crate::facts::codec::numbers::{Encoding, Nat, numbers_json, tuples_to_numbers};
+use crate::facts::codec::numbers::{Nat, numbers_json, tuples_to_numbers};
 
 use crate::facts::model::{Document, Place, Predicate, PredicateId, Sort, Stored, ValueId};
 use crate::facts::value::{Value, Values};
@@ -39,7 +39,7 @@ struct Planned {
     codings: Vec<Coding>,
 }
 
-pub fn text(document: &Document, encoding: Encoding) -> Done<String> {
+pub fn text(document: &Document) -> Done<String> {
     let used: Vec<bool> = (0..document.predicates.len())
         .map(|predicate| {
             document.predicates[predicate].built_in
@@ -107,7 +107,7 @@ pub fn text(document: &Document, encoding: Encoding) -> Done<String> {
                         column,
                         value_columns,
                     );
-                    if inline_shorter(values, value_type, &relation.columns[column], encoding) {
+                    if inline_shorter(values, value_type, &relation.columns[column]) {
                         Coding::Inline
                     } else {
                         Coding::Table(table)
@@ -235,54 +235,46 @@ pub fn text(document: &Document, encoding: Encoding) -> Done<String> {
             .binary_search(&value)
             .expect("an item of the table") as Nat
     };
-    let mut pool: HashMap<Box<str>, Nat> = HashMap::default();
-    let mut pool_texts: Vec<Box<str>> = Vec::new();
-    if encoding.pool {
-        let mut counted: HashMap<Box<str>, usize> = HashMap::default();
-        let mut writing = Writing {
-            values,
-            encoding,
-            pool: None,
-            counted: Some(&mut counted),
-            code: &code,
-        };
-        let mut scratch = String::new();
-        for (table, items) in tables.iter().zip(&items) {
-            scratch.clear();
-            writing.column(&table.value_type, items, true, &mut scratch);
-        }
-        for planned in define.iter().chain(graphs.iter().flatten()) {
-            let declared = &document.predicates[planned.predicate as usize];
-            for (column, coding) in planned.codings.iter().enumerate() {
-                if let (Coding::Inline, Sort::Value(value_type)) =
-                    (coding, &declared.columns[column])
-                {
-                    scratch.clear();
-                    writing.column(
-                        value_type,
-                        &planned.relation.columns[column],
-                        true,
-                        &mut scratch,
-                    );
-                }
+    let mut counted: HashMap<Box<str>, usize> = HashMap::default();
+    let mut writing = Writing {
+        values,
+        pool: None,
+        counted: Some(&mut counted),
+        code: &code,
+    };
+    let mut scratch = String::new();
+    for (table, items) in tables.iter().zip(&items) {
+        scratch.clear();
+        writing.column(&table.value_type, items, true, &mut scratch);
+    }
+    for planned in define.iter().chain(graphs.iter().flatten()) {
+        let declared = &document.predicates[planned.predicate as usize];
+        for (column, coding) in planned.codings.iter().enumerate() {
+            if let (Coding::Inline, Sort::Value(value_type)) = (coding, &declared.columns[column]) {
+                scratch.clear();
+                writing.column(
+                    value_type,
+                    &planned.relation.columns[column],
+                    true,
+                    &mut scratch,
+                );
             }
         }
-        pool_texts = counted
-            .into_iter()
-            .filter(|(_, count)| *count >= 2)
-            .map(|(text, _)| text)
-            .collect();
-        pool_texts.sort_by(|x, y| compare_code_units(x, y));
-        pool = pool_texts
-            .iter()
-            .enumerate()
-            .map(|(at, text)| (text.clone(), at as Nat))
-            .collect();
     }
+    let mut pool_texts: Vec<Box<str>> = counted
+        .into_iter()
+        .filter(|(_, count)| *count >= 2)
+        .map(|(text, _)| text)
+        .collect();
+    pool_texts.sort_by(|x, y| compare_code_units(x, y));
+    let pool: HashMap<Box<str>, Nat> = pool_texts
+        .iter()
+        .enumerate()
+        .map(|(at, text)| (text.clone(), at as Nat))
+        .collect();
 
     let mut writing = Writing {
         values,
-        encoding,
         pool: Some(&pool),
         counted: None,
         code: &code,
@@ -353,7 +345,7 @@ pub fn text(document: &Document, encoding: Encoding) -> Done<String> {
             })
             .collect();
         let width = rows[0].len();
-        let numbers = tuples_to_numbers(&rows, width, encoding);
+        let numbers = tuples_to_numbers(&rows, width);
         let inline: Vec<usize> = planned
             .codings
             .iter()
@@ -369,7 +361,7 @@ pub fn text(document: &Document, encoding: Encoding) -> Done<String> {
             .map(|(column, _)| column)
             .collect();
         if shared.is_none() && inline.is_empty() {
-            numbers_json(&numbers, encoding, &mut text);
+            numbers_json(&numbers, &mut text);
             return text;
         }
         text.push('[');
@@ -377,7 +369,7 @@ pub fn text(document: &Document, encoding: Encoding) -> Done<String> {
             text.push_str(&list.to_string());
             text.push(',');
         }
-        numbers_json(&numbers, encoding, &mut text);
+        numbers_json(&numbers, &mut text);
         if !inline.is_empty() {
             for &column in &value_columns {
                 text.push(',');
@@ -479,11 +471,7 @@ pub fn text(document: &Document, encoding: Encoding) -> Done<String> {
                     text.push(',');
                 }
                 let width = contexts.first().map_or(0, Vec::len);
-                numbers_json(
-                    &tuples_to_numbers(contexts, width, encoding),
-                    encoding,
-                    &mut text,
-                );
+                numbers_json(&tuples_to_numbers(contexts, width), &mut text);
             }
             text.push(']');
             if !members.is_empty() {
@@ -683,12 +671,7 @@ fn nested(
 }
 
 /// Whether a column in place is shorter than the relation's distinct values and their codes, all on this relation alone.
-fn inline_shorter(
-    values: &Values,
-    value_type: &Type,
-    column: &[ValueId],
-    encoding: Encoding,
-) -> bool {
+fn inline_shorter(values: &Values, value_type: &Type, column: &[ValueId]) -> bool {
     let mut sorted: Vec<ValueId> = column.to_vec();
     sorted.sort_unstable();
     sorted.dedup();
@@ -724,7 +707,6 @@ fn inline_shorter(
     };
     let mut writing = Writing {
         values,
-        encoding,
         pool: None,
         counted: None,
         code: &code,
@@ -737,7 +719,7 @@ fn inline_shorter(
         .iter()
         .map(|value| sorted.binary_search(value).expect("a distinct value") as Nat)
         .collect();
-    numbers_json(&codes, encoding, &mut table);
+    numbers_json(&codes, &mut table);
     inline.len() < table.len()
 }
 

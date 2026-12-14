@@ -6,7 +6,7 @@ use crate::facts::codec::columns::{Reading, scalar_json};
 use crate::facts::codec::layout::{
     CONTEXTS, context, is_table_kind, is_unit, keys, named_tables, table_key, term_sort,
 };
-use crate::facts::codec::numbers::{Encoding, Nat, is_numbers, numbers_to_tuples, read_numbers};
+use crate::facts::codec::numbers::{Nat, numbers_to_tuples, read_numbers};
 use crate::facts::model::{Document, Place, Predicate, PredicateId, Skipped, Sort, TypeId};
 use crate::overlay::ordered::Json;
 use crate::overlay::types::{Type, ValueType, same_type};
@@ -16,7 +16,7 @@ use crate::work::{Done, Ticket, Work, error};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-pub fn read(bytes: &[u8], encoding: Encoding, work: &mut Work) -> Done<Document> {
+pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
     let text = text_break(bytes)?;
     let document: J = whole(text, |json| serde::Deserialize::deserialize(json))?;
     let J::Object(members) = &document else {
@@ -103,7 +103,6 @@ pub fn read(bytes: &[u8], encoding: Encoding, work: &mut Work) -> Done<Document>
         interned: HashMap::default(),
         tables,
         strings: &strings,
-        encoding,
         ticket: &ticket,
     };
     let named_keys: std::collections::HashSet<&str> = decoded
@@ -326,7 +325,6 @@ struct Tables<'a> {
     interned: HashMap<String, Rc<[u32]>>,
     tables: &'a serde_json::Map<String, J>,
     strings: &'a [String],
-    encoding: Encoding,
     ticket: &'a RefCell<Ticket>,
 }
 
@@ -386,7 +384,7 @@ impl Tables<'_> {
     }
 
     fn column(&mut self, value_type: &Type, column: &J, count: Option<usize>) -> Done<Vec<J>> {
-        let (strings, encoding, ticket) = (self.strings, self.encoding, self.ticket);
+        let (strings, ticket) = (self.strings, self.ticket);
         let mut item = |named: &Type, code: Nat| -> Done<J> {
             let items = self.named_items(named)?;
             items
@@ -395,7 +393,6 @@ impl Tables<'_> {
                 .map_or_else(|| error("A code is out of its table's range"), Ok)
         };
         let mut reading = Reading {
-            encoding,
             strings,
             ticket,
             item: &mut item,
@@ -451,20 +448,19 @@ impl Tables<'_> {
         contexts: &[&J],
     ) -> Done<Vec<Vec<u32>>> {
         let declared = builder.predicates()[predicate as usize].clone();
-        let (list, numbers, inline): (Option<usize>, &J, &[J]) =
-            if is_numbers(relation, self.encoding) {
-                (None, relation, &[])
-            } else {
-                match relation {
-                    J::Array(parts) if parts.len() >= 2 && parts[0].is_u64() => (
-                        parts[0].as_u64().map(|list| list as usize),
-                        &parts[1],
-                        &parts[2..],
-                    ),
-                    J::Array(parts) if !parts.is_empty() => (None, &parts[0], &parts[1..]),
-                    _ => return error(format!("{} is not in a relation's form", declared.name)),
-                }
-            };
+        let (list, numbers, inline): (Option<usize>, &J, &[J]) = if relation.is_string() {
+            (None, relation, &[])
+        } else {
+            match relation {
+                J::Array(parts) if parts.len() >= 2 && parts[0].is_u64() => (
+                    parts[0].as_u64().map(|list| list as usize),
+                    &parts[1],
+                    &parts[2..],
+                ),
+                J::Array(parts) if !parts.is_empty() => (None, &parts[0], &parts[1..]),
+                _ => return error(format!("{} is not in a relation's form", declared.name)),
+            }
+        };
         let value_columns: Vec<usize> = declared
             .columns
             .iter()
@@ -502,11 +498,11 @@ impl Tables<'_> {
             })
             .collect();
         let width = usize::from(list.is_some()) + in_numbers.len();
-        let numbers = read_numbers(numbers, self.encoding, &mut self.ticket.borrow_mut())?;
+        let numbers = read_numbers(numbers, &mut self.ticket.borrow_mut())?;
         let mut tuples = if width == 0 && numbers.is_empty() {
             Vec::new()
         } else {
-            numbers_to_tuples(&numbers, width, self.encoding)?
+            numbers_to_tuples(&numbers, width)?
         };
         let mut placed: Vec<(usize, Vec<u32>)> = Vec::new();
         for &column in &value_columns {
@@ -542,9 +538,8 @@ impl Tables<'_> {
                     ));
                 };
                 Some(numbers_to_tuples(
-                    &read_numbers(text, self.encoding, &mut self.ticket.borrow_mut())?,
+                    &read_numbers(text, &mut self.ticket.borrow_mut())?,
                     context_width,
-                    self.encoding,
                 )?)
             }
         };

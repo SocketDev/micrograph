@@ -7,8 +7,7 @@ use crate::facts::model::{
     ValueId, Words,
 };
 use crate::facts::predicates::{
-    DEPENDS_ON, DIRECT, GROUP, INCOMPLETE, MODULE, NAME, OPEN_LISTS, PACKAGE, REPLACED, UNRESOLVED,
-    built_ins,
+    DEPENDS_ON, DIRECT, GROUP, INCOMPLETE, MODULE, NAME, PACKAGE, REPLACED, UNRESOLVED, built_ins,
 };
 use crate::facts::value::Values;
 use crate::overlay::ordered::Json;
@@ -677,16 +676,14 @@ fn open_lists(
     count: usize,
 ) -> Vec<(bool, bool)> {
     let mut flags = vec![(false, false); count];
-    if OPEN_LISTS == Place::Define {
-        for row in rows(define, UNRESOLVED, 1) {
-            if let Some(at) = node(row[0]) {
-                flags[at].0 = true;
-            }
+    for row in rows(define, UNRESOLVED, 1) {
+        if let Some(at) = node(row[0]) {
+            flags[at].0 = true;
         }
-        for row in rows(define, INCOMPLETE, 1) {
-            if let Some(at) = node(row[0]) {
-                flags[at].1 = true;
-            }
+    }
+    for row in rows(define, INCOMPLETE, 1) {
+        if let Some(at) = node(row[0]) {
+            flags[at].1 = true;
         }
     }
     flags

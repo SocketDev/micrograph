@@ -26,9 +26,6 @@ pub const DEFINED_AT: PredicateId = 18;
 pub const DECLARED_AT: PredicateId = 19;
 pub const WRITTEN_AT: PredicateId = 20;
 
-/// Where `unresolved` and `incomplete` are stated: `Define` makes them identifying.
-pub const OPEN_LISTS: Place = Place::Define;
-
 const REGISTRIES: [&str; 3] = [
     include_str!("../../../../src/overlay/micro-sbom-overlays.json"),
     include_str!("../../../../src/cyclonedx/cyclonedx-overlays.json"),
@@ -113,8 +110,8 @@ static BUILT_INS: LazyLock<Vec<Predicate>> = LazyLock::new(|| {
         predicate("name", vec![Group, Word], Define),
         predicate("direct", vec![Group, Dependency], Define),
         predicate("replaced", vec![Group, Dependency, Dependency], Define),
-        predicate("unresolved", vec![Node], OPEN_LISTS),
-        predicate("incomplete", vec![Node], OPEN_LISTS),
+        predicate("unresolved", vec![Node], Define),
+        predicate("incomplete", vec![Node], Define),
         predicate("tool", vec![Word], Graph),
         predicate("source", vec![Word], Graph),
         predicate("run", vec![Word], Graph),
