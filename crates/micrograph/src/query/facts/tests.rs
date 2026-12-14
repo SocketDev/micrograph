@@ -1070,3 +1070,223 @@ fn holds_a_chunk_of_an_answer_however_long() {
     assert!(matches!(answer.outcome, Err(failure) if failure.kind == "memory"));
     assert!(answer.stats.held <= tight);
 }
+
+fn covered_document(seed: u64) -> Document {
+    let mut state = seed;
+    let mut below = move |bound: u64| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) % bound
+    };
+    let mut work = unmetered();
+    let mut builder = Builder::new(&mut work);
+    let predicate = |builder: &Builder, name: &str| builder.predicate(name).expect("a predicate");
+    let (package, depends_on, direct, replaced, group) = (
+        predicate(&builder, "package"),
+        predicate(&builder, "dependsOn"),
+        predicate(&builder, "direct"),
+        predicate(&builder, "replaced"),
+        predicate(&builder, "group"),
+    );
+    let count = 3 + below(8) as usize;
+    let nodes: Vec<BNode> = (0..count)
+        .map(|at| {
+            let node = builder.dependency().expect("a node");
+            let id = Term::Word(builder.word(&format!("pkg:npm/p{at}@1")).expect("a word"));
+            builder
+                .define(package, &[Term::Node(node), id])
+                .expect("a fact");
+            node
+        })
+        .collect();
+    for &from in &nodes {
+        for &to in &nodes {
+            if below(4) == 0 {
+                builder
+                    .define(depends_on, &[Term::Node(from), Term::Node(to)])
+                    .expect("a fact");
+            }
+        }
+    }
+    let groups: Vec<BNode> = (0..1 + below(4))
+        .map(|_| {
+            let node = builder.group().expect("a node");
+            for _ in 0..1 + below(2) {
+                let to = nodes[below(count as u64) as usize];
+                builder
+                    .define(direct, &[Term::Node(node), Term::Node(to)])
+                    .expect("a fact");
+            }
+            if below(3) == 0 {
+                let (from, to) = (below(count as u64), below(count as u64));
+                builder
+                    .define(
+                        replaced,
+                        &[
+                            Term::Node(node),
+                            Term::Node(nodes[from as usize]),
+                            Term::Node(nodes[to as usize]),
+                        ],
+                    )
+                    .expect("a fact");
+            }
+            node
+        })
+        .collect();
+    let value = Some(json!({"type": "string"}));
+    let used = builder
+        .declare(
+            "test.use",
+            &[Sort::Workspace, Sort::Word, Sort::Group, Sort::Dependency],
+            value.as_ref(),
+            &[],
+        )
+        .expect("a predicate");
+    let written = builder
+        .declare(
+            "test.at",
+            &[Sort::Workspace, Sort::Word, Sort::Dependency],
+            value.as_ref(),
+            &[],
+        )
+        .expect("a predicate");
+    let keys = [
+        builder.word("k0").expect("a word"),
+        builder.word("k1").expect("a word"),
+    ];
+    let texts = [json!("a"), json!("b")];
+    for _ in 0..1 + below(2) {
+        let mut graph = builder.graph();
+        let workspace = graph.workspace();
+        for &key in &keys {
+            for &node in &groups {
+                if below(2) == 0 {
+                    graph
+                        .state(
+                            group,
+                            &[
+                                Term::Workspace(workspace),
+                                Term::Word(key),
+                                Term::Node(node),
+                            ],
+                        )
+                        .expect("a fact");
+                }
+                for &dependency in &nodes {
+                    for text in &texts {
+                        if below(3) > 0 {
+                            graph
+                                .state(
+                                    used,
+                                    &[
+                                        Term::Workspace(workspace),
+                                        Term::Word(key),
+                                        Term::Node(node),
+                                        Term::Node(dependency),
+                                        Term::Value(text),
+                                    ],
+                                )
+                                .expect("a fact");
+                        }
+                    }
+                }
+            }
+            for &dependency in &nodes {
+                for text in &texts {
+                    if below(3) > 0 {
+                        graph
+                            .state(
+                                written,
+                                &[
+                                    Term::Workspace(workspace),
+                                    Term::Word(key),
+                                    Term::Node(dependency),
+                                    Term::Value(text),
+                                ],
+                            )
+                            .expect("a fact");
+                    }
+                }
+            }
+        }
+    }
+    builder.finish(&mut work).expect("a document")
+}
+
+fn expanded(document: &Document, name: &str) -> Vec<String> {
+    let predicate = document.predicate(name).expect("a predicate");
+    let group = document.predicates()[predicate as usize]
+        .columns
+        .iter()
+        .position(|sort| matches!(sort, Sort::Group));
+    let mut rows = Vec::new();
+    for (at, graph) in document.graphs().enumerate() {
+        let Some(relation) = graph.relation(predicate) else {
+            continue;
+        };
+        document.each_fact(relation, |tuple| {
+            let (value, terms) = tuple.split_last().expect("a value");
+            let mut row = vec![json!(at)];
+            for (column, &term) in terms.iter().enumerate() {
+                row.push(match Some(column) == group {
+                    true => json!(term - document.dependencies()),
+                    false => json!(term),
+                });
+            }
+            let crate::facts::Value::Text(text) = document.values().get(*value) else {
+                panic!("a string");
+            };
+            row.push(json!(text));
+            rows.push(Json::Array(row).to_string());
+        });
+    }
+    rows.sort();
+    rows
+}
+
+#[test]
+fn answers_covered_facts_as_the_facts_they_stand_for() {
+    let mut universes = std::collections::BTreeSet::new();
+    for seed in 1..64 {
+        let document = covered_document(seed);
+        for graph in document.graphs() {
+            for (_, relation) in graph.relations() {
+                if let Some(cover) = relation.covered().filter(|cover| !cover.tuples.is_empty()) {
+                    universes.insert(format!("{:?}", cover.universe));
+                }
+            }
+        }
+        let expected = [
+            expanded(&document, "test.use"),
+            expanded(&document, "test.at"),
+        ];
+        let engine = engine_of(document);
+        let found = [
+            ["?w", "?k", "?g", "?d", "?v"].as_slice(),
+            ["?w", "?k", "?d", "?v"].as_slice(),
+        ]
+        .map(|vars| {
+            let name = match vars.len() {
+                5 => "test.use",
+                _ => "test.at",
+            };
+            let terms: Vec<Json> = vars.iter().map(|&name| var(name)).collect();
+            let rows = ask(
+                &engine,
+                json!({"op": "match", "patterns": [fact(name, &terms)], "select": vars}),
+            )
+            .expect("rows");
+            let mut rows: Vec<String> = rows
+                .as_array()
+                .expect("rows")
+                .iter()
+                .map(Json::to_string)
+                .collect();
+            rows.sort();
+            rows
+        });
+        assert_eq!(found, expected, "seed {seed}");
+    }
+    assert_eq!(universes.len(), 2, "{universes:?}");
+}

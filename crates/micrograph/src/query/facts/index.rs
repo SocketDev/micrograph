@@ -4,7 +4,7 @@ use crate::facts::Document;
 use crate::query::facts::plan::{Known, VSort};
 use crate::query::facts::rows::sort_rows;
 use crate::query::facts::space::Space;
-use crate::query::facts::stored::{Column, Facts};
+use crate::query::facts::stored::{self, Column, Facts};
 use crate::util::bytes::HeapBytes;
 use crate::work::{Done, Ticket, Work};
 
@@ -136,31 +136,30 @@ pub fn build(
     let mut scratch = work.ticket();
     scratch.add(total * width * size_of::<u32>())?;
     let mut data = Vec::with_capacity(total * width);
-    for (graph, facts) in &relations {
-        let columns: Vec<Column> = (0..known.columns.len())
-            .map(|at| facts.column(at))
-            .collect();
-        for row in 0..facts.len() {
-            work.tick()?;
-            if equal
-                .iter()
-                .any(|&(x, y)| columns[x as usize].get(row) != columns[y as usize].get(row))
-            {
-                return;
-            }
-            for &column in layout {
-                data.push(match column {
-                    GRAPH => *graph as u32,
-                    _ => space.term(
-                        &known.columns[column as usize],
-                        *graph,
-                        columns[column as usize].get(row),
-                    ),
-                });
-            }
-        });
-        std::mem::replace(&mut failed, Ok(()))?;
-    }
+    let mut failed = Ok(());
+    stored::each_fact(document, &relations, |graph, tuple| {
+        if failed.is_err() {
+            return;
+        }
+        failed = work.tick();
+        if equal
+            .iter()
+            .any(|&(x, y)| tuple[x as usize] != tuple[y as usize])
+        {
+            return;
+        }
+        for &column in layout {
+            data.push(match column {
+                GRAPH => graph as u32,
+                _ => space.term(
+                    &known.columns[column as usize],
+                    graph,
+                    tuple[column as usize],
+                ),
+            });
+        }
+    });
+    failed?;
     sort_rows(width, &mut data, &mut scratch, work)?;
     data.shrink_to_fit();
     held.add(data.heap_bytes())?;

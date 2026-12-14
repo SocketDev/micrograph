@@ -13,17 +13,22 @@ const NODE: i32 = 0;
 pub const FROM: i32 = 1;
 const OWNER: i32 = 2;
 
-/// Where a source's roots are: in `define`, or in one graph's relation.
-enum Roots {
-    Define {
-        predicate: PredicateId,
-        start: Vec<u32>,
-    },
-    Stated {
-        predicate: PredicateId,
-        // Per source: its graph, and its facts' range in that graph's relation.
-        of: Vec<(u32, u32, u32)>,
-    },
+/// Per key, where its targets start in `to`, then where the last key's end.
+struct Keyed {
+    start: Vec<u32>,
+    to: Vec<i32>,
+}
+
+impl Keyed {
+    fn of(&self, at: i32) -> &[i32] {
+        range_of(&self.start, at).map_or(&[], |range| &self.to[range])
+    }
+}
+
+impl HeapBytes for Keyed {
+    fn heap_bytes(&self) -> usize {
+        self.start.heap_bytes() + self.to.heap_bytes()
+    }
 }
 
 /// A declared walk read from a document's facts: numbered as the engine numbers terms,
@@ -66,19 +71,15 @@ fn starts(facts: Facts<'_>, keys: u32, base: u32, work: &mut Work) -> Done<Vec<u
 }
 
 /// Column 1 of a relation of `define` keyed by column 0, as lists.
-fn lists(relation: Relation<'_>, keys: u32, base: u32, work: &mut Work) -> Done<Keyed> {
-    let start = starts(relation, keys, base, work)?;
-    let to = match relation.is_empty() {
-        true => Vec::new(),
-        false => {
-            let tuples = relation.stated();
-            let (from, to) = (tuples.column(0), tuples.column(1));
-            let first = from.partition_point(0..tuples.len(), |key| key < base);
-            let last = from.partition_point(first..tuples.len(), |key| key - base < keys);
-            (first..last).map(|row| to.get(row) as i32).collect()
-        }
-    };
-    Ok(Keyed { start, to })
+fn keyed(facts: Facts<'_>, keys: u32, base: u32, work: &mut Work) -> Done<Keyed> {
+    let start = starts(facts, keys, base, work)?;
+    let (from, to) = (facts.column(0), facts.column(1));
+    let first = from.seek(0, |key| key < base);
+    let last = from.seek(first, |key| key - base < keys);
+    Ok(Keyed {
+        start,
+        to: (first..last).map(|row| to.get(row) as i32).collect(),
+    })
 }
 
 impl WalkLists {
@@ -100,23 +101,23 @@ impl WalkLists {
             source_base,
             stated_roots,
         } = sorts;
-        let step_start = starts(Facts::define(document, step), nodes, 0, work)?;
+        let step = keyed(Facts::define(document, step), nodes, 0, work)?;
         let roots = match stated_roots {
-            false => Roots::Define {
-                predicate: roots,
-                start: starts(Facts::define(document, roots), sources, source_base, work)?,
-            },
+            false => keyed(Facts::define(document, roots), sources, source_base, work)?,
             true => {
-                let mut of = vec![(0, 0, 0); sources as usize];
-                for (graph, stated) in document.graphs().iter().enumerate() {
+                let mut start = vec![0u32; sources as usize + 1];
+                let mut to = Vec::new();
+                for (graph, stated) in document.graphs().enumerate() {
                     let Some(facts) = Facts::stated(stated, roots) else {
                         continue;
                     };
                     work.steps(facts.len())?;
-                    let base = workspace_starts[graph];
-                    for (workspace, rows) in facts.runs() {
-                        if let Some(slot) = of.get_mut((base + workspace) as usize) {
-                            *slot = (graph as u32, rows.start as u32, rows.end as u32);
+                    let (workspaces, keys) = (facts.column(0), facts.column(1));
+                    for row in 0..facts.rows() {
+                        let source = workspace_starts[graph] + workspaces.get(row);
+                        if source < sources {
+                            start[source as usize + 1] += 1;
+                            to.push(keys.get(row) as i32);
                         }
                     }
                 }
@@ -131,7 +132,7 @@ impl WalkLists {
                 let facts = Facts::define(document, predicate);
                 let start = starts(facts, sources, source_base, work)?;
                 work.steps(facts.len())?;
-                let ids = (0..facts.len() as i32).collect();
+                let ids = (0..facts.rows() as i32).collect();
                 Some((predicate, start, ids))
             }
             None => None,
@@ -144,7 +145,6 @@ impl WalkLists {
                 Place::Define => vec![Facts::define(document, predicate)],
                 Place::Graph => document
                     .graphs()
-                    .iter()
                     .filter_map(|graph| Facts::stated(graph, predicate))
                     .collect(),
             };
@@ -227,38 +227,13 @@ impl WalkLists {
     }
 
     pub fn step(&self, at: i32) -> &[i32] {
-        let Some(range) = range_of(&self.step_start, at) else {
-            return &[];
-        };
-        Facts::define(&self.document, self.step)
-            .column(1)
-            .nodes(range)
+        self.step.of(at)
     }
 
     pub fn roots(&self, at: i32) -> &[i32] {
-        let Some(local) = (at as u32)
-            .checked_sub(self.nodes)
-            .filter(|&at| at < self.sources)
-        else {
-            return &[];
-        };
-        match &self.roots {
-            Roots::Define { predicate, start } => match range_of(start, local as i32) {
-                Some(range) => Facts::define(&self.document, *predicate)
-                    .column(1)
-                    .nodes(range),
-                None => &[],
-            },
-            Roots::Stated { predicate, of } => {
-                let (graph, from, to) = of[local as usize];
-                if from == to {
-                    return &[];
-                }
-                match Facts::stated(&self.document.graphs()[graph as usize], *predicate) {
-                    Some(facts) => facts.column(1).nodes(from as usize..to as usize),
-                    None => &[],
-                }
-            }
+        match (at as u32).checked_sub(self.nodes) {
+            Some(local) => self.roots.of(local as i32),
+            None => &[],
         }
     }
 
@@ -280,7 +255,7 @@ impl WalkLists {
             return (-1, -1);
         };
         let facts = Facts::define(&self.document, *predicate);
-        match usize::try_from(at).ok().filter(|&at| at < facts.len()) {
+        match usize::try_from(at).ok().filter(|&at| at < facts.rows()) {
             Some(at) => (
                 facts.column(1).get(at) as i32,
                 facts.column(2).get(at) as i32,

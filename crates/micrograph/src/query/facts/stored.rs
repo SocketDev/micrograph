@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use crate::facts::{Document, Graph, PredicateId, Relation};
+use crate::facts::{Document, Graph, PredicateId, Relation, Tuples};
 
 /// A relation's facts as the engine reads them: the one place that reaches the document's
 /// columns, so their layout can change here alone.
@@ -9,10 +9,10 @@ pub struct Facts<'d> {
     relation: Relation<'d>,
 }
 
-/// One column of a relation, its rows ascending by the relation's tuples.
+/// One column of the facts no cover stands for, its rows ascending by their tuples.
 #[derive(Clone, Copy)]
 pub struct Column<'d> {
-    terms: &'d [u32],
+    terms: crate::facts::Column<'d>,
 }
 
 impl<'d> Facts<'d> {
@@ -22,61 +22,71 @@ impl<'d> Facts<'d> {
         }
     }
 
-    pub fn stated(graph: &'d Graph, predicate: PredicateId) -> Option<Facts<'d>> {
+    pub fn stated(graph: Graph<'d>, predicate: PredicateId) -> Option<Facts<'d>> {
         graph.relation(predicate).map(|relation| Facts { relation })
     }
 
+    /// Every fact, a covered one once per term its cover stands for.
     pub fn len(&self) -> usize {
         self.relation.len()
     }
 
+    fn tuples(&self) -> Tuples<'d> {
+        self.relation.stated()
+    }
+
+    /// A column of the facts stated as they are: all of them where nothing is covered, as in
+    /// `define` and the core's graph predicates.
     pub fn column(&self, at: usize) -> Column<'d> {
         Column {
-            terms: match self.relation.is_empty() {
-                true => &[],
-                false => self.relation.column(at),
-            },
+            terms: self.tuples().column(at),
         }
     }
 
-    /// Per term of the first column, the rows that start with it.
-    pub fn runs(&self) -> impl Iterator<Item = (u32, Range<usize>)> + 'd {
-        let terms = self.column(0).terms;
-        let mut at = 0;
-        std::iter::from_fn(move || {
-            let &term = terms.get(at)?;
-            let end = at + terms[at..].partition_point(|&next| next == term);
-            let run = (term, at..end);
-            at = end;
-            Some(run)
-        })
+    pub fn rows(&self) -> usize {
+        self.tuples().len()
+    }
+}
+
+/// Calls `fact` with each fact of each relation, a covered one once per term it stands for.
+pub fn each_fact<'d>(
+    document: &'d Document,
+    relations: &[(usize, Facts<'d>)],
+    mut fact: impl FnMut(usize, &[u32]),
+) {
+    let mut expander = document.expander();
+    for &(graph, facts) in relations {
+        expander.each_fact(facts.relation, |tuple| fact(graph, tuple));
     }
 }
 
 impl<'d> Column<'d> {
+    pub fn len(&self) -> usize {
+        self.terms.len()
+    }
+
     #[inline]
     pub fn get(&self, row: usize) -> u32 {
-        self.terms[row]
+        self.terms.get(row)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = u32> + 'd {
-        self.terms.iter().copied()
+        self.terms.iter()
     }
 
-    pub fn rows(&self, rows: Range<usize>) -> impl Iterator<Item = u32> + 'd {
-        self.terms[rows].iter().copied()
+    /// The first row from `from` where `before` fails, `before` holding and then failing.
+    pub fn seek(&self, from: usize, before: impl Fn(u32) -> bool) -> usize {
+        self.terms.partition_point(from..self.len(), before)
     }
 
     /// The rows holding `term`, of a column sorted ascending.
     pub fn equal(&self, term: u32) -> Range<usize> {
-        let low = self.terms.partition_point(|&at| at < term);
-        low..low + self.terms[low..].partition_point(|&at| at == term)
+        let low = self.seek(0, |at| at < term);
+        low..self.seek(low, |at| at <= term)
     }
 
-    /// The rows' node or source numbers, which are below 2^31, as the walk model lists them.
-    pub fn nodes(&self, rows: Range<usize>) -> &'d [i32] {
-        let list = &self.terms[rows];
-        // SAFETY: u32 and i32 share size and alignment, and every bit pattern is valid in both.
-        unsafe { std::slice::from_raw_parts(list.as_ptr().cast::<i32>(), list.len()) }
+    pub fn rows(&self, rows: Range<usize>) -> impl Iterator<Item = u32> + 'd {
+        let terms = self.terms;
+        rows.map(move |row| terms.get(row))
     }
 }

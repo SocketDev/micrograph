@@ -255,7 +255,7 @@ impl Spec {
                         let columns = (0..known.columns.len())
                             .map(|at| facts.column(at))
                             .collect();
-                        Table::Columns(columns, facts.len())
+                        Table::Columns(columns, facts.rows())
                     }
                     None => Table::Rows(&[], known.columns.len()),
                 }
