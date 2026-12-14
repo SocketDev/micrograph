@@ -737,7 +737,9 @@ impl Document {
             .iter()
             .any(|&predicate| self.stated_in_graphs(predicate))
         {
-            crate::facts::compose::without(self, unwritten, work)?.write(out, work)
+            let written = crate::facts::compose::without(self, unwritten, work)?;
+            let _written = work.take(written.heap_bytes())?;
+            written.write(out, work)
         } else {
             self.write(out, work)
         }

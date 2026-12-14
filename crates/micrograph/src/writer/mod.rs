@@ -8,9 +8,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use crate::cache::Ledger;
 use crate::facts::predicates::{DECLARED_AT, RUN, SOURCE, TOOL};
 use crate::facts::{Builder, Document, Place, Predicate, PredicateId, Sort, Term, omitted};
+use crate::memory::{Drawn, Memory};
 use crate::overlay::types::ValueType;
+use crate::util::bytes::shared_bytes;
 use crate::util::i_json::i_json_text;
 use crate::work::{Done, Fail, Meter, Work, error};
 
@@ -92,6 +95,7 @@ impl Tag {
 /// apart, and only its facts take the builder.
 pub struct Writer {
     held: Mutex<Held>,
+    memory: Arc<Memory>,
     // Set under `held`; read without it, so a producer is refused at once.
     interrupted: AtomicBool,
     /// Taken only briefly, so a producer is numbered while workspaces write.
@@ -158,19 +162,52 @@ impl Signature {
     }
 }
 
-/// A document, and the predicates its text leaves out.
+/// A document, drawn from `memory` while held, and the predicates its text
+/// leaves out.
 pub struct Built {
     pub document: Arc<Document>,
     pub unwritten: Vec<Predicate>,
+    memory: Arc<Memory>,
 }
 
 pub(crate) struct Held {
     pub builder: Builder,
     pub graphs: u32,
+    drawn: Drawn,
+    graph_bytes: Vec<usize>,
+    graphs_bytes: usize,
 }
 
-pub(crate) fn unbudgeted(operator: &str) -> Work {
-    Work::new(
+impl Held {
+    /// Draws what the builder holds once graph `touched` and any new graph
+    /// changed, past the limit if need be: the input it took was drawn.
+    fn settle(&mut self, touched: Option<u32>) {
+        let new = self.graph_bytes.len() as u32..self.graphs;
+        for at in touched.into_iter().chain(new) {
+            let bytes = self.builder.graph_heap_bytes(at);
+            match self.graph_bytes.get_mut(at as usize) {
+                Some(was) => {
+                    self.graphs_bytes = self.graphs_bytes - *was + bytes;
+                    *was = bytes;
+                }
+                None => {
+                    self.graph_bytes.push(bytes);
+                    self.graphs_bytes += bytes;
+                }
+            }
+        }
+        let bytes = self.builder.shared_heap_bytes()
+            + self.graphs_bytes
+            + self.graph_bytes.capacity() * size_of::<usize>();
+        self.drawn.settle(bytes);
+    }
+}
+
+const BUILDING: &str = "The fact builder";
+
+/// A step that draws what its tickets count from `memory`, with no budget of its own.
+fn drawing(operator: &str, memory: &Arc<Memory>) -> Work {
+    Work::of(
         operator,
         &Meter {
             budget: f64::INFINITY,
@@ -178,23 +215,34 @@ pub(crate) fn unbudgeted(operator: &str) -> Work {
             memory_limit: f64::INFINITY,
             asked: Instant::now(),
         },
+        Ledger::new(f64::INFINITY, memory.clone()),
     )
 }
 
 impl Writer {
     /// Declares the JSON text `declarations` (see `declare`); gives each
-    /// predicate's id in their order.
-    pub fn new(declarations: &str) -> Done<(Writer, Vec<PredicateId>)> {
+    /// predicate's id in their order. What the builder holds is drawn from `memory`.
+    pub fn new(declarations: &str, memory: Arc<Memory>) -> Done<(Writer, Vec<PredicateId>)> {
         let text = i_json_text(declarations.as_bytes())
             .map_err(|problem| Fail::Text(format!("Declarations text: {problem}")))?;
         let declarations: serde_json::Value = serde_json::from_str(text)
             .or_else(|problem| error(format!("Declarations are no JSON: {problem}")))?;
-        let mut builder = Builder::new(&mut unbudgeted("build"));
+        let mut builder = Builder::new(&mut drawing(BUILDING, &memory));
         let (ids, unwritten) = declare::declare(&mut builder, &declarations)?;
         let signatures = builder.predicates().iter().map(Signature::of).collect();
+        let mut held = Held {
+            builder,
+            graphs: 0,
+            drawn: memory.none(),
+            graph_bytes: Vec::new(),
+            graphs_bytes: 0,
+        };
+        held.drawn
+            .resize(BUILDING, held.builder.shared_heap_bytes())?;
         Ok((
             Writer {
-                held: Mutex::new(Held { builder, graphs: 0 }),
+                held: Mutex::new(held),
+                memory,
                 interrupted: AtomicBool::new(false),
                 producers: Mutex::default(),
                 signatures,
@@ -227,6 +275,7 @@ impl Writer {
         if written.is_err() {
             self.interrupted.store(true, Ordering::Relaxed);
         }
+        held.settle(graph);
         written
     }
 
@@ -468,19 +517,19 @@ impl Writer {
         workspace::commit(self, graph, input)
     }
 
+    /// The document, drawn while the builder still is, so both count at once.
     pub fn finish(self) -> Done<Built> {
         self.writing(None, |_| Ok(()))?;
-        let held = self.held.into_inner().or_else(|_| interrupted())?;
-        let document = held.builder.finish(&mut unbudgeted("build"))?;
+        let Held { builder, drawn, .. } = self.held.into_inner().or_else(|_| interrupted())?;
+        let document = builder.finish(&mut drawing(BUILDING, &self.memory))?;
         let unwritten = self
             .unwritten
             .iter()
             .map(|&predicate| document.predicates()[predicate as usize].clone())
             .collect();
-        Ok(Built {
-            document: Arc::new(document),
-            unwritten,
-        })
+        let built = Built::of(document, unwritten, self.memory, BUILDING);
+        drop(drawn);
+        built
     }
 }
 
@@ -512,6 +561,23 @@ fn interrupted<T>() -> Done<T> {
 }
 
 impl Built {
+    fn of(
+        document: Document,
+        unwritten: Vec<Predicate>,
+        memory: Arc<Memory>,
+        operator: &str,
+    ) -> Done<Built> {
+        let document = Arc::new(document);
+        document
+            .share
+            .resize(&memory, operator, shared_bytes(&document))?;
+        Ok(Built {
+            document,
+            unwritten,
+            memory,
+        })
+    }
+
     /// Writes the document canonical without its unwritten predicates' facts,
     /// streamed into `out`.
     pub fn write(&self, out: &mut impl std::io::Write) -> Done<()> {
@@ -528,7 +594,7 @@ impl Built {
             .map(|(at, _)| at as PredicateId)
             .collect();
         self.document
-            .write_without(&unwritten, out, &mut unbudgeted("write"))
+            .write_without(&unwritten, out, &mut drawing("A fact write", &self.memory))
     }
 }
 
@@ -538,16 +604,17 @@ fn same_predicate(x: &Predicate, y: &Predicate) -> bool {
         && x.columns.iter().zip(&y.columns).all(|(x, y)| x.same(y))
 }
 
-/// Reads a micrograph's bytes.
-pub fn read_document(bytes: &[u8]) -> Done<Built> {
-    Ok(Built {
-        document: Arc::new(Document::read(bytes, &mut unbudgeted("read"))?),
-        unwritten: Vec::new(),
-    })
+/// Reads a micrograph's bytes, drawing from `memory`.
+pub fn read_document(bytes: &[u8], memory: Arc<Memory>) -> Done<Built> {
+    const READING: &str = "A fact read";
+    let document = Document::read(bytes, &mut drawing(READING, &memory))?;
+    Built::of(document, Vec::new(), memory, READING)
 }
 
-/// The union of `documents`, leaving out what any of them leaves out.
-pub fn compose_documents(documents: &[&Built]) -> Done<Built> {
+/// The union of `documents`, leaving out what any of them leaves out,
+/// drawing from `memory`.
+pub fn compose_documents(documents: &[&Built], memory: Arc<Memory>) -> Done<Built> {
+    const COMPOSING: &str = "A fact composition";
     let parts: Vec<&Document> = documents.iter().map(|built| &*built.document).collect();
     let mut unwritten: Vec<Predicate> = Vec::new();
     for predicate in documents.iter().flat_map(|built| &built.unwritten) {
@@ -558,8 +625,6 @@ pub fn compose_documents(documents: &[&Built]) -> Done<Built> {
             unwritten.push(predicate.clone());
         }
     }
-    Ok(Built {
-        document: Arc::new(crate::facts::compose(&parts, &mut unbudgeted("compose"))?),
-        unwritten,
-    })
+    let document = crate::facts::compose(&parts, &mut drawing(COMPOSING, &memory))?;
+    Built::of(document, unwritten, memory, COMPOSING)
 }
