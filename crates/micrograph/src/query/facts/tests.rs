@@ -753,3 +753,89 @@ fn follows_every_replacement_a_group_states() {
     assert_eq!(twice.0, once.0.map(|count| count + 1));
     assert_eq!(twice.1, once.1.map(|count| count + 1));
 }
+
+/// Two declarations of `label`, the first `(dependency, word)`, the second
+/// `(workspace, word)`, each with one fact.
+fn labelled() -> Document {
+    let mut work = unmetered();
+    let mut builder = Builder::new(&mut work);
+    let package = builder.predicate("package").expect("a predicate");
+    let on_node = builder
+        .declare("label", &[Sort::Dependency, Sort::Word], None, &[])
+        .expect("a predicate");
+    let on_workspace = builder
+        .declare("label", &[Sort::Workspace, Sort::Word], None, &[])
+        .expect("a predicate");
+    assert_ne!(on_node, on_workspace);
+    let dependency = builder.dependency().expect("a node");
+    let id = Term::Word(builder.word(FA1).expect("a word"));
+    let (node_label, workspace_label) = (
+        Term::Word(builder.word("node label").expect("a word")),
+        Term::Word(builder.word("workspace label").expect("a word")),
+    );
+    builder
+        .define(package, &[Term::Node(dependency), id])
+        .expect("a fact");
+    let mut graph = builder.graph();
+    let workspace = graph.workspace();
+    graph
+        .state(on_node, &[Term::Node(dependency), node_label])
+        .expect("a fact");
+    graph
+        .state(on_workspace, &[Term::Workspace(workspace), workspace_label])
+        .expect("a fact");
+    builder.finish(&mut work).expect("a document")
+}
+
+#[test]
+fn reads_each_declaration_of_a_shared_name_apart() {
+    let document = labelled();
+    let label = |text: &str| document.words().find(text).expect("a word");
+    let (node_label, workspace_label) = (label("node label"), label("workspace label"));
+    let engine = engine_of(document);
+    let labels = |name: &str| {
+        ask(
+            &engine,
+            json!({"op": "match", "patterns": [fact(name, &[var("?s"), var("?l")])], "select": ["?s", "?l"]}),
+        )
+    };
+    assert_eq!(labels("label#0").expect("rows"), json!([[0, node_label]]));
+    assert_eq!(
+        labels("label#1").expect("rows"),
+        json!([[0, 0, workspace_label]])
+    );
+    for name in ["label", "label#2"] {
+        assert!(matches!(
+            labels(name),
+            Err(Fail::Query { rule, .. }) if rule.name() == "predicate"
+        ));
+    }
+    let crossed = json!({
+        "op": "match",
+        "patterns": [fact("label#0", &[var("?s"), var("_")]), fact("label#1", &[var("?s"), var("_")])],
+        "select": ["?s"],
+    });
+    assert!(matches!(
+        ask(&engine, crossed),
+        Err(Fail::Query { rule, .. }) if rule.name() == "sort"
+    ));
+
+    let mut spec: Json = serde_json::from_str(SPEC).expect("the spec");
+    spec["state"].as_array_mut().expect("state").push(json!({
+        "name": "label",
+        "columns": ["workspace", "word"],
+        "roles": ["workspace", "label"],
+    }));
+    let spec = Arc::new(FactSpec::compile(&spec.to_string()).expect("a spec"));
+    let engine = FactEngine::new(Arc::new(labelled()), spec, None).expect("an engine");
+    let spec_label = ask(
+        &engine,
+        json!({"op": "match", "patterns": [fact("label", &[var("?w"), var("?l")])], "select": ["?w", "?l"]}),
+    );
+    assert_eq!(spec_label.expect("rows"), json!([[0, 0, workspace_label]]));
+    let aliased = ask(
+        &engine,
+        json!({"op": "match", "patterns": [fact("label", &[var("?w"), var("?l")]), fact("label#1", &[var("?w"), var("?l")])], "select": ["?w", "?l"]}),
+    );
+    assert_eq!(aliased.expect("rows"), json!([[0, 0, workspace_label]]));
+}
