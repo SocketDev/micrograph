@@ -8,6 +8,7 @@ import { queryEngine, refusal, valueOf } from '../helpers/test-query.js'
 import { dependencyLayers, randomModules } from '../helpers/test-utils.js'
 import { FAILUREACCESS, dependenciesOf, example, exampleDoc } from '../helpers/test-domain.js'
 import { fieldsAt, groupWalk, withUnresolved } from '../helpers/test-walk-reference.js'
+import { RECORD_EXAMPLE } from '../helpers/test-record-example.js'
 
 
 // §10 with b's main group unresolved and a's test group incomplete.
@@ -64,7 +65,7 @@ async function matchesReference(doc: unknown[], sources: Sources, ks: readonly n
 
 describe('why', () => {
   it('gives §10 why a package is present', async () => {
-    const doc: unknown[] = JSON.parse(example('micro-sbom.md'))
+    const doc: unknown[] = JSON.parse(RECORD_EXAMPLE)
     const engine = queryEngine(MICRO_SBOM_SPEC, doc)
     const packages = Q.nodes('package', 'id', FAILUREACCESS)
     const why = await valueOf(engine, Q.why(packages, 3, { total: true, bySource: true }), 'why')
@@ -92,7 +93,7 @@ describe('why', () => {
   })
 
   it('reads every member by default, and leaves out totals not asked for', async () => {
-    const doc: unknown[] = JSON.parse(example('micro-sbom.md'))
+    const doc: unknown[] = JSON.parse(RECORD_EXAMPLE)
     const engine = queryEngine(MICRO_SBOM_SPEC, doc)
     const packages = Q.nodes('package')
     const members = await valueOf(engine, Q.why(packages, 5, { sources: Q.nodes('member') }), 'why')
@@ -104,7 +105,7 @@ describe('why', () => {
 
   it('refuses a spec with no domain, packages of another kind, sources of no walk, and a bad k', async () => {
     const packages = Q.nodes('package')
-    const engine = queryEngine(MICRO_SBOM_SPEC, JSON.parse(example('micro-sbom.md')))
+    const engine = queryEngine(MICRO_SBOM_SPEC, JSON.parse(RECORD_EXAMPLE))
     expect(refusal(() => engine.compile(Q.why(packages, 1, { sources: Q.nodes('member') })))).toBeUndefined()
     expect(refusal(() => queryEngine(ATLAS, atlas()).compile(Q.why(Q.nodes('place'), 1)))).toBe('spec')
     expect(refusal(() => engine.compile(Q.why(Q.nodes('member'), 1)))).toBe('sort')

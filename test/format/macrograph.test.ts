@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs'
-
 import { describe, expect, it } from 'vitest'
 
 import { isObject } from '../../src/format/document.js'
@@ -27,6 +25,7 @@ import {
   unresolvedDep,
   replaced,
 } from '../helpers/test-utils.js'
+import { RECORD_EXAMPLE, RECORD_EXAMPLE_MACROGRAPH } from '../helpers/test-record-example.js'
 
 import type { MicroSBOMMacrograph } from '../../src/format/macrograph.js'
 import type { JsonValue } from '../../src/util/canonical-json.js'
@@ -407,20 +406,12 @@ describe('microSBOMMacrograph', () => {
 
 describe('the spec', () => {
   it('gives §10 the macrograph its micrograph has', async () => {
-    const spec = readFileSync(
-      new URL('../../docs/micro-sbom.md', import.meta.url),
-      'utf8',
-    )
-    const example = spec.slice(spec.indexOf('## 10. Example'))
-    const [document, expected] = [...example.matchAll(/```json\n(.*?)```/gs)].map(
-      ([, text]) => text ?? '',
-    )
     const overlays = await MicroSBOMOverlays.load(
-      document ?? '',
+      RECORD_EXAMPLE,
       identity,
       MICRO_SBOM_OVERLAYS,
     )
-    expect(macrographText(await microSBOMMacrograph(overlays))).toBe(expected)
+    expect(macrographText(await microSBOMMacrograph(overlays))).toBe(RECORD_EXAMPLE_MACROGRAPH)
   })
 })
 

@@ -242,7 +242,7 @@ const BASE64_DIGITS: [u8; 256] = {
 };
 
 /// The bytes of padded base64 (RFC 4648, section 4) in its one spelling.
-fn canonical_base64(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn canonical_base64(text: &str) -> Option<Vec<u8>> {
     let bytes = text.as_bytes();
     if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
         return None;
