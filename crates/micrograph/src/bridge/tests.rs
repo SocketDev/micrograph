@@ -1112,7 +1112,7 @@ fn refused(refusal: Refusal) -> String {
 }
 
 fn lines(path: &str) -> Vec<Json> {
-    source(path)
+    corpus_source(path)
         .lines()
         .filter(|line| !line.is_empty())
         .map(|line| serde_json::from_str(line).expect("a case is JSON"))
@@ -1136,7 +1136,7 @@ fn bridges_the_corpus_as_its_macrographs_state() {
         .collect();
     let mut failed = Vec::new();
     let (mut run, mut compared) = (0, 0);
-    for case in lines("corpus/format/overlays.jsonl") {
+    for case in lines("format/overlays.jsonl") {
         if case["expected"].get("overlays").is_none() {
             continue;
         }
