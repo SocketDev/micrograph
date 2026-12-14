@@ -42,7 +42,7 @@ pub fn cut(
     if workspace >= found.workspaces() {
         return error(format!("Graph {graph} has no workspace {workspace}"));
     }
-    let defined = Defined::indexed(doc);
+    let defined = Defined::of(doc, true, work)?;
     let labels = Labels::of(&defined, work)?;
     let without: FxHashSet<NodeId> = dependencies.iter().copied().collect();
     let graph_facts = GraphFacts::of(&mut expanding(doc), found);

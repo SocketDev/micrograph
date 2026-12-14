@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use micrograph::facts::Document;
-use micrograph::workspace::{cut, lockfile_form_breaks, project};
+use micrograph::workspace::{Projector, cut, lockfile_form_breaks};
 use micrograph::{Meter, Work};
 
 use crate::{mb, peak, peak_from_now};
@@ -17,8 +17,9 @@ pub(crate) fn checked(doc: &Document, meter: &Meter) -> Result<(), String> {
     })?;
     timed("project", || {
         let mut records = 0;
+        let mut projector = Projector::new(doc, &mut work).map_err(refused)?;
         for graph in 0..doc.graphs().len() as u32 {
-            for projection in project(doc, graph, &mut work).map_err(refused)? {
+            for projection in projector.project(graph, &mut work).map_err(refused)? {
                 records += projection.records.len();
             }
         }

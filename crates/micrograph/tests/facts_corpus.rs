@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 
 use micrograph::bridge::{Bridged, Overlaid, Stated, bridge};
 use micrograph::facts::Document;
-use micrograph::workspace::{Completeness, RecordOf, lockfile_form_breaks, project_workspace};
+use micrograph::workspace::{
+    Completeness, Projector, RecordOf, lockfile_form_breaks, project_workspace,
+};
 use micrograph::{Done, LoadOptions, Meter, Records, Refusal, Registry, Spec, Work, load_overlays};
 
 fn root() -> PathBuf {
@@ -259,6 +261,7 @@ fn projection_corpus() {
         let (spec, records, bridged) = bridged_with(&text, None);
         let starts = starts(&spec, &records);
         let doc = &bridged.document;
+        let mut projector = Projector::new(doc, &mut work()).expect("indexed");
         for expected in case["expected"].as_array().expect("projections") {
             run += 1;
             let producer = starts["producer"] as i32
@@ -267,6 +270,8 @@ fn projection_corpus() {
                 + expected["workspace"].as_i64().expect("a workspace") as i32;
             let (graph, local) = bridged.workspaces[&(producer, workspace)];
             let projection = project_workspace(doc, graph, local, &mut work()).expect("projected");
+            let indexed = projector.project(graph, &mut work()).expect("projected");
+            assert_eq!(indexed[local as usize], projection, "{path} indexed");
             let found: Vec<Value> = projection
                 .records
                 .iter()

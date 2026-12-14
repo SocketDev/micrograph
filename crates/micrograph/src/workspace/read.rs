@@ -7,30 +7,17 @@ use crate::facts::predicates as built_in;
 use crate::facts::{Column, Document, Graph, NodeId, Relation, Tuples, WordId, WorkspaceId};
 use crate::work::{Done, Work, error};
 
-/// The rows of a tuple prefix: tuples are sorted.
-fn rows_within(tuples: Tuples<'_>, prefix: &[u32]) -> Range<usize> {
-    let (mut from, mut to) = (0, tuples.len());
-    for (at, &key) in prefix.iter().enumerate() {
-        let column = tuples.column(at);
-        (from, to) = (
-            column.partition_point(from..to, |value| value < key),
-            column.partition_point(from..to, |value| value <= key),
-        );
-    }
-    from..to
-}
-
-/// Numbers of one column over some rows, packed in the document or plain.
+/// Numbers of one column over some rows.
 #[derive(Clone, Copy)]
 pub(crate) enum Run<'a> {
     Packed(Column<'a>, usize, usize),
-    Plain(&'a [u32]),
+    Empty,
 }
 
 impl<'a> Run<'a> {
     fn of(tuples: Tuples<'a>, column: usize, rows: Range<usize>) -> Run<'a> {
         if rows.is_empty() {
-            return Run::Plain(&[]);
+            return Run::Empty;
         }
         Run::Packed(tuples.column(column), rows.start, rows.end)
     }
@@ -38,14 +25,14 @@ impl<'a> Run<'a> {
     pub fn len(self) -> usize {
         match self {
             Run::Packed(_, start, end) => end - start,
-            Run::Plain(numbers) => numbers.len(),
+            Run::Empty => 0,
         }
     }
 
     pub fn get(self, at: usize) -> u32 {
         match self {
             Run::Packed(column, start, _) => column.get(start + at),
-            Run::Plain(numbers) => numbers[at],
+            Run::Empty => unreachable!("row {at} of none"),
         }
     }
 
@@ -94,105 +81,132 @@ pub(crate) const UNRESOLVED: u32 = 1;
 pub(crate) const INCOMPLETE: u32 = 2;
 pub(crate) const FLAGS: u32 = 2;
 
-/// A document's identifying facts, read by node.
-pub(crate) struct Defined<'d> {
-    pub doc: &'d Document,
-    package: Tuples<'d>,
-    module: Tuples<'d>,
-    depends_on: Tuples<'d>,
-    // For a reader of every workspace, each dependency's `dependsOn` targets
-    // and where they start, unpacked; empty for one that reads a few.
-    children_at: Vec<u32>,
-    children: Vec<NodeId>,
-    name: Tuples<'d>,
-    direct: Tuples<'d>,
-    replaced: Tuples<'d>,
-    unresolved: Tuples<'d>,
-    incomplete: Tuples<'d>,
+/// A defining relation's rows by their first column.
+struct Lookup<'d> {
+    tuples: Tuples<'d>,
+    index: Option<Index>,
 }
 
-impl<'d> Defined<'d> {
-    pub fn of(doc: &'d Document) -> Defined<'d> {
-        let define = |predicate| doc.define(predicate).stated();
-        Defined {
-            doc,
-            package: define(built_in::PACKAGE),
-            module: define(built_in::MODULE),
-            depends_on: define(built_in::DEPENDS_ON),
-            children_at: Vec::new(),
-            children: Vec::new(),
-            name: define(built_in::NAME),
-            direct: define(built_in::DIRECT),
-            replaced: define(built_in::REPLACED),
-            unresolved: define(built_in::UNRESOLVED),
-            incomplete: define(built_in::INCOMPLETE),
+struct Index {
+    least: u32,
+    starts: Vec<u32>,
+}
+
+impl<'d> Lookup<'d> {
+    fn of(tuples: Tuples<'d>, indexed: bool, work: &mut Work) -> Done<Lookup<'d>> {
+        let mut lookup = Lookup {
+            tuples,
+            index: None,
+        };
+        if !indexed || tuples.is_empty() {
+            return Ok(lookup);
+        }
+        let column = tuples.column(0);
+        let least = column.get(0);
+        let span = (column.get(tuples.len() - 1) - least) as usize + 1;
+        // A sparse relation is searched: its index would outgrow its rows.
+        if span > 2 * tuples.len() {
+            return Ok(lookup);
+        }
+        work.steps(span + tuples.len())?;
+        let mut starts = vec![0u32; span + 1];
+        for first in column.iter() {
+            starts[(first - least) as usize + 1] += 1;
+        }
+        for at in 1..starts.len() {
+            starts[at] += starts[at - 1];
+        }
+        lookup.index = Some(Index { least, starts });
+        Ok(lookup)
+    }
+
+    fn rows(&self, first: u32) -> Range<usize> {
+        let Some(Index { least, starts }) = &self.index else {
+            if self.tuples.is_empty() {
+                return 0..0;
+            }
+            let (column, len) = (self.tuples.column(0), self.tuples.len());
+            return column.partition_point(0..len, |at| at < first)
+                ..column.partition_point(0..len, |at| at <= first);
+        };
+        let at = first.wrapping_sub(*least) as usize;
+        match starts.get(at..at.saturating_add(2)) {
+            Some(&[from, to]) => from as usize..to as usize,
+            _ => 0..0,
         }
     }
 
-    pub fn indexed(doc: &'d Document) -> Defined<'d> {
-        let mut defined = Defined::of(doc);
-        let edges = defined.depends_on;
-        let mut children_at = vec![0u32; doc.dependencies() as usize + 1];
-        let mut children = Vec::with_capacity(edges.len());
-        if !edges.is_empty() {
-            for parent in edges.column(0).iter() {
-                children_at[parent as usize + 1] += 1;
-            }
-            children.extend(edges.column(1).iter());
-        }
-        for at in 1..children_at.len() {
-            children_at[at] += children_at[at - 1];
-        }
-        defined.children_at = children_at;
-        defined.children = children;
-        defined
+    fn run(&self, column: usize, first: u32) -> Run<'d> {
+        Run::of(self.tuples, column, self.rows(first))
+    }
+}
+
+/// A document's identifying facts, read by node.
+pub(crate) struct Defined<'d> {
+    pub doc: &'d Document,
+    package: Lookup<'d>,
+    module: Lookup<'d>,
+    depends_on: Lookup<'d>,
+    name: Lookup<'d>,
+    direct: Lookup<'d>,
+    replaced: Lookup<'d>,
+    unresolved: Lookup<'d>,
+    incomplete: Lookup<'d>,
+}
+
+impl<'d> Defined<'d> {
+    pub fn of(doc: &'d Document, indexed: bool, work: &mut Work) -> Done<Defined<'d>> {
+        let mut define = |predicate| Lookup::of(doc.define(predicate).stated(), indexed, work);
+        Ok(Defined {
+            doc,
+            package: define(built_in::PACKAGE)?,
+            module: define(built_in::MODULE)?,
+            depends_on: define(built_in::DEPENDS_ON)?,
+            name: define(built_in::NAME)?,
+            direct: define(built_in::DIRECT)?,
+            replaced: define(built_in::REPLACED)?,
+            unresolved: define(built_in::UNRESOLVED)?,
+            incomplete: define(built_in::INCOMPLETE)?,
+        })
     }
 
     pub fn is_group(&self, node: NodeId) -> bool {
         node >= self.doc.dependencies()
     }
 
-    pub fn children(&self, dependency: NodeId) -> Run<'_> {
-        let at = dependency as usize;
-        match self.children_at.get(at..at + 2) {
-            Some(&[from, to]) => Run::Plain(&self.children[from as usize..to as usize]),
-            _ => Run::of(
-                self.depends_on,
-                1,
-                rows_within(self.depends_on, &[dependency]),
-            ),
-        }
+    pub fn children(&self, dependency: NodeId) -> Run<'d> {
+        self.depends_on.run(1, dependency)
     }
 
     pub fn packages(&self, dependency: NodeId) -> Run<'d> {
-        Run::of(self.package, 1, rows_within(self.package, &[dependency]))
+        self.package.run(1, dependency)
     }
 
     pub fn modules(&self, dependency: NodeId) -> Run<'d> {
-        Run::of(self.module, 1, rows_within(self.module, &[dependency]))
+        self.module.run(1, dependency)
     }
 
     pub fn names(&self, group: NodeId) -> Run<'d> {
-        Run::of(self.name, 1, rows_within(self.name, &[group]))
+        self.name.run(1, group)
     }
 
     pub fn direct(&self, group: NodeId) -> Run<'d> {
-        Run::of(self.direct, 1, rows_within(self.direct, &[group]))
+        self.direct.run(1, group)
     }
 
     /// Its `replaced` facts' froms and tos, sorted by from.
     pub fn replaced(&self, group: NodeId) -> (Run<'d>, Run<'d>) {
-        let rows = rows_within(self.replaced, &[group]);
+        let rows = self.replaced.rows(group);
         (
-            Run::of(self.replaced, 1, rows.clone()),
-            Run::of(self.replaced, 2, rows),
+            Run::of(self.replaced.tuples, 1, rows.clone()),
+            Run::of(self.replaced.tuples, 2, rows),
         )
     }
 
     pub fn flags(&self, node: NodeId) -> u32 {
-        let has = |tuples: Tuples<'_>| !rows_within(tuples, &[node]).is_empty();
-        (if has(self.unresolved) { UNRESOLVED } else { 0 })
-            | (if has(self.incomplete) { INCOMPLETE } else { 0 })
+        let has = |lookup: &Lookup<'_>| !lookup.rows(node).is_empty();
+        (if has(&self.unresolved) { UNRESOLVED } else { 0 })
+            | (if has(&self.incomplete) { INCOMPLETE } else { 0 })
     }
 }
 
@@ -382,18 +396,17 @@ impl Labels {
         // Most dependencies have one word: they sort by it alone.
         let mut first = vec![0u64; count as usize];
         let mut many = vec![false; count as usize];
-        for (kind, tuples) in [(1u64, defined.module), (0, defined.package)] {
+        for (kind, tuples) in [(0u64, defined.package.tuples), (1, defined.module.tuples)] {
             if tuples.is_empty() {
                 continue;
             }
-            let words = tuples.column(1).to_vec();
-            let nodes = tuples.column(0).to_vec();
-            for at in (0..tuples.len()).rev() {
-                let dependency = nodes[at] as usize;
-                if first[dependency] != 0 {
+            for (dependency, word) in tuples.column(0).iter().zip(tuples.column(1).iter()) {
+                let dependency = dependency as usize;
+                if first[dependency] == 0 {
+                    first[dependency] = (kind << 32 | word as u64) + 1;
+                } else {
                     many[dependency] = true;
                 }
-                first[dependency] = (kind << 32 | words[at] as u64) + 1;
             }
         }
         let words = |dependency: NodeId| {

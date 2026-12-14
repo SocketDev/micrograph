@@ -6,7 +6,7 @@ use crate::facts::{Document, NodeId, Relation, Value, WordId, WorkspaceId};
 use crate::util::js::compare_code_units;
 use crate::work::{Done, Work, error};
 use crate::workspace::read::{
-    Contexts, Defined, Fact, GraphFacts, INCOMPLETE, UNRESOLVED, WorkspaceFacts,
+    Contexts, Defined, Expand, Fact, GraphFacts, INCOMPLETE, UNRESOLVED, WorkspaceFacts, expanding,
 };
 use crate::workspace::trees::listed;
 
@@ -45,10 +45,38 @@ pub struct Projection<'d> {
 
 /// §7's projection of each workspace of `graph`.
 pub fn project<'d>(doc: &'d Document, graph: u32, work: &mut Work) -> Done<Vec<Projection<'d>>> {
-    let defined = Defined::of(doc);
-    let facts = graph_facts(doc, graph)?;
+    let mut expand = |relation: Relation<'_>, fact: &mut Fact<'_>| doc.each_fact(relation, fact);
+    project_in(&Defined::of(doc, false, work)?, &mut expand, graph, work)
+}
+
+/// Projects many graphs of one document, indexing it once.
+pub struct Projector<'d> {
+    defined: Defined<'d>,
+    expand: Box<Expand<'d>>,
+}
+
+impl<'d> Projector<'d> {
+    pub fn new(doc: &'d Document, work: &mut Work) -> Done<Projector<'d>> {
+        Ok(Projector {
+            defined: Defined::of(doc, true, work)?,
+            expand: Box::new(expanding(doc)),
+        })
+    }
+
+    pub fn project(&mut self, graph: u32, work: &mut Work) -> Done<Vec<Projection<'d>>> {
+        project_in(&self.defined, &mut self.expand, graph, work)
+    }
+}
+
+fn project_in<'d>(
+    defined: &Defined<'d>,
+    expand: &mut Expand<'_>,
+    graph: u32,
+    work: &mut Work,
+) -> Done<Vec<Projection<'d>>> {
+    let facts = graph_facts(defined.doc, expand, graph)?;
     (0..facts.workspaces)
-        .map(|workspace| project_workspace_in(&defined, &facts, graph, workspace, work))
+        .map(|workspace| project_workspace_in(defined, &facts, graph, workspace, work))
         .collect()
 }
 
@@ -58,20 +86,20 @@ pub fn project_workspace<'d>(
     workspace: WorkspaceId,
     work: &mut Work,
 ) -> Done<Projection<'d>> {
-    let defined = Defined::of(doc);
-    let facts = graph_facts(doc, graph)?;
+    let defined = Defined::of(doc, false, work)?;
+    let mut expand = |relation: Relation<'_>, fact: &mut Fact<'_>| doc.each_fact(relation, fact);
+    let facts = graph_facts(doc, &mut expand, graph)?;
     if workspace >= facts.workspaces {
         return error(format!("Graph {graph} has no workspace {workspace}"));
     }
     project_workspace_in(&defined, &facts, graph, workspace, work)
 }
 
-fn graph_facts(doc: &Document, graph: u32) -> Done<GraphFacts> {
+fn graph_facts(doc: &Document, expand: &mut Expand<'_>, graph: u32) -> Done<GraphFacts> {
     if graph as usize >= doc.graphs().len() {
         return error(format!("The document has no graph {graph}"));
     }
-    let mut expand = |relation: Relation<'_>, fact: &mut Fact<'_>| doc.each_fact(relation, fact);
-    Ok(GraphFacts::of(&mut expand, doc.graph(graph as usize)))
+    Ok(GraphFacts::of(expand, doc.graph(graph as usize)))
 }
 
 #[derive(Default)]

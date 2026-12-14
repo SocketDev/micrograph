@@ -20,7 +20,7 @@ pub struct FormBreak {
 /// W13 for every workspace of every graph, one workspace's trees at a time.
 /// Reports; never refuses. Costs the size of the groups' trees.
 pub fn lockfile_form_breaks(doc: &Document, work: &mut Work) -> Done<Vec<FormBreak>> {
-    let defined = Defined::indexed(doc);
+    let defined = Defined::of(doc, true, work)?;
     let labels = Labels::of(&defined, work)?;
     let mut expand = expanding(doc);
     let mut breaks = Vec::new();

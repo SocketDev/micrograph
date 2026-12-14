@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use crate::facts::{BNode, BWord, Builder, Document, PredicateId, Relation, Sort, Term};
 use crate::work::Work;
 use crate::work::unmetered;
+use crate::workspace::read::Defined;
 use crate::workspace::{
     Completeness, Cut, FormBreak, Projection, RecordOf, cut, lockfile_form_breaks, project,
 };
@@ -714,4 +715,67 @@ fn leaves_a_member_fact_on_a_dependency_its_groups_now_read_apart_unbound() {
         projected(&cut.document),
         ["x -> y []", "y ->  []", "app -> x []"]
     );
+}
+
+#[test]
+fn reads_nodes_alike_indexed_or_not_across_many_rows() {
+    let mut facts = Facts::new();
+    let names: Vec<String> = (0..300).map(|at| format!("p{at}")).collect();
+    let dependencies: Vec<BNode> = names
+        .iter()
+        .enumerate()
+        .map(|(at, name)| {
+            let node = facts.package(name);
+            for extra in 0..at % 3 {
+                let word = facts.word(&format!("{name}-{extra}"));
+                facts.define("package", &[Term::Node(node), Term::Word(word)]);
+            }
+            if at % 5 == 1 {
+                let word = facts.word(&format!("m{at}"));
+                facts.define("module", &[Term::Node(node), Term::Word(word)]);
+            }
+            if at % 7 == 0 {
+                facts.flag(node, "unresolved");
+            }
+            if at % 2 == 0 {
+                facts.flag(node, "incomplete");
+            }
+            node
+        })
+        .collect();
+    for (at, &parent) in dependencies.iter().enumerate() {
+        let children: Vec<BNode> = (0..at % 5)
+            .map(|step| dependencies[(at * 7 + step * 13) % dependencies.len()])
+            .collect();
+        facts.on(parent, &children);
+    }
+    let groups: Vec<BNode> = (0..90)
+        .map(|at| {
+            let direct: Vec<BNode> = (0..at % 4)
+                .map(|step| dependencies[at * 3 + step])
+                .collect();
+            let replaced = [(dependencies[at], dependencies[at + 1])];
+            facts.group(&format!("g{at}"), &direct, &replaced[..at % 2])
+        })
+        .collect();
+    facts.member("app", &groups);
+    let doc = facts.finish();
+    let read = |indexed| Defined::of(&doc, indexed, &mut unmetered()).expect("read");
+    let (plain, indexed) = (read(false), read(true));
+    for node in 0..doc.dependencies() + doc.groups() + 2 {
+        let read = |defined: &Defined<'_>| {
+            let (froms, tos) = defined.replaced(node);
+            [
+                defined.packages(node).to_vec(),
+                defined.modules(node).to_vec(),
+                defined.children(node).to_vec(),
+                defined.names(node).to_vec(),
+                defined.direct(node).to_vec(),
+                froms.to_vec(),
+                tos.to_vec(),
+                vec![defined.flags(node)],
+            ]
+        };
+        assert_eq!(read(&indexed), read(&plain), "node {node}");
+    }
 }
