@@ -54,6 +54,18 @@
       "types": "./dist/engine/engine.d.ts",
       "default": "./dist/engine/engine.js"
     },
+    "./fact-builder": {
+      "types": "./dist/facts/builder.d.ts",
+      "default": "./dist/facts/builder.js"
+    },
+    "./fact-document": {
+      "types": "./dist/facts/document.d.ts",
+      "default": "./dist/facts/document.js"
+    },
+    "./fact-predicates": {
+      "types": "./dist/facts/predicates.d.ts",
+      "default": "./dist/facts/predicates.js"
+    },
     "./graph-builder": {
       "types": "./dist/graph/graph-builder.d.ts",
       "default": "./dist/graph/graph-builder.js"

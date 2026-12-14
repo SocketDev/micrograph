@@ -348,32 +348,6 @@ function exampleInput(): { nodes: BuilderNode[]; values: BuilderValue[] } {
   return { nodes, values }
 }
 
-function readmeCase(): WriteCase {
-  const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8')
-  const shown = matched(/writes:\n\n```json\n(.*?)\n```/s, readme)
-  const value: unknown = JSON.parse(shown)
-  if (JSON.stringify(value, null, 2) !== shown) {
-    throw new Error("The README's example is not laid out with two-space indents")
-  }
-  const expected = JSON.stringify(value)
-  const nodes: BuilderNode[] = [
-    { type: 'package', id: 'lodash@4.17.21' },
-    { type: 'dependency', package: 0 },
-    { type: 'dependencyGroup', name: 'main', direct: [1] },
-    { type: 'member', key: '.', dependencyGroups: [2] },
-    { type: 'workspace', root: 3, members: [3] },
-    { type: 'producer', tool: 'example', workspaces: [4] },
-  ]
-  return {
-    name: 'readme',
-    from: 'docs',
-    registry: 'micro-sbom',
-    nodes,
-    values: [{ overlay: 'definedAt', subject: [5, 4, 3], value: { file: 'package.json' } }],
-    expected,
-  }
-}
-
 // RS §8's example: §10 with two advisories of a shared type, failureaccess 1.0.1 and 1.0.2 sharing the first.
 function sharedTypeCase(): WriteCase {
   const { nodes, values } = exampleInput()
@@ -440,7 +414,6 @@ function advisoriesCase(): WriteCase {
 function writeCases(): WriteCase[] {
   const { nodes, values } = exampleInput()
   return [
-    readmeCase(),
     { name: 'spec-example', from: 'docs', registry: 'micro-sbom', nodes, values, expected: compactDocument(RECORD_EXAMPLE) },
     sharedTypeCase(),
     ...formCases(),

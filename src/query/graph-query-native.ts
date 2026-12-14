@@ -227,6 +227,56 @@ export type NativeLockfileWriter = {
   commit(store: NativeStore, root: string): Promise<NativeLockfileWritten>
 }
 
+// A document of facts (§0): its text comes in pieces of about `size` bytes, then null.
+export type NativeFactDocument = {
+  text(size: number): NativeFactText
+  graphs(): number
+}
+
+export type NativeFactText = {
+  next(): Promise<Uint8Array | null>
+  close(): void
+}
+
+// Rows of 5: predicate, subject shape, two subject numbers, value count. Shapes: 0 the producer
+// or workspace, 1 a package or member, 2 a group, 3 a group's entry, 4 a member's entry, 5 `b`
+// terms from `a` in `terms`, each (tag, a, b): 0 word `a`, 1 the workspace, 2 group `a`, 3 member
+// `a`'s entry `b`, 4 group `a`'s entry `b`. Rows take their values in row order: JSON texts in
+// `texts` as UTF-8, value `i` ending at `ends[i]`.
+export type NativeFactWriter = {
+  // Each declared predicate's id, in the order of the declarations.
+  predicates(): number[]
+  producer(tool: string[], source: string[], run: string[]): number
+  state(
+    producer: number,
+    words: string[],
+    rows: Uint32Array,
+    terms: Uint32Array,
+    texts: Uint8Array,
+    ends: Uint32Array,
+  ): Promise<void>
+  // Entries are a word, or `~member`; pairs are (entry, entry), (member, word), (member, name word)
+  // and (group, entry); flags 1 unresolved, 2 incomplete. Gives each statement naming no term.
+  commit(
+    producer: number,
+    words: string[],
+    entries: Int32Array,
+    entryFlags: Uint32Array,
+    dependsOn: Uint32Array,
+    members: Uint32Array,
+    roots: Uint32Array,
+    memberPackages: Uint32Array,
+    groups: Uint32Array,
+    groupFlags: Uint32Array,
+    direct: Uint32Array,
+    rows: Uint32Array,
+    terms: Uint32Array,
+    texts: Uint8Array,
+    ends: Uint32Array,
+  ): Promise<string[]>
+  finish(): Promise<NativeFactDocument>
+}
+
 // The root member's package first, then walk order; or why the producer is not one.
 export type NativeSingleMember = {
   readonly unwritable?: string
@@ -443,6 +493,10 @@ export type GraphQueryNative = {
   // A document's node records as read, each target its position; refuses the first record a
   // reader refuses.
   recordsOf(spec: NativeSpec, document: Uint8Array): Promise<NativeDocumentRecords>
+  // Declarations as `[name, { context, value? | values, written? }]` and `[name, { value }]` pairs' JSON text.
+  NativeFactWriter: new (declarations: string) => NativeFactWriter
+  readFactDocument(bytes: Uint8Array): Promise<NativeFactDocument>
+  composeFactDocuments(documents: NativeFactDocument[]): Promise<NativeFactDocument>
   NativeLockfileWorkspace: new (flags: number) => NativeLockfileWorkspace
   // Flag bits in the order `flags` lists the spec's lockfileForm flags.
   NativeLockfileWriter: new (store: NativeStore, flags: string[]) => NativeLockfileWriter

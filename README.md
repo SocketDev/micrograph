@@ -86,26 +86,21 @@ A spec language and engine for graphs as facts. A spec declares sorts of terms a
 [MicroSBOM](docs/micro-sbom.md) is the first spec built on μgraph. It records how software was resolved: packages, dependencies, groups, members and workspaces are terms; `dependsOn`, `direct`, `member` and anything else a tool knows are predicates over them. A producer's facts are one graph. A package id is an opaque string the host chooses. More in [examples/](examples), as micrographs and macrographs.
 
 ```ts
-import { MicroSBOMStore } from '@socketsecurity/micrograph/store'
-import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
-import { MICRO_SBOM_OVERLAYS } from '@socketsecurity/micrograph/overlay-registry'
-import { exportMicroSBOM } from '@socketsecurity/micrograph/micro-sbom-export'
+import { MicroSBOMBuilder } from '@socketsecurity/micrograph/fact-builder'
+import { exportMicroSBOM } from '@socketsecurity/micrograph/fact-document'
 
-const store = new MicroSBOMStore((id: string) => id)
+const b = new MicroSBOMBuilder()
+const producer = b.producer({ tool: 'example' })
+const workspace = producer.workspace()
+const app = workspace.member('.').root()
+const express = workspace.dependency('express@4.21.2')
+const debug = workspace.dependency('debug@2.6.9')
+app.group('main').direct(express)
+express.dependsOn(debug)
+b.state('definedAt', app, { file: 'package.json' })
+await workspace.commit()
 
-const lodash = store.add({ kind: 'package', id: 'lodash@4.17.21' })
-const usesLodash = store.add({ kind: 'dependency', package: lodash })
-const main = store.add({ kind: 'dependencyGroup', name: 'main', direct: [usesLodash] })
-const app = store.add({ kind: 'member', key: '.', dependencyGroups: [main] })
-const workspace = store.add({ kind: 'workspace', root: app, members: [app] })
-const producer = store.add({ kind: 'producer', tool: 'example', workspaces: [workspace] })
-
-const overlays = new MicroSBOMOverlays(store, MICRO_SBOM_OVERLAYS)
-overlays.set('definedAt', [producer, workspace, app], { file: 'package.json' })
-
-for await (const chunk of exportMicroSBOM(overlays, { encoding: 'micrograph' })) {
-  process.stdout.write(chunk)
-}
+process.stdout.write(await exportMicroSBOM(await b.finish()))
 ```
 
 writes:
@@ -114,66 +109,33 @@ writes:
 {
   "spec": "micro-sbom",
   "version": 1,
-  "k": [
-    {
-      "i": "lodash@4.17.21"
-    }
+  "w": [
+    ".",
+    "debug@2.6.9",
+    "example",
+    "express@4.21.2",
+    "main"
   ],
-  "d": [
-    {
-      "p": 0
-    }
-  ],
+  "f": {
+    "d": "10",
+    "i": "01",
+    "n": "04",
+    "p": "0113"
+  },
   "g": [
     {
-      "d": [
-        0
-      ],
-      "n": "main"
-    }
-  ],
-  "m": [
-    {
-      "d": [
-        0
-      ],
-      "k": "."
-    }
-  ],
-  "w": [
-    {
-      "m": [
-        0
-      ],
-      "r": 0
-    }
-  ],
-  "p": [
-    {
-      "t": "example",
-      "w": [
-        0
+      "t": "2",
+      "m": "00",
+      "r": "00",
+      "g": "000",
+      "definedAt": [
+        "00",
+        {
+          "file": [
+            "package.json"
+          ]
+        }
       ]
-    }
-  ],
-  "o": [
-    {
-      "e": [
-        [
-          0
-        ]
-      ],
-      "n": "definedAt",
-      "s": [],
-      "u": 1
-    },
-    {
-      "e": [
-        "package.json"
-      ],
-      "n": "definedAt//file",
-      "s": [],
-      "u": 1
     }
   ]
 }
