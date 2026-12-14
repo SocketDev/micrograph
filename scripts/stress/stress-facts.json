@@ -1,0 +1,18 @@
+{
+  "example.license": { "context": ["word"], "value": { "type": "string" } },
+  "example.stage": { "context": ["workspace", "word", "group", "dependency"], "value": { "type": "string" } },
+  "example.repository": { "context": ["word"], "value": { "type": "string" } },
+  "example.digest": { "context": ["word"], "value": { "type": "hex" } },
+  "example.advisory": {
+    "context": ["word"],
+    "value": {
+      "type": "object",
+      "properties": { "id": { "type": "string" }, "severity": { "type": "enum", "values": ["low", "medium", "high", "critical"] }, "score": { "type": "natural" } },
+      "required": ["id", "severity", "score"]
+    }
+  },
+  "mavenScope": { "value": { "type": "enum", "values": ["compile", "provided", "runtime", "test", "system"] } },
+  "maven.scope": { "context": ["workspace", "word", "group", "dependency"], "value": { "type": "ref", "name": "mavenScope" } },
+  "socket.dev": { "context": ["workspace", "word", "group", "dependency"], "value": { "type": "true" } },
+  "socket.unknown": { "context": ["word"], "value": { "type": "true" } }
+}

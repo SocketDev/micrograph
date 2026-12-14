@@ -1,0 +1,13 @@
+{
+  "example.scope": { "context": ["workspace", "word", "group", "dependency"], "value": { "type": "enum", "values": ["build", "development", "optional", "provided", "runtime", "test"] } },
+  "example.registry": { "context": ["word"], "value": { "type": "string" } },
+  "example.advisory": {
+    "context": ["word"],
+    "value": {
+      "type": "object",
+      "properties": { "id": { "type": "string" }, "severity": { "type": "enum", "values": ["critical", "high", "low", "medium"] }, "summary": { "type": "string" } },
+      "required": ["id", "severity", "summary"]
+    }
+  },
+  "example.profile": { "context": ["workspace", "word", "group"], "value": { "type": "string" } }
+}

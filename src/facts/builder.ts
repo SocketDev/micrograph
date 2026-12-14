@@ -1,16 +1,36 @@
 import { engine } from '../engine/engine.js'
 import { IntColumn } from '../util/int-column.js'
 import { MicroSBOMDocument } from './document.js'
-import { MICRO_SBOM_PREDICATE_DECLARATIONS } from './predicates.js'
 
+import type { GraphDeclaredValue, GraphTypeDeclaration } from '../overlay/overlay-type-declarations.js'
 import type { NativeFactWriter } from '../query/graph-query-native.js'
-import type {
-  MicroSBOMContextOf,
-  MicroSBOMGeneratedBy,
-  MicroSBOMDeclarations,
-  MicroSBOMPredicateName,
-  MicroSBOMValueArguments,
-} from './predicates.js'
+import type { MICRO_SBOM_DECLARATIONS } from './micro-sbom-facts.generated.js'
+import type { FactDeclared } from './query.js'
+
+export type MicroSBOMTermSort = 'word' | 'workspace' | 'group' | 'dependency'
+
+/** A sort of term a predicate's column takes (§0); a list of two or more is a column taking any of them. */
+export type MicroSBOMSort = MicroSBOMTermSort | readonly MicroSBOMTermSort[]
+
+/** A predicate's signature (§8): the sorts of its term columns, then the type of its one value column as `value`, or of each as `values`; `written: false` keeps its facts out of the text. */
+export type MicroSBOMPredicateDeclaration = {
+  readonly context: readonly MicroSBOMSort[]
+  readonly written?: boolean
+} & (
+  | { readonly value?: GraphTypeDeclaration; readonly values?: never }
+  | { readonly value?: never; readonly values: readonly GraphTypeDeclaration[] }
+)
+
+/** A named type (§8), which value types name as `{ type: 'ref', name, value }`. */
+export type MicroSBOMNamedTypeDeclaration = { readonly value: GraphTypeDeclaration; readonly context?: never }
+
+/** Predicates and named types by name, in the writer's form. */
+export type MicroSBOMDeclarations = {
+  readonly [name: string]: MicroSBOMPredicateDeclaration | MicroSBOMNamedTypeDeclaration
+}
+
+/** States predicate `name` of `subject`, with a value for each of its value columns. */
+export type MicroSBOMState = (name: string, subject: MicroSBOMSubject, values: readonly unknown[]) => void
 
 const WHOLE = 0
 const ONE = 1
@@ -112,7 +132,7 @@ class WorkspaceInput {
 
 }
 
-type Builder = MicroSBOMBuilder<MicroSBOMDeclarations>
+type Builder = MicroSBOMBuilder<unknown>
 
 type Settled = { readonly writer: NativeFactWriter; settle(promise: Promise<unknown>): void; opened(by: number): void }
 
@@ -595,7 +615,8 @@ export type MicroSBOMTermsFor<C> = Extract<{ readonly [K in keyof C]: MicroSBOMT
 /** The subjects a predicate of context `C` takes; a group stands for each dependency it brings in. */
 export type MicroSBOMSubjectFor<C> = MicroSBOMTerms<MicroSBOMTermsFor<C>> | MicroSBOMHandleFor<C>
 
-type MicroSBOMHandleFor<C> = C extends readonly []
+/** The handle of a predicate of context `C` is stated of: a group also stands for each dependency it brings in. */
+export type MicroSBOMHandleFor<C> = C extends readonly []
   ? MicroSBOMProducer
   : C extends readonly ['word']
     ? MicroSBOMPackage
@@ -611,18 +632,18 @@ type MicroSBOMHandleFor<C> = C extends readonly []
               ? MicroSBOMMemberDependency
               : never
 
-export type MicroSBOMBuiltIns = typeof MICRO_SBOM_PREDICATE_DECLARATIONS
-
 /** A graph's own facts: who made it, and, where a resolver ran, its tool, source and run. */
 export type MicroSBOMProducerAbout = {
   readonly tool?: string
   readonly source?: string
   readonly run?: string
-  readonly generatedBy?: MicroSBOMGeneratedBy
+  readonly generatedBy?: GraphDeclaredValue<FactDeclared<typeof MICRO_SBOM_DECLARATIONS, 'generatedBy', 0>>
 }
 
 /** Takes facts from several producers at once, each workspace encoded on the engine's threads at its commit. */
-export class MicroSBOMBuilder<const R extends MicroSBOMDeclarations = MicroSBOMBuiltIns> {
+export class MicroSBOMBuilder<T> {
+  /** Statements of each predicate the builder declares, by name, a dotted name nested. */
+  readonly state: T
   readonly #writer: NativeFactWriter
   readonly #predicates = new Map<string, number>()
   readonly #producers: MicroSBOMProducer[] = []
@@ -631,13 +652,13 @@ export class MicroSBOMBuilder<const R extends MicroSBOMDeclarations = MicroSBOMB
   #open = 0
   #finishing = false
 
-  /** A builder of MicroSBOM's own predicates and those `declarations` declare (§8). */
-  constructor(declarations?: R) {
-    const builtIn = Object.keys(declarations ?? {}).find((name) => Object.hasOwn(MICRO_SBOM_PREDICATE_DECLARATIONS, name))
+  /** A builder of MicroSBOM's predicates `own` and those `declarations` declare (§8), which `statements` states through the state it is given. */
+  constructor(own: typeof MICRO_SBOM_DECLARATIONS, declarations: MicroSBOMDeclarations, statements: (state: MicroSBOMState) => T) {
+    const builtIn = Object.keys(declarations).find((name) => Object.hasOwn(own, name))
     if (builtIn !== undefined) {
       throw new Error(`${builtIn} is declared by MicroSBOM`)
     }
-    const entries = Object.entries({ ...MICRO_SBOM_PREDICATE_DECLARATIONS, ...declarations })
+    const entries = Object.entries({ ...own, ...declarations })
     this.#writer = new (engine().NativeFactWriter)(JSON.stringify(entries))
     const ids = this.#writer.predicates()
     const predicates = entries.filter(([, declaration]) => 'context' in declaration)
@@ -650,6 +671,7 @@ export class MicroSBOMBuilder<const R extends MicroSBOMDeclarations = MicroSBOMB
         this.#predicates.set(name, id)
       }
     })
+    this.state = statements((name, subject, values) => this.#stateOn(name, subject, values))
   }
 
   static {
@@ -675,21 +697,12 @@ export class MicroSBOMBuilder<const R extends MicroSBOMDeclarations = MicroSBOMB
     const producer = new MicroSBOMProducer(this, graph)
     this.#producers.push(producer)
     if (about.generatedBy !== undefined) {
-      this.#stateOn('generatedBy', producer, about.generatedBy)
+      this.#stateOn('generatedBy', producer, [about.generatedBy])
     }
     return producer
   }
 
-  /** States `predicate` of `subject`, with a value for each of the predicate's value columns. */
-  state<N extends MicroSBOMPredicateName<MicroSBOMBuiltIns & R>>(
-    predicate: N,
-    subject: MicroSBOMSubjectFor<MicroSBOMContextOf<MicroSBOMBuiltIns & R, N>>,
-    ...values: MicroSBOMValueArguments<MicroSBOMBuiltIns & R, N>
-  ): void {
-    this.#stateOn(predicate, subject, ...values)
-  }
-
-  #stateOn(predicate: string, subject: MicroSBOMSubject, ...values: readonly unknown[]): void {
+  #stateOn(predicate: string, subject: MicroSBOMSubject, values: readonly unknown[]): void {
     const id = this.#predicates.get(predicate)
     if (id === undefined) {
       throw new Error(`No predicate ${predicate}`)

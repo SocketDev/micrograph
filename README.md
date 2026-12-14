@@ -86,10 +86,10 @@ A spec language and engine for graphs as facts. A spec declares sorts of terms a
 [MicroSBOM](docs/micro-sbom.md) is the first spec built on μgraph. It records how software was resolved: packages, dependencies, groups, members and workspaces are terms; `dependsOn`, `direct`, `member` and anything else a tool knows are predicates over them. A producer's facts are one graph. A package id is an opaque string the host chooses. More in [examples/](examples), as micrographs and macrographs.
 
 ```ts
-import { MicroSBOMBuilder } from '@socketsecurity/micrograph/fact-builder'
 import { exportMicroSBOM } from '@socketsecurity/micrograph/fact-document'
+import { microSBOMBuilder } from '@socketsecurity/micrograph/micro-sbom-facts'
 
-const b = new MicroSBOMBuilder()
+const b = microSBOMBuilder()
 const producer = b.producer({ tool: 'example' })
 const workspace = producer.workspace()
 const app = workspace.member('.').root()
@@ -97,11 +97,13 @@ const express = workspace.dependency('express@4.21.2')
 const debug = workspace.dependency('debug@2.6.9')
 app.group('main').direct(express)
 express.dependsOn(debug)
-b.state('definedAt', app, { file: 'package.json' })
+b.state.definedAt(app, { file: 'package.json' })
 await workspace.commit()
 
 process.stdout.write(await exportMicroSBOM(await b.finish()))
 ```
+
+The API is generated from the spec's declarations: handles are its sorts, methods its predicates, and each statement is typed by its predicate's declaration.
 
 writes:
 
@@ -140,3 +142,35 @@ writes:
   ]
 }
 ```
+
+Queries ([query language](docs/query-language.md)) are typed from the same declarations; `tsc` refuses a predicate, sort, arity or value they do not declare:
+
+```ts
+import { factEngine } from '@socketsecurity/micrograph/fact-engine'
+import { microSBOMQueries } from '@socketsecurity/micrograph/micro-sbom-facts'
+
+const q = microSBOMQueries()
+const engine = await factEngine(document)
+const read = q.match(($) => {
+  const [, key, group] = $.group()
+  const [, dependency] = $.walk.group(group)
+  const [, id] = $.package(dependency)
+  return [key, id]
+})
+const answer = await engine.run(read)
+```
+
+- A `match` callback only builds patterns: it runs again wherever `$.rows` reads its rows.
+- `$.rows` does not read a `sources` op's rows; match the partition instead.
+
+A client declares its own predicates in a JSON file of the writer's form and generates a module of them: `DECLARATIONS`, `Scope`, `Statements`, `queries()` and `builder()`. A dotted name is a namespace, as in `$.example.scope()` and `b.state.example.scope(group, 'test')`:
+
+```ts
+import { readFileSync, writeFileSync } from 'node:fs'
+import { generateMicroSBOMModule } from '@socketsecurity/micrograph/fact-generate'
+
+const declarations = JSON.parse(readFileSync('facts.json', 'utf8'))
+writeFileSync('facts.generated.ts', generateMicroSBOMModule(declarations, { source: 'facts.json' }))
+```
+
+`checkMicroSBOMModule(declarations, 'facts.generated.ts', { source: 'facts.json' })`, in the client's own tests, throws when the module is stale. An engine reads the client's predicates given `factEngine(document, { predicates: DECLARATIONS })`.

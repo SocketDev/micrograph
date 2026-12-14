@@ -7,13 +7,12 @@ import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
 
 import { microSBOMListFlags } from '@socketsecurity/micrograph/document'
-import { MicroSBOMBuilder } from '@socketsecurity/micrograph/fact-builder'
-import { defineMicroSBOMPredicates } from '@socketsecurity/micrograph/fact-predicates'
 import { LockfileWorkspace, lockfileGraph } from '@socketsecurity/micrograph/lockfile'
 import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
 import { MICRO_SBOM_OVERLAY_DECLARATIONS, defineGraphOverlayRegistry } from '@socketsecurity/micrograph/overlay-registry'
 import { MicroSBOMStore } from '@socketsecurity/micrograph/store'
 
+import { builder } from './host-facts.generated.ts'
 import { Scan, scanShape, walkGroup } from './host-graph.ts'
 
 import type { LockfileMember, LockfileSubject, LockfileWritten } from '@socketsecurity/micrograph/lockfile'
@@ -53,25 +52,6 @@ export const HOST_REGISTRY = defineGraphOverlayRegistry({
   },
 })
 
-const SCOPES = ['build', 'development', 'optional', 'provided', 'runtime', 'test'] as const
-
-export const HOST_PREDICATES = defineMicroSBOMPredicates({
-  'example.scope': { context: ['workspace', 'word', 'group', 'dependency'], value: { type: 'enum', values: SCOPES } },
-  'example.registry': { context: ['word'], value: { type: 'string' } },
-  'example.advisory': {
-    context: ['word'],
-    value: {
-      type: 'object',
-      properties: {
-        id: { type: 'string' },
-        severity: { type: 'enum', values: ['critical', 'high', 'low', 'medium'] },
-        summary: { type: 'string' },
-      },
-      required: ['id', 'severity', 'summary'],
-    },
-  },
-  'example.profile': { context: ['workspace', 'word', 'group'], value: { type: 'string' } },
-})
 
 // Workspaces a facts run encodes at once.
 const IN_FLIGHT = 4
@@ -191,7 +171,7 @@ export async function hostBuild(
     }
     write = async () => ({ bytes: 0, digest: String(checksum) })
   } else if (mode === 'facts') {
-    const b = new MicroSBOMBuilder(HOST_PREDICATES)
+    const b = builder()
     const host = b.producer({ generatedBy: { name: 'example-advisories', version: '1.0.0' } })
     const advised = new Set<string>()
     const producers: MicroSBOMProducer[] = []
@@ -210,7 +190,7 @@ export async function hostBuild(
             generatedBy: { name: about.tool, version: about.version },
           }))
           const workspace = producer.workspace()
-          b.state('environment', workspace, scanned.environment)
+          b.state.environment(workspace, scanned.environment)
           counted()
           const members = scanned.members.map(member => workspace.member(member.key))
           const byKey = new Map(scanned.members.map((member, j) => [member.key, members[j]]))
@@ -223,7 +203,7 @@ export async function hostBuild(
             if (member.package !== undefined) {
               handle.memberPackage(scanned.packages[member.package]?.id ?? '')
             }
-            b.state('definedAt', handle, { file: member.manifest })
+            b.state.definedAt(handle, { file: member.manifest })
             counted()
             const nodes: MicroSBOMDependency[] = member.nodes.map(node => {
               if ('package' in node) {
@@ -254,17 +234,17 @@ export async function hostBuild(
               if (scannedGroup.incomplete) {
                 group.incomplete()
               }
-              b.state('example.scope', group, scannedGroup.scope)
+              b.state.example.scope(group, scannedGroup.scope)
               counted()
               if (scannedGroup.profile !== undefined) {
-                b.state('example.profile', group, scannedGroup.profile)
+                b.state.example.profile(group, scannedGroup.profile)
                 counted()
               }
             }
             for (const [node, line] of member.declared) {
               const entry = nodes[node]
               if (entry !== undefined) {
-                b.state('declaredAt', handle.dependency(entry), { file: member.manifest, start: line, end: line })
+                b.state.declaredAt(handle.dependency(entry), { file: member.manifest, start: line, end: line })
                 counted()
               }
             }
@@ -290,18 +270,18 @@ export async function hostBuild(
             }
             if (scanned.lockfile !== undefined && !written.has(node)) {
               written.add(node)
-              b.state('writtenAt', member.dependency(entry), { file: scanned.lockfile, start: pkg.line, end: pkg.line + 5 })
+              b.state.writtenAt(member.dependency(entry), { file: scanned.lockfile, start: pkg.line, end: pkg.line + 5 })
               counted()
             }
             if (!registries.has(pkg.id)) {
               registries.add(pkg.id)
-              b.state('example.registry', producer.package(pkg.id), pkg.registry)
+              b.state.example.registry(producer.package(pkg.id), pkg.registry)
               counted()
             }
             if (!advised.has(pkg.id)) {
               advised.add(pkg.id)
               for (const advisory of pkg.advisories) {
-                b.state('example.advisory', host.package(pkg.id), { id: advisory, severity: SEVERITIES[advisory.length % 4] ?? 'low', summary: `A flaw in ${pkg.id}` })
+                b.state.example.advisory(host.package(pkg.id), { id: advisory, severity: SEVERITIES[advisory.length % 4] ?? 'low', summary: `A flaw in ${pkg.id}` })
                 counted()
               }
             }

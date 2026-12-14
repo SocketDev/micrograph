@@ -62,9 +62,17 @@
       "types": "./dist/facts/document.d.ts",
       "default": "./dist/facts/document.js"
     },
-    "./fact-predicates": {
-      "types": "./dist/facts/predicates.d.ts",
-      "default": "./dist/facts/predicates.js"
+    "./fact-engine": {
+      "types": "./dist/facts/engine.d.ts",
+      "default": "./dist/facts/engine.js"
+    },
+    "./fact-generate": {
+      "types": "./dist/facts/generate.d.ts",
+      "default": "./dist/facts/generate.js"
+    },
+    "./fact-query": {
+      "types": "./dist/facts/query.d.ts",
+      "default": "./dist/facts/query.js"
     },
     "./graph-builder": {
       "types": "./dist/graph/graph-builder.d.ts",
@@ -129,6 +137,10 @@
     "./micro-sbom-export": {
       "types": "./dist/format/micro-sbom-export.d.ts",
       "default": "./dist/format/micro-sbom-export.js"
+    },
+    "./micro-sbom-facts": {
+      "types": "./dist/facts/micro-sbom-facts.generated.d.ts",
+      "default": "./dist/facts/micro-sbom-facts.generated.js"
     },
     "./micro-sbom-import": {
       "types": "./dist/format/micro-sbom-import.d.ts",
@@ -228,7 +240,7 @@
     "typecheck": "tsc -b && tsc -p tsconfig.test.json",
     "test": "vitest run",
     "examples": "vitest run examples --update",
-    "generate": "vitest run test/graph/spec-codegen --update",
+    "generate": "vitest run test/graph/spec-codegen --update && tsc -b && node scripts/fact-generate/fact-generate.ts",
     "corpus": "MICROGRAPH_CORPUS_OUT=${MICROGRAPH_CORPUS_OUT:-corpus} vitest run test/helpers/test-corpus-generate",
     "sizes": "MICROGRAPH_SIZES=1 vitest run scripts/sizes",
     "host-build": "tsc -b && node --expose-gc scripts/host-build/host-build.ts",
