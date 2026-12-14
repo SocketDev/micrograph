@@ -243,7 +243,8 @@ export type NativeFactDocument = {
 
 export type NativeFormBreak = { graph: number; workspace: number; detail: string }
 
-export type NativeCycloneDXComponent = { bomRef: string; package: boolean; dependsOn?: string[] | null; files: string[] }
+// `stated`: the graph's claims of the package's `cyclonedx.<member>`s, a JSON object by member.
+export type NativeCycloneDXComponent = { bomRef: string; package: boolean; dependsOn?: string[] | null; files: string[]; stated: string }
 
 // A workspace's CycloneDX BOM but what the host states of its components.
 export type NativeCycloneDXBom = {

@@ -1,6 +1,6 @@
 import { engine } from '../engine/engine.js'
 import { engineError } from '../graph/graph-errors.js'
-import { compareCodeUnits } from '../util/canonical-json.js'
+import { canonicalJson, compareCodeUnits, isJsonObject } from '../util/canonical-json.js'
 import { CycloneDXError, cycloneDXJson } from './cyclonedx-bom.js'
 import { CYCLONEDX_COMPONENT_MEMBERS } from './cyclonedx-overlays.js'
 
@@ -22,11 +22,21 @@ export type CycloneDXComponentFields = {
   readonly [Member in Exclude<FieldMember, 'type' | 'name'>]?: CycloneDXOverlayValues[`cyclonedx.${Member}`]
 }
 
+/** The first claim of each `cyclonedx.<member>` the graph states of a package, but `evidence`. */
+export type CycloneDXStatedFields = {
+  readonly [Member in FieldMember]?: CycloneDXOverlayValues[`cyclonedx.${Member}`]
+}
+
+type CycloneDXStated = CycloneDXStatedFields & { readonly evidence?: CycloneDXOverlayValues['cyclonedx.evidence'] }
+
 /** The BOM's workspace: workspace `workspace` of graph `graph`. */
 export type FactCycloneDXWorkspace = { readonly graph: number; readonly workspace: number }
 
+/** The host's members of each component; a member it gives overrides the graph's `stated` one. */
 export type FactCycloneDXComponentsOf = {
-  readonly package: (pkg: FactCycloneDXWorkspace & { readonly id: string }) => CycloneDXComponentFields
+  readonly package: (
+    pkg: FactCycloneDXWorkspace & { readonly id: string; readonly stated: CycloneDXStatedFields },
+  ) => CycloneDXComponentFields
   // A member that is no package, by its key.
   readonly member: (member: FactCycloneDXWorkspace & { readonly key: string }) => CycloneDXComponentFields
 }
@@ -69,9 +79,10 @@ function bomJson(bom: NativeCycloneDXBom, componentsOf: FactCycloneDXComponentsO
   const at = { graph: bom.graph, workspace: bom.workspace }
   const components: CycloneDXComponent[] = []
   const dependencies = new Map<string, CycloneDXEntries>()
-  for (const { bomRef, package: isPackage, dependsOn, files } of bom.components) {
-    const fields = isPackage ? componentsOf.package({ ...at, id: bomRef }) : componentsOf.member({ ...at, key: bomRef })
-    components.push({ bomRef, members: cycloneDXComponentMembers(fields, files), parent: undefined })
+  for (const { bomRef, package: isPackage, dependsOn, files, stated: text } of bom.components) {
+    const { evidence, ...stated }: CycloneDXStated = JSON.parse(text)
+    const fields = isPackage ? componentsOf.package({ ...at, id: bomRef, stated }) : componentsOf.member({ ...at, key: bomRef })
+    components.push({ bomRef, members: cycloneDXComponentMembers(fields, files, { stated, evidence }), parent: undefined })
     if (dependsOn) {
       dependencies.set(bomRef, { dependsOn })
     }
@@ -91,21 +102,35 @@ function bomJson(bom: NativeCycloneDXBom, componentsOf: FactCycloneDXComponentsO
   })
 }
 
-/** A component's members: the host's `fields`, and `files` as its `evidence.occurrences`. */
+/**
+ * A component's members: the host's `fields`, else the `stated` ones, and
+ * `files` as `evidence.occurrences` after the stated `evidence`'s own.
+ */
 export function cycloneDXComponentMembers(
   fields: CycloneDXComponentFields,
   files: Iterable<string>,
+  { stated = {}, evidence }: { readonly stated?: CycloneDXStatedFields; readonly evidence?: JsonValue | undefined } = {},
 ): Map<CycloneDXComponentMember, JsonValue> {
   const members = new Map<CycloneDXComponentMember, JsonValue>()
   for (const member of FIELD_MEMBERS) {
-    const value = fields[member]
+    const value = fields[member] ?? stated[member]
     if (value !== undefined) {
       members.set(member, value)
     }
   }
-  const locations = [...files].sort(compareCodeUnits)
-  if (locations.length) {
-    members.set('evidence', { occurrences: locations.map((location) => ({ location })) })
+  const found = [...files].sort(compareCodeUnits).map((location) => ({ location }))
+  if (evidence === undefined || !found.length) {
+    const written = evidence ?? (found.length ? { occurrences: found } : undefined)
+    if (written !== undefined) {
+      members.set('evidence', written)
+    }
+    return members
   }
+  const listed = isJsonObject(evidence) ? (evidence['occurrences'] ?? []) : undefined
+  if (!isJsonObject(evidence) || !Array.isArray(listed)) {
+    throw new CycloneDXError('unwritable', 'A component states evidence its files cannot be added to')
+  }
+  const seen = new Set(listed.map((occurrence) => canonicalJson(occurrence)))
+  members.set('evidence', { ...evidence, occurrences: [...listed, ...found.filter((occurrence) => !seen.has(canonicalJson(occurrence)))] })
   return members
 }

@@ -20,6 +20,9 @@ pub struct NativeCycloneDXComponent {
     pub package: bool,
     pub depends_on: Option<Vec<String>>,
     pub files: Vec<String>,
+    /// The graph's claims of the package's `cyclonedx.<member>`s, a JSON
+    /// object by member.
+    pub stated: String,
 }
 
 #[napi(object)]
@@ -96,6 +99,7 @@ impl Task for CycloneDXTask {
                         package: matches!(component.of, RecordOf::Package(_)),
                         depends_on: component.depends_on.map(texts),
                         files: texts(component.files),
+                        stated: object_of(&component.stated),
                     })
                     .collect(),
                 compositions: bom
@@ -130,4 +134,12 @@ impl Task for CycloneDXTask {
     ) -> napi::Result<Vec<NativeCycloneDXBom>> {
         Ok(boms)
     }
+}
+
+fn object_of(members: &[(&str, String)]) -> String {
+    let members: Vec<String> = members
+        .iter()
+        .map(|(member, value)| format!("{}:{value}", serde_json::Value::from(*member)))
+        .collect();
+    format!("{{{}}}", members.join(","))
 }

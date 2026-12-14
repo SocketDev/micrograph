@@ -101,6 +101,62 @@ fn writes_the_root_as_metadata_component_and_files_as_evidence() {
                 name: "resolver",
                 version: Some("2.0")
             },
+            Tool {
+                name: "test",
+                version: None
+            },
+        ]
+    );
+}
+
+#[test]
+fn writes_one_tool_for_a_tool_and_a_program_alike() {
+    let mut facts = Facts::new();
+    application(&mut facts);
+    facts.state_graph("generatedBy", &[Stated::Value(json!({"name": "test"}))]);
+    let doc = facts.finish();
+    assert_eq!(
+        boms(&doc)[0].tools,
+        [Tool {
+            name: "test",
+            version: None
+        }]
+    );
+}
+
+#[test]
+fn gives_each_package_the_first_claim_of_each_member_its_graph_states() {
+    let mut facts = Facts::new();
+    application(&mut facts);
+    for (name, word, value) in [
+        ("cyclonedx.version", "b", json!("2")),
+        ("cyclonedx.version", "b", json!("10")),
+        ("cyclonedx.purl", "b", json!("pkg:x/b")),
+        ("cyclonedx.purlIsRef", "c", json!(true)),
+        ("cyclonedx.purl", "c", json!("pkg:x/c")),
+        ("cyclonedx.parent", "c", json!("b")),
+        ("cyclonedx.name", "app", json!("app")),
+    ] {
+        facts.state_graph(name, &[Stated::Word(word), Stated::Value(value)]);
+    }
+    let doc = facts.finish();
+    let stated: Vec<(&str, Vec<(&str, String)>)> = boms(&doc)[0]
+        .components
+        .iter()
+        .map(|component| (component.bom_ref, component.stated.clone()))
+        .collect();
+    assert_eq!(
+        stated,
+        [
+            ("app", vec![]),
+            (
+                "b",
+                vec![
+                    ("purl", "\"pkg:x/b\"".to_string()),
+                    ("version", "\"10\"".to_string())
+                ]
+            ),
+            ("c", vec![("purl", "\"c\"".to_string())]),
         ]
     );
 }

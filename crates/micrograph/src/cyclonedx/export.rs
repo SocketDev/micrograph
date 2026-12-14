@@ -1,13 +1,19 @@
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::facts::predicates as built_in;
-use crate::facts::{Document, Value, WorkspaceId};
+use crate::facts::{Document, Sort, Value, WordId, WorkspaceId};
+use crate::overlay::json::write_string;
 use crate::util::js::compare_code_units;
 use crate::work::{Done, Fail, Work, error};
 use crate::workspace::{Completeness, Projection, RecordOf, project_each};
 
 // "SHOULD not start with the BOM-Link intro 'urn:cdx:'" (bom-1.6 refType).
 const BOM_LINK: &str = "urn:cdx:";
+
+const NAMESPACE: &str = "cyclonedx.";
+
+// A flat BOM's nesting and entries come from the projection.
+const UNWRITTEN: [&str; 2] = ["parent", "dependencies"];
 
 /// A component of a BOM: a record of its workspace's projection (§7).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,9 +24,12 @@ pub struct Component<'d> {
     pub depends_on: Option<Vec<&'d str>>,
     /// Its `evidence.occurrences` locations, sorted.
     pub files: Vec<&'d str>,
+    /// The graph's first claim of each `cyclonedx.<member>` of its package,
+    /// in canonical JSON, by member.
+    pub stated: Vec<(&'d str, String)>,
 }
 
-/// A `metadata.tools` component: a `generatedBy` value.
+/// A `metadata.tools` component: a `tool` word or a `generatedBy` value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tool<'d> {
     pub name: &'d str,
@@ -58,9 +67,63 @@ pub fn export<'d>(doc: &'d Document, graph: u32, work: &mut Work) -> Done<Vec<Bo
         );
     }
     let tools = tools_of(doc, graph)?;
+    let claims = claims_of(doc, graph, work)?;
     project_each(doc, graph, work, |projection, work| {
-        bom_of(doc, projection, &tools, work)
+        bom_of(doc, projection, &tools, &claims, work)
     })
+}
+
+/// Each package's claims of `cyclonedx.<member>` in `graph`, the first of
+/// each member in canonical JSON order, by member; `purlIsRef` claims
+/// `purl` is the package's word.
+fn claims_of<'d>(
+    doc: &'d Document,
+    graph: u32,
+    work: &mut Work,
+) -> Done<FxHashMap<WordId, Vec<(&'d str, String)>>> {
+    let words = doc.words();
+    let mut claims: FxHashMap<WordId, FxHashMap<&'d str, String>> = FxHashMap::default();
+    for (predicate, relation) in doc.graph(graph as usize).relations() {
+        let declared = &doc.predicates()[predicate as usize];
+        let Some(member) = declared.name.strip_prefix(NAMESPACE) else {
+            continue;
+        };
+        if !declared.built_in
+            || UNWRITTEN.contains(&member)
+            || !matches!(&declared.columns[..], [Sort::Word, Sort::Value(_)])
+        {
+            continue;
+        }
+        work.steps(relation.len())?;
+        let (member, by_word) = match member {
+            "purlIsRef" => ("purl", true),
+            _ => (member, false),
+        };
+        doc.each_fact(relation, |tuple| {
+            let mut claim = String::new();
+            if by_word {
+                write_string(words.get(tuple[0]), &mut claim);
+            } else {
+                doc.values().write_canonical(tuple[1], &mut claim);
+            }
+            let first = claims
+                .entry(tuple[0])
+                .or_default()
+                .entry(member)
+                .or_default();
+            if first.is_empty() || compare_code_units(&claim, first).is_lt() {
+                *first = claim;
+            }
+        });
+    }
+    Ok(claims
+        .into_iter()
+        .map(|(word, members)| {
+            let mut members: Vec<(&'d str, String)> = members.into_iter().collect();
+            members.sort_unstable_by(|a, b| compare_code_units(a.0, b.0));
+            (word, members)
+        })
+        .collect())
 }
 
 fn refuse<T>(rule: &str, message: String) -> Done<T> {
@@ -71,12 +134,21 @@ fn refuse<T>(rule: &str, message: String) -> Done<T> {
 }
 
 fn tools_of(doc: &Document, graph: u32) -> Done<Vec<Tool<'_>>> {
-    let Some(relation) = doc.graph(graph as usize).relation(built_in::GENERATED_BY) else {
-        return Ok(Vec::new());
-    };
+    let stated = doc.graph(graph as usize);
+    let mut tools: Vec<Tool<'_>> = Vec::new();
+    if let Some(relation) = stated.relation(built_in::TOOL) {
+        doc.each_fact(relation, |tuple| {
+            tools.push(Tool {
+                name: doc.words().get(tuple[0]),
+                version: None,
+            })
+        });
+    }
     let mut values = Vec::new();
-    doc.each_fact(relation, |tuple| values.push(tuple[0]));
-    let mut tools = values
+    if let Some(relation) = stated.relation(built_in::GENERATED_BY) {
+        doc.each_fact(relation, |tuple| values.push(tuple[0]));
+    }
+    let generated = values
         .into_iter()
         .map(|value| {
             let Value::Object(object) = doc.values().get(value) else {
@@ -95,12 +167,15 @@ fn tools_of(doc: &Document, graph: u32) -> Done<Vec<Tool<'_>>> {
             })
         })
         .collect::<Done<Vec<Tool<'_>>>>()?;
+    tools.extend(generated);
     tools.sort_unstable_by(|a, b| {
         compare_code_units(a.name, b.name).then_with(|| match (a.version, b.version) {
             (Some(x), Some(y)) => compare_code_units(x, y),
             (x, y) => x.is_some().cmp(&y.is_some()),
         })
     });
+    // A tool and a program of one name and no version are one component.
+    tools.dedup();
     Ok(tools)
 }
 
@@ -108,6 +183,7 @@ fn bom_of<'d>(
     doc: &'d Document,
     projection: Projection<'d>,
     tools: &[Tool<'d>],
+    claims: &FxHashMap<WordId, Vec<(&'d str, String)>>,
     work: &mut Work,
 ) -> Done<Bom<'d>> {
     let words = doc.words();
@@ -174,6 +250,10 @@ fn bom_of<'d>(
                 refs
             }),
             files: record.files,
+            stated: match record.of {
+                RecordOf::Package(word) => claims.get(&word).cloned().unwrap_or_default(),
+                RecordOf::Member(_) => Vec::new(),
+            },
         });
     }
     components.sort_unstable_by(|a, b| compare_code_units(a.bom_ref, b.bom_ref));
