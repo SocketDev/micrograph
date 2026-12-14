@@ -282,6 +282,9 @@ impl Builder {
 
     /// Provisional; identity is settled by §5 at `finish`.
     pub fn dependency(&mut self) -> Done<BNode> {
+        if self.dependencies >= i32::MAX as u32 {
+            return error("Too many dependencies to rank");
+        }
         self.dependencies += 1;
         Ok(BNode::Dependency(self.dependencies - 1))
     }
@@ -787,7 +790,7 @@ fn rank_dependencies(count: u32, define: &[Vec<u32>], word_order: &[u32]) -> Vec
     let mut nodes = Rankable::new();
     for node in 0..count {
         for &child in children.items(node) {
-            nodes.target(child as i32);
+            nodes.target(i32::try_from(child).expect("a dependency below i32::MAX"));
         }
         nodes.end_list(false);
         nodes.end_node();

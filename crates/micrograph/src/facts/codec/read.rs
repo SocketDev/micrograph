@@ -794,6 +794,7 @@ fn order_dependencies(
     terms: &mut Terms,
     ticket: &mut Ticket,
 ) -> Done<usize> {
+    let charged = ticket.bytes();
     let mut files: Vec<Nat> = Vec::new();
     for predicate in [PACKAGE, MODULE] {
         if let Some(relation) = define.get(define_key(predicate))
@@ -810,6 +811,7 @@ fn order_dependencies(
     for &file in &files {
         terms.term(&Sort::Dependency, file)?;
     }
+    ticket.shrink(charged);
     Ok(files.len())
 }
 

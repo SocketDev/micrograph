@@ -394,6 +394,30 @@ fn numbering_maps_what_was_staged() {
 }
 
 #[test]
+fn repeated_and_reordered_edges_number_alike() {
+    let build = |repeat: bool| {
+        let mut builder = Builder::new(&mut unmetered());
+        let a = package(&mut builder, "a");
+        let b = package(&mut builder, "b");
+        let p = package(&mut builder, "p");
+        let q = package(&mut builder, "p");
+        edge(&mut builder, p, a);
+        edge(&mut builder, p, b);
+        if repeat {
+            edge(&mut builder, q, b);
+            edge(&mut builder, q, a);
+        }
+        edge(&mut builder, q, a);
+        edge(&mut builder, q, b);
+        builder.finish(&mut unmetered()).unwrap()
+    };
+    let (once, repeated) = (build(false), build(true));
+    assert_eq!(once.dependencies(), 3);
+    assert_eq!(repeated.dependencies(), 3);
+    assert_eq!(rows(&once, DEPENDS_ON), rows(&repeated, DEPENDS_ON));
+}
+
+#[test]
 fn equal_graphs_are_one() {
     let mut builder = Builder::new(&mut unmetered());
     let main = builder.word("main").unwrap();
