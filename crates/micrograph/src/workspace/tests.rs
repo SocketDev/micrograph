@@ -462,9 +462,7 @@ fn cuts_out_of_a_cycle() {
     let cut = cut_out(&cycle(), &["b"]);
     assert_eq!(breaks(&cut.document), Vec::new());
     assert_eq!(projected(&cut.document), ["a ->  []", "app -> a []"]);
-    let declared = cut.document.graphs()[0]
-        .relation(cut.document.predicate("declaredAt").expect("built-in"))
-        .map_or(0, |relation| relation.len());
+    let declared = facts_of(&cut.document, "declaredAt").len();
     assert_eq!((declared, cut.dropped), (1, 0));
 }
 
@@ -669,4 +667,43 @@ fn composes_a_cut_of_an_unreached_dependency_back() {
 fn composes_no_cut_back_that_changes_what_a_kept_dependency_brings_in() {
     let cut = cut_out(&chain(), &["b"]);
     assert!(!composes_back(&chain(), &cut.document));
+}
+
+#[test]
+fn leaves_a_member_fact_on_a_dependency_its_groups_now_read_apart_unbound() {
+    let mut facts = Facts::new();
+    let w = facts.package("w");
+    let y = facts.package("y");
+    let y_on_w = facts.package("y");
+    facts.on(y_on_w, &[w]);
+    let x = facts.package("x");
+    facts.on(x, &[y]);
+    let main = facts.group("main", &[x], &[]);
+    let test = facts.group("test", &[x], &[(y, y_on_w)]);
+    facts.member("app", &[main, test]);
+    facts.state(
+        "writtenAt",
+        &[
+            Stated::Word("app"),
+            Stated::Node(x),
+            Stated::Value(json!({"file": "app.lock"})),
+        ],
+    );
+    let doc = facts.finish();
+    assert_eq!(breaks(&doc), Vec::new());
+    let depends_on = doc.define(doc.predicate("dependsOn").expect("built-in"));
+    let package = doc.define(doc.predicate("package").expect("built-in"));
+    let y = doc.words().find("y").expect("a package");
+    let y_on_w = (0..package.len())
+        .map(|at| package.column(0)[at])
+        .find(|&node| package.column(1)[node as usize] == y && depends_on.column(0).contains(&node))
+        .expect("y on w");
+    let cut = cut(&doc, 0, 0, &[y_on_w], &mut unmetered()).expect("cut");
+    assert_eq!(breaks(&cut.document), Vec::new());
+    let written_at = facts_of(&cut.document, "writtenAt").len();
+    assert_eq!((written_at, cut.dropped, cut.ambiguous), (0, 1, 1));
+    assert_eq!(
+        projected(&cut.document),
+        ["x -> y []", "y ->  []", "app -> x []"]
+    );
 }
