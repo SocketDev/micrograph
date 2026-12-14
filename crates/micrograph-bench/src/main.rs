@@ -14,6 +14,7 @@ use micrograph::{
     Records, Registry, RunOptions, Spec, Stats, ValuesBuilder, compile,
 };
 
+mod bridge;
 mod concurrent;
 
 struct Counting;
@@ -152,6 +153,7 @@ const USAGE: &str = "usage: micrograph-bench <dir> list
        micrograph-bench <dir> <query> bound
        micrograph-bench <dir> session <rounds> [revised]
        micrograph-bench <dir> concurrent one|free|many <clients> <rounds>
+       micrograph-bench bridge <spec.json> <document.json> <registry.json>...
 
 <dir> holds spec.json, doc.json, queries.json ({params, queries: [{name, node}]})
 and optionally overlays.json ([{name, starts, paths, texts}]) with declarations.json,
@@ -167,6 +169,8 @@ first came, the whole run's time and the most it allocated.
 `session` runs every query in turn on one engine, `rounds` times, and reports per round
 what the runs built and what the cache keeps; `revised` sends each run the overlays
 under a new revision, as a host whose overlays change between runs does.
+`bridge` loads a document's records and overlays, the registries its built-ins, then
+bridges them to facts, and reports each step's time and the most it allocated.
 `concurrent` runs every query in turn from each of a number of clients at once, for
 each count in the comma-separated `clients`, after a warm round: on one engine
 locked per call as a host does, on one engine running them at once, or on an engine
@@ -408,6 +412,9 @@ fn main() -> ExitCode {
             .parse::<usize>()
             .map_err(|_| USAGE.to_string())
             .and_then(|rounds| concurrent::concurrent(dir, mode, clients, rounds)),
+        [mode, spec, document, registries @ ..] if mode == "bridge" && !registries.is_empty() => {
+            bridge::bridged(spec, document, registries)
+        }
         _ => Err(USAGE.to_string()),
     };
     match outcome {
