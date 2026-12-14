@@ -9,7 +9,7 @@ use serde_json::Value as Json;
 use crate::bridge::{
     EngineOverlays, Named, Of, Overlaid, Sink, Stated, bridge, bridge_store, state,
 };
-use crate::facts::predicates::{DIRECT, OPEN_LISTS, PACKAGE, ROOT};
+use crate::facts::predicates::{DIRECT, PACKAGE, ROOT};
 use crate::facts::{BNode, Document, Place, Predicate, PredicateId, Relation, Sort, TypeId};
 use crate::graph::records::Records;
 use crate::overlay::error::Refusal;
@@ -76,9 +76,8 @@ fn context(subject: &str) -> Vec<Sort> {
 }
 
 impl Listing {
-    // The core predicates and the registry's built-in overlays, `unresolved`
-    // and `incomplete` at `flags`.
-    fn new(built_ins: &Registry, flags: Place) -> Listing {
+    // The core predicates and the registry's built-in overlays.
+    fn new(built_ins: &Registry) -> Listing {
         use Sort::{Dependency, Group, Node, Word, Workspace};
         let mut listing = Listing {
             predicates: Vec::new(),
@@ -102,8 +101,8 @@ impl Listing {
                 vec![Group, Dependency, Dependency],
                 Place::Define,
             ),
-            ("unresolved", vec![Node], flags),
-            ("incomplete", vec![Node], flags),
+            ("unresolved", vec![Node], Place::Define),
+            ("incomplete", vec![Node], Place::Define),
             ("tool", vec![Word], Place::Graph),
             ("source", vec![Word], Place::Graph),
             ("run", vec![Word], Place::Graph),
@@ -263,8 +262,8 @@ fn type_label(value: &Type) -> String {
     format!("{}{uses:?}", canonical_json(&json))
 }
 
-fn listed(document: &Document, built_ins: &Registry, flags: Place) -> Listing {
-    let mut listing = Listing::new(built_ins, flags);
+fn listed(document: &Document, built_ins: &Registry) -> Listing {
+    let mut listing = Listing::new(built_ins);
     listing.words = document.words().iter().map(str::to_string).collect();
     listing.dependencies = document.dependencies();
     listing.groups = document.groups();
@@ -551,14 +550,10 @@ impl Reference<'_> {
         self.sink.define(predicate, terms).expect("a fact");
     }
 
-    fn flags(&mut self, object: &Json, graph: u32, node: BNode) {
+    fn flags(&mut self, object: &Json, node: BNode) {
         for flag in ["unresolved", "incomplete"] {
             if object.get(flag).is_some() {
-                let predicate = self.sink.predicate(flag).expect("a predicate");
-                match self.sink.predicates()[predicate as usize].place {
-                    Place::Define => self.define(flag, &[Of::Node(node)]),
-                    Place::Graph => self.state(graph, flag, &[Of::Node(node)]),
-                }
+                self.define(flag, &[Of::Node(node)]);
             }
         }
     }
@@ -641,7 +636,7 @@ impl Reference<'_> {
             for child in list(&entry["dependsOn"]) {
                 self.define("dependsOn", &[of, node(child)]);
             }
-            self.flags(entry, graph, dependency);
+            self.flags(entry, dependency);
         }
         let root = Of::Word(self.word(&workspace["root"]));
         self.state(graph, "root", &[local, root]);
@@ -664,7 +659,7 @@ impl Reference<'_> {
                     let ends = [node(&replacement["from"]), node(&replacement["to"])];
                     self.define("replaced", &[of, ends[0], ends[1]]);
                 }
-                self.flags(group, graph, at);
+                self.flags(group, at);
                 self.state(graph, "group", &[local, key, of]);
                 self.values(group, graph, &[local, key, of]);
                 for used in list(&group["uses"]) {
@@ -877,8 +872,8 @@ fn predicate_of(overlay: &str) -> &str {
     }
 }
 
-fn bridged(spec: &Spec, records: &Records, overlaid: &mut dyn Overlaid, flags: Place) -> Listing {
-    let mut listing = Listing::new(&built_ins(), flags);
+fn bridged(spec: &Spec, records: &Records, overlaid: &mut dyn Overlaid) -> Listing {
+    let mut listing = Listing::new(&built_ins());
     state(spec, records, overlaid, &mut listing, &mut unmetered())
         .unwrap_or_else(|_| panic!("bridged"));
     listing
@@ -907,58 +902,52 @@ fn check(name: &str, document: &str, registry: &Registry, failed: &mut Vec<Strin
     let spec = spec();
     let mut opened = opened(&spec, document, registry);
     let macrograph = macrograph(&spec, document, registry, &mut opened);
-    for flags in [Place::Define, Place::Graph] {
-        let built_ins = built_ins();
-        let mut expected = Listing::new(&built_ins, flags);
-        Reference::of(&macrograph, &built_ins, &mut expected);
-        let found = bridged(&spec, &opened.records, &mut opened.loaded, flags);
-        if let Some(difference) = differs(&found, &expected) {
-            failed.push(format!("{name} ({flags:?}): {difference}"));
-        }
-        if flags == OPEN_LISTS {
-            let runs = [
-                (
-                    "built",
-                    bridge(&spec, &opened.records, &mut opened.loaded, &mut unmetered()),
-                ),
-                (
-                    "stored",
-                    bridge_store(
-                        &opened.store,
-                        &opened.numbering,
-                        &mut opened.loaded,
-                        &mut unmetered(),
-                    ),
-                ),
-            ];
-            for (via, run) in runs {
-                match run {
-                    Ok(bridged) => {
-                        if let Some(broken) = misnumbered(&spec, &opened.records, &bridged) {
-                            failed.push(format!("{name} {via} numbered: {broken}"));
-                        }
-                        let built = listed(&bridged.document, &built_ins, flags);
-                        if let Some(difference) = differs(&built, &expected) {
-                            failed.push(format!("{name} {via}: {difference}"));
-                        }
-                    }
-                    Err(refusal) => failed.push(format!("{name} {via}: {}", refused(refusal))),
+    let built_ins = built_ins();
+    let mut expected = Listing::new(&built_ins);
+    Reference::of(&macrograph, &built_ins, &mut expected);
+    let found = bridged(&spec, &opened.records, &mut opened.loaded);
+    if let Some(difference) = differs(&found, &expected) {
+        failed.push(format!("{name}: {difference}"));
+    }
+    let runs = [
+        (
+            "built",
+            bridge(&spec, &opened.records, &mut opened.loaded, &mut unmetered()),
+        ),
+        (
+            "stored",
+            bridge_store(
+                &opened.store,
+                &opened.numbering,
+                &mut opened.loaded,
+                &mut unmetered(),
+            ),
+        ),
+    ];
+    for (via, run) in runs {
+        match run {
+            Ok(bridged) => {
+                if let Some(broken) = misnumbered(&spec, &opened.records, &bridged) {
+                    failed.push(format!("{name} {via} numbered: {broken}"));
+                }
+                let built = listed(&bridged.document, &built_ins);
+                if let Some(difference) = differs(&built, &expected) {
+                    failed.push(format!("{name} {via}: {difference}"));
                 }
             }
+            Err(refusal) => failed.push(format!("{name} {via}: {}", refused(refusal))),
         }
-        let (held, at) = engine_overlays(&mut opened.loaded);
-        let mut engine = EngineOverlays::new(&held, &built_ins);
-        let from_engine = bridged(&spec, &opened.records, &mut engine, flags);
-        let mut only = Only {
-            loaded: &mut opened.loaded,
-            at,
-        };
-        let from_loaded = bridged(&spec, &opened.records, &mut only, flags);
-        if let Some(difference) = differs(&from_engine, &from_loaded) {
-            failed.push(format!(
-                "{name} ({flags:?}) from the engine's overlays: {difference}"
-            ));
-        }
+    }
+    let (held, at) = engine_overlays(&mut opened.loaded);
+    let mut engine = EngineOverlays::new(&held, &built_ins);
+    let from_engine = bridged(&spec, &opened.records, &mut engine);
+    let mut only = Only {
+        loaded: &mut opened.loaded,
+        at,
+    };
+    let from_loaded = bridged(&spec, &opened.records, &mut only);
+    if let Some(difference) = differs(&from_engine, &from_loaded) {
+        failed.push(format!("{name} from the engine's overlays: {difference}"));
     }
 }
 
@@ -1122,25 +1111,25 @@ fn listings_differ_by_one_fact_or_one_flag() {
     let registry = corpus_registry("micro-sbom");
     let document = source("corpus/documents/flagged-example.json");
     let mut opened = opened(&spec, &document, &registry);
-    let whole = bridged(&spec, &opened.records, &mut opened.loaded, Place::Define);
-    let mut less = bridged(&spec, &opened.records, &mut opened.loaded, Place::Define);
+    let whole = bridged(&spec, &opened.records, &mut opened.loaded);
+    let mut less = bridged(&spec, &opened.records, &mut opened.loaded);
     less.define.pop();
     assert!(differs(&less, &whole).is_some());
     let flag = less.predicate("unresolved").expect("a predicate");
-    let mut unflagged = bridged(&spec, &opened.records, &mut opened.loaded, Place::Define);
+    let mut unflagged = bridged(&spec, &opened.records, &mut opened.loaded);
     let before = unflagged.define.len();
     unflagged.define.retain(|(predicate, _)| *predicate != flag);
     assert!(unflagged.define.len() < before, "the document flags a node");
     assert!(differs(&unflagged, &whole).is_some());
-    let mut fewer = bridged(&spec, &opened.records, &mut opened.loaded, Place::Define);
+    let mut fewer = bridged(&spec, &opened.records, &mut opened.loaded);
     fewer.graphs.iter_mut().for_each(|(_, facts)| {
         facts.pop();
     });
     assert!(differs(&fewer, &whole).is_some());
     let document = source("corpus/documents/modules-1.json");
     let mut valued = self::opened(&spec, &document, &registry);
-    let whole = bridged(&spec, &valued.records, &mut valued.loaded, Place::Define);
-    let mut changed = bridged(&spec, &valued.records, &mut valued.loaded, Place::Define);
+    let whole = bridged(&spec, &valued.records, &mut valued.loaded);
+    let mut changed = bridged(&spec, &valued.records, &mut valued.loaded);
     let value = changed
         .graphs
         .iter_mut()
@@ -1184,7 +1173,7 @@ fn a_path_to_no_record_is_refused() {
     let registry = corpus_registry("micro-sbom");
     let document = source("corpus/documents/flagged-example.json");
     let opened = opened(&spec, &document, &registry);
-    let mut listing = Listing::new(&built_ins(), OPEN_LISTS);
+    let mut listing = Listing::new(&built_ins());
     let stated = state(
         &spec,
         &opened.records,

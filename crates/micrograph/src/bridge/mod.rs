@@ -248,8 +248,8 @@ struct Core {
     member_package: PredicateId,
     group: PredicateId,
     unreached: PredicateId,
-    unresolved: (PredicateId, Place),
-    incomplete: (PredicateId, Place),
+    unresolved: PredicateId,
+    incomplete: PredicateId,
 }
 
 impl Core {
@@ -258,9 +258,12 @@ impl Core {
             Some(predicate) => Ok(predicate),
             None => error(format!("The fact model has no predicate {name}")),
         };
-        let placed = |name: &str| {
+        let defined = |name: &str| {
             let predicate = named(name)?;
-            Ok((predicate, sink.predicates()[predicate as usize].place))
+            match sink.predicates()[predicate as usize].place {
+                Place::Define => Ok(predicate),
+                Place::Graph => error(format!("The fact model states {name} in graphs")),
+            }
         };
         Ok(Core {
             package: named("package")?,
@@ -277,8 +280,8 @@ impl Core {
             member_package: named("memberPackage")?,
             group: named("group")?,
             unreached: named("unreached")?,
-            unresolved: placed("unresolved")?,
-            incomplete: placed("incomplete")?,
+            unresolved: defined("unresolved")?,
+            incomplete: defined("incomplete")?,
         })
     }
 }
@@ -459,7 +462,7 @@ impl<'a, S: Sink> Mapping<'a, S> {
         }
     }
 
-    fn flagged(&self, at: i32, place: Place) -> Done<[Option<PredicateId>; 2]> {
+    fn flagged(&self, at: i32) -> Done<[Option<PredicateId>; 2]> {
         let kind = self.records.kind_of(at);
         let flags = match kind == self.kinds.group {
             true => self.kinds.group_flags,
@@ -468,8 +471,8 @@ impl<'a, S: Sink> Mapping<'a, S> {
         let Some(form) = self.records.form_of(at) else {
             return error(format!("Record {at} has no form"));
         };
-        let placed = |flag: usize, (predicate, at): (PredicateId, Place)| {
-            (at == place && self.spec.form_has(kind, form, flag)).then_some(predicate)
+        let placed = |flag: usize, predicate: PredicateId| {
+            self.spec.form_has(kind, form, flag).then_some(predicate)
         };
         Ok([
             placed(flags.unresolved, self.core.unresolved),
@@ -522,7 +525,7 @@ impl<'a, S: Sink> Mapping<'a, S> {
                     }
                 }
             }
-            for predicate in self.flagged(at, Place::Define)?.into_iter().flatten() {
+            for predicate in self.flagged(at)?.into_iter().flatten() {
                 self.defined(predicate, &[node])?;
             }
         }
@@ -530,16 +533,15 @@ impl<'a, S: Sink> Mapping<'a, S> {
     }
 
     fn graphs(&mut self) -> Done<()> {
-        let mut reached = Reached::new(self.records.size);
         for producer in 0..self.records.size as i32 {
             if self.records.kind_of(producer) == self.kinds.producer {
-                self.graph(producer, &mut reached)?;
+                self.graph(producer)?;
             }
         }
         Ok(())
     }
 
-    fn graph(&mut self, producer: i32, reached: &mut Reached) -> Done<()> {
+    fn graph(&mut self, producer: i32) -> Done<()> {
         let kinds = self.kinds;
         let graph = self.sink.graph();
         self.graphs.insert(producer, graph);
@@ -583,15 +585,6 @@ impl<'a, S: Sink> Mapping<'a, S> {
             for &dependency in self.list(workspace, kinds.unreached) {
                 let dependency = Of::Node(self.node(dependency, kinds.dependency)?);
                 self.stated(graph, self.core.unreached, &[local, dependency])?;
-            }
-        }
-        let placed = |(_, place)| place == Place::Graph;
-        if placed(self.core.unresolved) || placed(self.core.incomplete) {
-            for &at in reached.of(self.records, &kinds, producer) {
-                let node = Of::Node(self.node(at, self.records.kind_of(at))?);
-                for predicate in self.flagged(at, Place::Graph)?.into_iter().flatten() {
-                    self.stated(graph, predicate, &[node])?;
-                }
             }
         }
         Ok(())
@@ -721,72 +714,5 @@ impl<'a, S: Sink> Mapping<'a, S> {
             }
         };
         Ok(Placed { graph, terms, len })
-    }
-}
-
-// The groups and dependencies a producer's workspaces reach, through groups'
-// `direct` and replacements, `unreached`, then `dependsOn`.
-struct Reached {
-    seen: Vec<bool>,
-    found: Vec<i32>,
-}
-
-impl Reached {
-    fn new(size: usize) -> Reached {
-        Reached {
-            seen: vec![false; size],
-            found: Vec::new(),
-        }
-    }
-
-    fn of(&mut self, records: &Records, kinds: &Kinds, producer: i32) -> &[i32] {
-        for &at in &self.found {
-            self.seen[at as usize] = false;
-        }
-        self.found.clear();
-        let mut stack = Vec::new();
-        let mut reach = |at: i32, stack: &mut Vec<i32>| {
-            let Some(seen) = usize::try_from(at)
-                .ok()
-                .and_then(|at| self.seen.get_mut(at))
-            else {
-                return;
-            };
-            if !*seen {
-                *seen = true;
-                self.found.push(at);
-                stack.push(at);
-            }
-        };
-        for &workspace in records.list(producer, kinds.workspaces) {
-            for &member in records.list(workspace, kinds.members) {
-                for &group in records.list(member, kinds.groups) {
-                    reach(group, &mut stack);
-                    for &direct in records.list(group, kinds.direct) {
-                        reach(direct, &mut stack);
-                    }
-                    for &replacement in records.list(group, kinds.replacements) {
-                        for &end in records
-                            .list(replacement, kinds.from)
-                            .iter()
-                            .chain(records.list(replacement, kinds.to))
-                        {
-                            reach(end, &mut stack);
-                        }
-                    }
-                }
-            }
-            for &dependency in records.list(workspace, kinds.unreached) {
-                reach(dependency, &mut stack);
-            }
-        }
-        while let Some(at) = stack.pop() {
-            if records.kind_of(at) == kinds.dependency {
-                for &child in records.list(at, kinds.depends_on) {
-                    reach(child, &mut stack);
-                }
-            }
-        }
-        &self.found
     }
 }
