@@ -1,6 +1,5 @@
 use crate::work::{Done, Ticket, error};
 
-/// Every natural a column holds fits: `natural` values are integers below 1e21.
 pub type Nat = u128;
 
 const FINAL: &[u8; 32] = b"0123456789abcdefghijklmnopqrstuv";

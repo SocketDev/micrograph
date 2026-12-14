@@ -16,18 +16,19 @@ use crate::facts::model::{
 use crate::facts::predicates::{
     DEPENDS_ON, DIRECT, GROUP, MODULE, PACKAGE, REPLACED, UNREACHED, structural,
 };
-use crate::facts::value::Values;
+use crate::facts::value::{EXACT, Values};
 use crate::overlay::ordered::Json;
 use crate::overlay::types::{Type, ValueType, same_type};
 use crate::util::i_json::{text_break, whole};
 use crate::util::seeded::HashMap;
 use crate::work::{Done, Ticket, Work, error};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 
 pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
-    let text = text_break(bytes)?;
-    let document: J = whole(text, |json| serde::Deserialize::deserialize(json))?;
+    let text = mark_exact(text_break(bytes)?);
+    let document: J = whole(&text, |json| serde::Deserialize::deserialize(json))?;
     let J::Object(mut members) = document else {
         return error("A micrograph is a JSON object");
     };
@@ -783,6 +784,69 @@ struct Positions {
 fn sort_rows<const W: usize>(rows: &mut [[u32; W]]) {
     if !rows.is_sorted() {
         rows.sort_unstable();
+    }
+}
+
+/// `text` with each integer of `v`, `f` and `g` that 64 bits do not hold
+/// written as a string after `EXACT`, so it reads exactly.
+fn mark_exact(text: &str) -> Cow<'_, str> {
+    let bytes = text.as_bytes();
+    let mut marked: Option<String> = None;
+    let (mut copied, mut at, mut depth) = (0, 0, 0usize);
+    let (mut last, mut section) = (0..0, 0..0);
+    while at < bytes.len() {
+        match bytes[at] {
+            b'"' => {
+                let start = at + 1;
+                at = start;
+                while bytes[at] != b'"' {
+                    at += if bytes[at] == b'\\' { 2 } else { 1 };
+                }
+                last = start..at;
+                at += 1;
+            }
+            b'{' | b'[' => {
+                depth += 1;
+                at += 1;
+            }
+            b'}' | b']' => {
+                depth -= 1;
+                at += 1;
+            }
+            b':' if depth == 1 => {
+                section = last.clone();
+                at += 1;
+            }
+            b'-' | b'0'..=b'9' => {
+                let start = at;
+                while at < bytes.len()
+                    && matches!(bytes[at], b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
+                {
+                    at += 1;
+                }
+                let literal = &text[start..at];
+                let held = literal.contains(['.', 'e', 'E'])
+                    || literal.parse::<i64>().is_ok()
+                    || literal.parse::<u64>().is_ok();
+                if !held && matches!(&text[section.clone()], "v" | "f" | "g") {
+                    let out = marked.get_or_insert_with(|| String::with_capacity(text.len()));
+                    out.push_str(&text[copied..start]);
+                    out.push('"');
+                    out.push(EXACT);
+                    out.push_str(literal);
+                    out.push('"');
+                    copied = at;
+                }
+            }
+            _ => at += 1,
+        }
+    }
+    match marked {
+        Some(mut out) => {
+            out.push_str(&text[copied..]);
+            Cow::Owned(out)
+        }
+        None => Cow::Borrowed(text),
     }
 }
 

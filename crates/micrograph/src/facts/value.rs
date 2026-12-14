@@ -344,6 +344,15 @@ impl Values {
     }
 
     pub fn json(&mut self, value: &serde_json::Value) -> ValueId {
+        self.json_of(value, false)
+    }
+
+    /// `value` as read, a string after `EXACT` the integer it marks.
+    pub(crate) fn read_json(&mut self, value: &serde_json::Value) -> ValueId {
+        self.json_of(value, true)
+    }
+
+    fn json_of(&mut self, value: &serde_json::Value, marked: bool) -> ValueId {
         match value {
             serde_json::Value::Null => self.intern(Kind::Null, &[], ""),
             serde_json::Value::Bool(bool) => {
@@ -352,18 +361,21 @@ impl Values {
             serde_json::Value::Number(written) => {
                 self.intern(Kind::Number, &[], &number_text(written))
             }
-            serde_json::Value::String(text) => self.intern(Kind::Text, &[], text),
+            serde_json::Value::String(text) => match text.strip_prefix(EXACT).filter(|_| marked) {
+                Some(integer) => self.intern(Kind::Number, &[], integer),
+                None => self.intern(Kind::Text, &[], text),
+            },
             serde_json::Value::Array(items) => {
                 let items: Vec<ValueId> = items
                     .iter()
-                    .map(|item| deeper(|| self.json(item)))
+                    .map(|item| deeper(|| self.json_of(item, marked)))
                     .collect();
                 self.intern(Kind::List, &items, "")
             }
             serde_json::Value::Object(members) => {
                 let members: Vec<(&str, ValueId)> = members
                     .iter()
-                    .map(|(name, member)| (name.as_str(), deeper(|| self.json(member))))
+                    .map(|(name, member)| (name.as_str(), deeper(|| self.json_of(member, marked))))
                     .collect();
                 self.object(members)
             }
@@ -588,7 +600,7 @@ impl Values {
             ValueType::Hex { bytes } => matches!(value, Value::Text(text)
                 if is_hex(text) && bytes.is_none_or(|bytes| text.len() as f64 == 2.0 * bytes)),
             ValueType::Natural => {
-                matches!(value, Value::Number(text) if text.bytes().all(|byte| byte.is_ascii_digit()))
+                matches!(value, Value::Number(text) if text.bytes().all(|byte| byte.is_ascii_digit()) && text.parse::<u128>().is_ok())
             }
             ValueType::True => matches!(value, Value::Bool(true)),
             ValueType::Null => matches!(value, Value::Null),
@@ -640,6 +652,9 @@ impl Values {
         }
     }
 }
+
+/// Marks an integer the reader's JSON cannot hold; I-JSON text has no noncharacter.
+pub(crate) const EXACT: char = '\u{FFFF}';
 
 fn number_text(written: &serde_json::Number) -> String {
     if let Some(natural) = written.as_u64() {

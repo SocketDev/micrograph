@@ -541,6 +541,27 @@ fn read_text(text: &str) -> crate::work::Done<Document> {
 }
 
 #[test]
+fn integers_are_exact_whatever_their_size() {
+    let mut natural = String::from("0");
+    crate::facts::codec::numbers::numeral((1 << 64) + 1, &mut natural);
+    let text = format!(
+        r#"{{"spec":"micro-sbom","version":1,"w":["k0"],"e":[{{"c":["word",{{"type":"json"}}],"n":"test.json"}},{{"c":["word",{{"type":"natural"}}],"n":"test.natural"}}],"f":{{}},"g":[{{"test.json":["0",[[18446744073709551617,-18446744073709551617,1.5,1e300,{{"a":[123456789012345678901234567890]}}]]],"test.natural":"{natural}"}}]}}"#
+    );
+    let written = text_of(&read_back(&text));
+    for integer in [
+        "18446744073709551617",
+        "-18446744073709551617",
+        "123456789012345678901234567890",
+    ] {
+        assert!(written.contains(integer), "{written}");
+    }
+    assert!(written.contains(&natural[1..]), "{written}");
+    assert_eq!(text_of(&read_back(&written)), written);
+    let numbered = r#"{"spec":"micro-sbom","version":1,"w":["k0"],"e":[{"c":["word",{"type":"string"}],"n":"test.held"}],"f":{},"g":[{"test.held":["0",[18446744073709551617]]}]}"#;
+    assert!(read_text(numbered).is_err());
+}
+
+#[test]
 fn hostile_numbers_are_refused_or_cost_their_size() {
     let head = r#"{"spec":"micro-sbom","version":1,"w":["a","a","b"],"f":{"p":"#;
     assert!(
@@ -617,9 +638,6 @@ fn malformed_texts_are_refused() {
     assert!(read_text(&text("1", declaration, &good)).is_ok());
     let counted = good.replacen("{", "[3,{", 1).replacen("]]}]", "]]}]]", 1);
     assert!(read_text(&text("1", declaration, &counted)).is_ok());
-    let mut inexact = String::new();
-    crate::facts::codec::numbers::numeral((1 << 64) + 1, &mut inexact);
-    inexact.push('5');
     for wrong in [
         text("2", declaration, &good),
         text("1,\"version\":1", declaration, &good),
@@ -636,7 +654,6 @@ fn malformed_texts_are_refused() {
             &good.replacen("{", "[4,{", 1).replacen("]]}]", "]]}]]", 1),
         ),
         text("1", declaration, &held("01", "02", "35", r#"0,"b",0"#)),
-        text("1", declaration, &held("011", "02", &inexact, r#"0,"b",0"#)),
         text(
             "1",
             r#"{"c":["word",{"type":"string"}],"n":"test.held"}"#,

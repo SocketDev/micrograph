@@ -1,7 +1,7 @@
 use crate::facts::codec::layout::{is_reference, is_unit};
 use crate::facts::codec::numbers::{Nat, numbers_json, read_numbers};
 use crate::facts::model::ValueId;
-use crate::facts::value::{Value, Values};
+use crate::facts::value::{EXACT, Value, Values};
 use crate::overlay::chunks::hex;
 use crate::overlay::items::canonical_base64;
 use crate::overlay::json::write_string;
@@ -23,7 +23,7 @@ pub struct Writing<'a> {
 pub fn scalar_code(values: &Values, value_type: &ValueType, value: ValueId) -> Nat {
     match (value_type.named(), values.get(value)) {
         (ValueType::Natural, Value::Number(text)) => {
-            text.parse().expect("a natural is digits below 1e21")
+            text.parse().expect("a natural a numeral holds")
         }
         (ValueType::Boolean, Value::Bool(bool)) => Nat::from(bool),
         (ValueType::Enum(names), Value::Text(text)) => names
@@ -37,7 +37,7 @@ pub fn scalar_code(values: &Values, value_type: &ValueType, value: ValueId) -> N
 
 pub fn scalar_id(values: &mut Values, value_type: &ValueType, code: Nat) -> Done<ValueId> {
     Ok(match value_type.named() {
-        ValueType::Natural => values.number(&natural_text(code)?),
+        ValueType::Natural => values.number(&code.to_string()),
         ValueType::Boolean if code < 2 => values.boolean(code == 1),
         ValueType::Enum(names) => match names.get(index(code)) {
             Some(name) => values.string(name),
@@ -336,7 +336,10 @@ impl Reading<'_> {
                 _ => return error("a hex column is no array"),
             },
             ValueType::Json => match column {
-                J::Array(items) => items.iter().map(|item| self.values.json(item)).collect(),
+                J::Array(items) => items
+                    .iter()
+                    .map(|item| self.values.read_json(item))
+                    .collect(),
                 _ => return error("a json column is no array"),
             },
             ValueType::List { items, .. } => {
@@ -562,6 +565,9 @@ fn texts<'t>(
             items
                 .iter()
                 .map(|item| match item {
+                    serde_json::Value::String(text) if text.starts_with(EXACT) => {
+                        error("a string column holds a number")
+                    }
                     serde_json::Value::String(text) => Ok(text.as_str()),
                     _ => pooled(item.as_u64().expect("an index") as Nat),
                 })
@@ -625,15 +631,4 @@ fn total_of(lengths: &[Nat]) -> Done<usize> {
                 .and_then(|length| total.checked_add(length))
         })
         .map_or_else(|| error("Lengths sum past what a column holds"), Ok)
-}
-
-fn natural_text(value: Nat) -> Done<String> {
-    let text = value.to_string();
-    if u64::try_from(value).is_err() {
-        let large = value as f64;
-        if large >= 1e21 || crate::util::js::number(large) != text {
-            return error("A natural is not an integer below 1e21 that a number holds exactly");
-        }
-    }
-    Ok(text)
 }
