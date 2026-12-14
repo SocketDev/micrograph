@@ -3,7 +3,7 @@ use std::sync::Arc;
 use serde_json::{Value as Json, json};
 
 use crate::facts::predicates::{INCOMPLETE, UNRESOLVED};
-use crate::facts::{BNode, Builder, Document, Term};
+use crate::facts::{BNode, Builder, Document, Sort, Term};
 use crate::query::engine::Params;
 use crate::query::facts::ast::Query;
 use crate::query::facts::engine::FactEngine;
@@ -457,4 +457,62 @@ fn marks_count_for_walks_the_marks_query_built() {
         .run(&compiled, &Params::default(), &mut unmetered())
         .expect("an answer");
     assert_eq!(answer.unresolved, [nodes[0]]);
+}
+
+#[test]
+fn introduces_through_sources_that_end_in_a_value() {
+    let mut spec: Json = serde_json::from_str(SPEC).expect("the spec");
+    spec["state"].as_array_mut().expect("state").push(json!({
+        "name": "placed",
+        "columns": ["workspace", "word", "group", {"type": "string"}],
+        "roles": ["workspace", "key", "group", "value"],
+    }));
+    spec["domain"]["sources"] = json!("placed");
+    let spec = Arc::new(FactSpec::compile(&spec.to_string()).expect("a spec"));
+    let mut work = unmetered();
+    let mut builder = Builder::new(&mut work);
+    let package = builder.predicate("package").expect("a predicate");
+    let direct = builder.predicate("direct").expect("a predicate");
+    let placed = builder
+        .declare(
+            "placed",
+            &[Sort::Workspace, Sort::Word, Sort::Group],
+            Some(&json!({"type": "string"})),
+            &[],
+        )
+        .expect("a predicate");
+    let dependency = builder.dependency().expect("a node");
+    let group = builder.group().expect("a node");
+    let id = Term::Word(builder.word(FA1).expect("a word"));
+    let key = builder.word("a").expect("a word");
+    builder
+        .define(package, &[Term::Node(dependency), id])
+        .expect("a fact");
+    builder
+        .define(direct, &[Term::Node(group), Term::Node(dependency)])
+        .expect("a fact");
+    let (here, there) = (json!("here"), json!("there"));
+    let mut graph = builder.graph();
+    let workspace = graph.workspace();
+    for value in [&here, &there] {
+        graph
+            .state(
+                placed,
+                &[
+                    Term::Workspace(workspace),
+                    Term::Word(key),
+                    Term::Node(group),
+                    Term::Value(value),
+                ],
+            )
+            .expect("a fact");
+    }
+    let document = builder.finish(&mut work).expect("a document");
+    let engine = FactEngine::new(Arc::new(document), spec, None).expect("an engine");
+    let rows = ask(
+        &engine,
+        json!({"op": "introducedBy", "packages": packages_named(FA1)}),
+    )
+    .expect("an answer");
+    assert_eq!(rows, json!([[0, 0, 0, 0, 0]]));
 }

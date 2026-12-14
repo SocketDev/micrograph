@@ -684,9 +684,14 @@ impl Compiler<'_> {
                 let domain = self.domain("introducedBy")?;
                 let packages = self.words(packages, "introducedBy", next)?;
                 let sources = &catalog.spec.predicates[domain.sources];
-                let mut sorts = self.known(&sources.name).columns.clone();
-                let mut names: Vec<String> = sources
-                    .roles
+                let known = self.known(&sources.name);
+                let terms = known
+                    .columns
+                    .iter()
+                    .take_while(|sort| !matches!(sort, VSort::Value(_)))
+                    .count();
+                let mut sorts = known.columns[..terms].to_vec();
+                let mut names: Vec<String> = sources.roles[..terms]
                     .iter()
                     .map(|role| format!("?{role}"))
                     .collect();
