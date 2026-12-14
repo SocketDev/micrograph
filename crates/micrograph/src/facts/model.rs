@@ -1,6 +1,11 @@
+use std::cmp::Ordering;
+use std::ops::Range;
 use std::sync::Arc;
 
 use crate::facts::codec;
+use crate::facts::column::{Column, Packed, Packer};
+use crate::facts::cover::{Contexts, Rows, Universe, omitted};
+use crate::facts::predicates::GROUP;
 use crate::facts::value::Values;
 use crate::overlay::types::{ValueType, same_type};
 use crate::util::js::compare_code_units;
@@ -59,40 +64,59 @@ pub struct Skipped {
 /// Words in code-unit order.
 #[derive(Default)]
 pub struct Words {
-    texts: Vec<Box<str>>,
+    texts: String,
+    /// Where each word ends in `texts`.
+    ends: Packed,
 }
 
 impl Words {
-    pub(crate) fn sorted(texts: Vec<Box<str>>) -> Words {
+    pub(crate) fn sorted(words: Vec<Box<str>>) -> Words {
         debug_assert!(
-            texts
+            words
                 .windows(2)
                 .all(|pair| compare_code_units(&pair[0], &pair[1]).is_lt())
         );
-        Words { texts }
+        let mut texts = String::with_capacity(words.iter().map(|word| word.len()).sum());
+        let mut ends = Packer::default();
+        for word in words {
+            texts.push_str(&word);
+            ends.push(u32::try_from(texts.len()).expect("words within 2^32 bytes"));
+        }
+        Words {
+            texts,
+            ends: ends.finish(),
+        }
     }
 
     pub fn len(&self) -> usize {
-        self.texts.len()
+        self.ends.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.texts.is_empty()
+        self.ends.len() == 0
     }
 
     pub fn get(&self, word: WordId) -> &str {
-        &self.texts[word as usize]
+        let at = word as usize;
+        let start = if at == 0 { 0 } else { self.ends.get(at - 1) };
+        &self.texts[start as usize..self.ends.get(at) as usize]
     }
 
     pub fn find(&self, text: &str) -> Option<WordId> {
-        self.texts
-            .binary_search_by(|word| compare_code_units(word, text))
-            .ok()
-            .map(|at| at as WordId)
+        let (mut low, mut high) = (0, self.len());
+        while low < high {
+            let middle = low + (high - low) / 2;
+            match compare_code_units(self.get(middle as WordId), text) {
+                Ordering::Less => low = middle + 1,
+                Ordering::Greater => high = middle,
+                Ordering::Equal => return Some(middle as WordId),
+            }
+        }
+        None
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &str> {
-        self.texts.iter().map(|text| &**text)
+        (0..self.len() as WordId).map(|word| self.get(word))
     }
 }
 
@@ -105,25 +129,50 @@ pub(crate) struct Stored {
 
 impl Stored {
     /// Rows of `width` numbers, sorted and made distinct.
-    pub fn from_rows(width: usize, mut flat: Vec<u32>) -> Stored {
-        if width == 0 {
-            return Stored {
+    pub fn from_rows(width: usize, flat: Vec<u32>) -> Stored {
+        match width {
+            0 => Stored {
                 len: usize::from(!flat.is_empty()),
                 columns: Vec::new(),
-            };
+            },
+            1 => Stored::sorted::<1>(flat),
+            2 => Stored::sorted::<2>(flat),
+            3 => Stored::sorted::<3>(flat),
+            4 => Stored::sorted::<4>(flat),
+            5 => Stored::sorted::<5>(flat),
+            6 => Stored::sorted::<6>(flat),
+            _ => Stored::sorted_wide(width, flat),
         }
+    }
+
+    fn sorted<const W: usize>(flat: Vec<u32>) -> Stored {
+        let mut rows: Vec<[u32; W]> = flat.as_chunks::<W>().0.to_vec();
+        drop(flat);
+        rows.sort_unstable();
+        rows.dedup();
+        let columns = (0..W)
+            .map(|column| rows.iter().map(|row| row[column]).collect())
+            .collect();
+        Stored {
+            len: rows.len(),
+            columns,
+        }
+    }
+
+    fn sorted_wide(width: usize, flat: Vec<u32>) -> Stored {
         let count = flat.len() / width;
         let mut order: Vec<usize> = (0..count).collect();
         order
             .sort_unstable_by(|&x, &y| flat[x * width..][..width].cmp(&flat[y * width..][..width]));
         order.dedup_by(|x, y| flat[*x * width..][..width] == flat[*y * width..][..width]);
-        let mut columns = vec![Vec::with_capacity(order.len()); width];
-        for &row in &order {
-            for (column, values) in columns.iter_mut().enumerate() {
-                values.push(flat[row * width + column]);
-            }
-        }
-        flat.clear();
+        let columns = (0..width)
+            .map(|column| {
+                order
+                    .iter()
+                    .map(|&row| flat[row * width + column])
+                    .collect()
+            })
+            .collect();
         Stored {
             len: order.len(),
             columns,
@@ -131,55 +180,381 @@ impl Stored {
     }
 }
 
-pub struct Graph {
-    pub(crate) workspaces: u32,
-    /// By predicate.
-    pub(crate) relations: Vec<(PredicateId, Stored)>,
+/// Tuples as a document holds them, one packed column per sort.
+#[derive(Default)]
+pub(crate) struct Table {
+    pub len: usize,
+    pub columns: Box<[Packed]>,
 }
 
-impl Graph {
+impl Table {
+    pub fn pack(stored: &Stored) -> Table {
+        Table {
+            len: stored.len,
+            columns: stored
+                .columns
+                .iter()
+                .map(|column| Packed::pack(column))
+                .collect(),
+        }
+    }
+
+    pub fn all(&self) -> Tuples<'_> {
+        Tuples {
+            table: self,
+            start: 0,
+            len: self.len,
+        }
+    }
+}
+
+/// Tables filled graph after graph.
+pub(crate) struct Tabler {
+    len: usize,
+    columns: Vec<Packer>,
+}
+
+impl Tabler {
+    fn new(width: usize) -> Tabler {
+        Tabler {
+            len: 0,
+            columns: (0..width).map(|_| Packer::default()).collect(),
+        }
+    }
+
+    fn push(&mut self, tuples: &Stored) {
+        self.len += tuples.len;
+        for (packer, column) in self.columns.iter_mut().zip(&tuples.columns) {
+            column.iter().for_each(|&number| packer.push(number));
+        }
+    }
+
+    fn finish(self) -> Table {
+        Table {
+            len: self.len,
+            columns: self.columns.into_iter().map(Packer::finish).collect(),
+        }
+    }
+}
+
+/// A graph predicate's facts in every graph, graph after graph: those
+/// stated, and those a cover stands for.
+#[derive(Default)]
+pub(crate) struct Pool {
+    stated: Table,
+    covered: Table,
+    cover: Option<(usize, Universe)>,
+    /// By graph, where its rows start, then where the last graph's end.
+    stated_at: Packed,
+    covered_at: Packed,
+    /// By graph, its facts, a covered one once per value of its omitted column.
+    lens: Packed,
+}
+
+/// A graph's facts of one predicate, as the builder hands them to a pool.
+pub(crate) struct Part {
+    pub stated: Stored,
+    pub covered: Option<Stored>,
+    pub len: usize,
+}
+
+impl Part {
+    pub fn stated(stated: Stored) -> Part {
+        Part {
+            len: stated.len,
+            stated,
+            covered: None,
+        }
+    }
+}
+
+pub(crate) struct Pooler {
+    stated: Tabler,
+    covered: Tabler,
+    cover: Option<(usize, Universe)>,
+    stated_at: Packer,
+    covered_at: Packer,
+    lens: Packer,
+}
+
+fn row(at: usize) -> u32 {
+    u32::try_from(at).expect("a pool within 2^32 rows")
+}
+
+impl Pooler {
+    pub fn new(columns: &[Sort]) -> Pooler {
+        let cover = omitted(columns);
+        let mut pooler = Pooler {
+            stated: Tabler::new(columns.len()),
+            covered: Tabler::new(cover.map_or(0, |_| columns.len() - 1)),
+            cover,
+            stated_at: Packer::default(),
+            covered_at: Packer::default(),
+            lens: Packer::default(),
+        };
+        pooler.stated_at.push(0);
+        pooler.covered_at.push(0);
+        pooler
+    }
+
+    pub fn push(&mut self, part: Option<&Part>) {
+        if let Some(part) = part {
+            self.stated.push(&part.stated);
+            if let Some(covered) = &part.covered {
+                self.covered.push(covered);
+            }
+        }
+        self.stated_at.push(row(self.stated.len));
+        self.covered_at.push(row(self.covered.len));
+        self.lens.push(row(part.map_or(0, |part| part.len)));
+    }
+
+    pub fn finish(self) -> Pool {
+        if self.stated.len + self.covered.len == 0 {
+            return Pool::default();
+        }
+        Pool {
+            stated: self.stated.finish(),
+            covered: self.covered.finish(),
+            cover: self.cover,
+            stated_at: self.stated_at.finish(),
+            covered_at: self.covered_at.finish(),
+            lens: self.lens.finish(),
+        }
+    }
+}
+
+impl Pool {
+    fn len(&self, graph: usize) -> usize {
+        if self.lens.len() == 0 {
+            0
+        } else {
+            self.lens.get(graph) as usize
+        }
+    }
+
+    fn rows(at: &Packed, graph: usize) -> (usize, usize) {
+        let start = at.get(graph) as usize;
+        (start, at.get(graph + 1) as usize - start)
+    }
+
+    fn stated(&self, graph: usize) -> Tuples<'_> {
+        let (start, len) = Pool::rows(&self.stated_at, graph);
+        Tuples {
+            table: &self.stated,
+            start,
+            len,
+        }
+    }
+
+    fn covered(&self, graph: usize) -> Option<Covered<'_>> {
+        let (omitted, universe) = self.cover?;
+        let (start, len) = Pool::rows(&self.covered_at, graph);
+        (len > 0).then_some(Covered {
+            omitted,
+            universe,
+            tuples: Tuples {
+                table: &self.covered,
+                start,
+                len,
+            },
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Graph<'d> {
+    document: &'d Document,
+    at: usize,
+}
+
+impl<'d> Graph<'d> {
     pub fn workspaces(&self) -> u32 {
-        self.workspaces
+        self.document.workspaces.get(self.at)
     }
 
-    pub fn relation(&self, predicate: PredicateId) -> Option<Relation<'_>> {
-        self.relations
-            .binary_search_by_key(&predicate, |(id, _)| *id)
-            .ok()
-            .map(|at| Relation {
-                stored: &self.relations[at].1,
-            })
+    pub fn relation(&self, predicate: PredicateId) -> Option<Relation<'d>> {
+        let pool = self.document.pools.get(predicate as usize)?;
+        let len = pool.len(self.at);
+        let covered = pool.covered(self.at);
+        let groups = covered
+            .filter(|covered| covered.universe == Universe::Members)
+            .and_then(|_| self.document.pools.get(GROUP as usize))
+            .filter(|groups| groups.len(self.at) > 0)
+            .map(|groups| groups.stated(self.at));
+        (len > 0).then(|| Relation {
+            stated: pool.stated(self.at),
+            covered,
+            groups,
+            len,
+        })
     }
 
-    pub fn relations(&self) -> impl Iterator<Item = (PredicateId, Relation<'_>)> {
-        self.relations
-            .iter()
-            .map(|(predicate, stored)| (*predicate, Relation { stored }))
+    /// By predicate.
+    pub fn relations(self) -> impl Iterator<Item = (PredicateId, Relation<'d>)> + 'd {
+        (0..self.document.pools.len() as PredicateId)
+            .filter_map(move |predicate| Some((predicate, self.relation(predicate)?)))
     }
 }
 
-/// A set of facts, sorted by tuple, so grouped by its first column.
+/// A set of facts. A cover's facts omit a column and stand for every
+/// value the document's facts give it there.
 #[derive(Clone, Copy)]
 pub struct Relation<'d> {
-    stored: &'d Stored,
+    stated: Tuples<'d>,
+    covered: Option<Covered<'d>>,
+    groups: Option<Tuples<'d>>,
+    len: usize,
+}
+
+/// Covered facts: `tuples` omit column `omitted`, which ranges over `universe`.
+#[derive(Clone, Copy)]
+pub struct Covered<'d> {
+    pub omitted: usize,
+    pub universe: Universe,
+    pub tuples: Tuples<'d>,
 }
 
 impl<'d> Relation<'d> {
+    fn defined(table: &'d Table) -> Relation<'d> {
+        Relation {
+            stated: table.all(),
+            covered: None,
+            groups: None,
+            len: table.len,
+        }
+    }
+
+    /// Every fact, a covered one once per value of its omitted column.
     pub fn len(&self) -> usize {
-        self.stored.len
+        self.len
     }
 
     pub fn is_empty(&self) -> bool {
-        self.stored.len == 0
+        self.len == 0
     }
 
-    pub fn column(&self, at: usize) -> &'d [u32] {
-        &self.stored.columns[at]
+    /// The facts no cover stands for, sorted by tuple.
+    pub fn stated(&self) -> Tuples<'d> {
+        self.stated
+    }
+
+    pub fn covered(&self) -> Option<Covered<'d>> {
+        self.covered
+    }
+}
+
+/// Tuples, sorted, so grouped by their first column.
+#[derive(Clone, Copy)]
+pub struct Tuples<'d> {
+    table: &'d Table,
+    start: usize,
+    len: usize,
+}
+
+impl<'d> Tuples<'d> {
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn width(&self) -> usize {
+        self.table.columns.len()
+    }
+
+    pub fn column(&self, at: usize) -> Column<'d> {
+        self.table.columns[at].part(self.start..self.start + self.len)
     }
 
     pub fn tuple(&self, at: usize) -> impl Iterator<Item = u32> + 'd {
-        let columns = &self.stored.columns;
-        columns.iter().map(move |column| column[at])
+        assert!(at < self.len, "row {at} of {}", self.len);
+        let (columns, row) = (&self.table.columns, self.start + at);
+        columns.iter().map(move |column| column.get(row))
+    }
+}
+
+impl Tuples<'_> {
+    fn unpacked(&self) -> Stored {
+        Stored {
+            len: self.len,
+            columns: (0..self.width())
+                .map(|at| self.column(at).to_vec())
+                .collect(),
+        }
+    }
+}
+
+impl PartialEq for Tuples<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len
+            && self.width() == other.width()
+            && (0..self.width()).all(|at| self.column(at) == other.column(at))
+    }
+}
+
+impl Rows for Tuples<'_> {
+    fn at(&self, column: usize, row: usize) -> u32 {
+        self.column(column).get(row)
+    }
+
+    fn rows_of(&self, first: u32) -> Range<usize> {
+        if self.width() == 0 {
+            return 0..0;
+        }
+        let column = self.column(0);
+        column.partition_point(0..self.len, |x| x < first)
+            ..column.partition_point(0..self.len, |x| x <= first)
+    }
+}
+
+/// Expands covered facts, keeping what it learns across relations.
+pub struct Expander<'d> {
+    contexts: Contexts<'d>,
+}
+
+impl Expander<'_> {
+    /// Calls `fact` with each of `relation`'s facts, covered ones expanded.
+    pub fn each_fact(&mut self, relation: Relation<'_>, mut fact: impl FnMut(&[u32])) {
+        let stated = relation.stated;
+        let mut tuple = vec![0; stated.width()];
+        for row in 0..stated.len {
+            for (number, at) in tuple.iter_mut().zip(stated.tuple(row)) {
+                *number = at;
+            }
+            fact(&tuple);
+        }
+        let Some(cover) = relation.covered else {
+            return;
+        };
+        self.contexts.next_graph();
+        let omitted = cover.omitted;
+        let mut full = tuple.clone();
+        for row in 0..cover.tuples.len {
+            for (column, number) in cover.tuples.tuple(row).enumerate() {
+                full[column + usize::from(column >= omitted)] = number;
+            }
+            self.contexts.each(
+                cover.universe,
+                relation.groups.as_ref().map(|groups| groups as &dyn Rows),
+                &full,
+                |value| {
+                    tuple.copy_from_slice(&full);
+                    tuple[omitted] = value;
+                    fact(&tuple);
+                },
+            );
+        }
+    }
+
+    /// `relation` with every fact stated, sorted.
+    pub(crate) fn whole(&mut self, relation: Relation<'_>) -> Stored {
+        let width = relation.stated.width();
+        let mut rows = Vec::with_capacity(relation.len * width);
+        self.each_fact(relation, |tuple| rows.extend_from_slice(tuple));
+        Stored::from_rows(width, rows)
     }
 }
 
@@ -189,8 +564,11 @@ pub struct Document {
     pub(crate) groups: u32,
     pub(crate) predicates: Vec<Predicate>,
     /// By predicate; empty for a graph's predicates.
-    pub(crate) define: Vec<Stored>,
-    pub(crate) graphs: Vec<Graph>,
+    pub(crate) define: Vec<Table>,
+    /// By graph.
+    pub(crate) workspaces: Packed,
+    /// By predicate; empty for a defining one.
+    pub(crate) pools: Vec<Pool>,
     pub(crate) values: Values,
     pub(crate) skipped: Vec<Skipped>,
 }
@@ -230,13 +608,69 @@ impl Document {
 
     /// Empty for a predicate whose place is a graph.
     pub fn define(&self, predicate: PredicateId) -> Relation<'_> {
-        Relation {
-            stored: &self.define[predicate as usize],
+        Relation::defined(&self.define[predicate as usize])
+    }
+
+    /// Calls `fact` with each of `relation`'s facts, covered ones expanded.
+    pub fn each_fact(&self, relation: Relation<'_>, fact: impl FnMut(&[u32])) {
+        Expander {
+            contexts: Contexts::new(&self.define, self.dependencies),
+        }
+        .each_fact(relation, fact);
+    }
+
+    /// For expanding many relations of this document.
+    pub fn expander(&self) -> Expander<'_> {
+        Expander {
+            contexts: Contexts::indexed(&self.define, self.dependencies),
         }
     }
 
-    pub fn graphs(&self) -> &[Graph] {
-        &self.graphs
+    pub fn graph(&self, at: usize) -> Graph<'_> {
+        assert!(
+            at < self.workspaces.len(),
+            "graph {at} of {}",
+            self.workspaces.len()
+        );
+        Graph { document: self, at }
+    }
+
+    pub fn graphs(&self) -> impl ExactSizeIterator<Item = Graph<'_>> {
+        (0..self.workspaces.len()).map(|at| Graph { document: self, at })
+    }
+
+    pub(crate) fn stated_in_graphs(&self, predicate: PredicateId) -> bool {
+        self.pools
+            .get(predicate as usize)
+            .is_some_and(|pool| pool.lens.len() > 0)
+    }
+
+    /// Only the graphs `kept`, in that order.
+    pub(crate) fn keep_graphs(&mut self, kept: &[usize]) {
+        let pools = std::mem::take(&mut self.pools);
+        self.pools = pools
+            .into_iter()
+            .zip(&self.predicates)
+            .map(|(pool, predicate)| {
+                if pool.lens.len() == 0 {
+                    return pool;
+                }
+                let mut pooler = Pooler::new(&predicate.columns);
+                for &graph in kept {
+                    let part = (pool.len(graph) > 0).then(|| Part {
+                        stated: pool.stated(graph).unpacked(),
+                        covered: pool.covered(graph).map(|covered| covered.tuples.unpacked()),
+                        len: pool.len(graph),
+                    });
+                    pooler.push(part.as_ref());
+                }
+                pooler.finish()
+            })
+            .collect();
+        let mut workspaces = Packer::default();
+        kept.iter()
+            .for_each(|&graph| workspaces.push(self.workspaces.get(graph)));
+        self.workspaces = workspaces.finish();
     }
 
     pub fn values(&self) -> &Values {

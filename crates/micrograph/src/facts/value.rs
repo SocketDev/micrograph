@@ -1,30 +1,97 @@
 use std::cmp::Ordering;
-use std::hash::BuildHasher;
+use std::hash::{BuildHasher, Hash};
 
 use foldhash::fast::RandomState;
 use hashbrown::HashTable;
 
+use crate::facts::column::Packed;
 use crate::facts::model::ValueId;
 use crate::overlay::json::write_string;
 use crate::overlay::types::{ValueType, is_hex, property_at};
 use crate::util::js::{compare_code_units, number};
+use crate::util::seeded::HashMap;
 use crate::util::stack::deeper;
 
-#[derive(Clone, PartialEq, Eq, Hash)]
-enum Item {
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Kind {
     Null,
-    Bool(bool),
-    /// Integers exactly as written; other numbers as JavaScript writes them.
-    Number(Box<str>),
-    Text(Box<str>),
-    List(Box<[ValueId]>),
-    /// Members in code-unit order of their names.
-    Object(Box<[(Box<str>, ValueId)]>),
+    False,
+    True,
+    Number,
+    Text,
+    List,
+    Object,
 }
 
-/// The document's values, one item per distinct value.
+const KINDS: [Kind; 7] = [
+    Kind::Null,
+    Kind::False,
+    Kind::True,
+    Kind::Number,
+    Kind::Text,
+    Kind::List,
+    Kind::Object,
+];
+
+/// Numbers, packed once values stop growing.
+enum Arena {
+    Open(Vec<u32>),
+    Packed(Packed),
+}
+
+impl Arena {
+    #[inline(always)]
+    fn get(&self, at: usize) -> u32 {
+        match self {
+            Arena::Open(numbers) => numbers[at],
+            Arena::Packed(column) => column.get(at),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Arena::Open(numbers) => numbers.len(),
+            Arena::Packed(column) => column.len(),
+        }
+    }
+
+    fn open(&mut self) -> &mut Vec<u32> {
+        if let Arena::Packed(column) = self {
+            *self = Arena::Open(column.to_vec());
+        }
+        match self {
+            Arena::Open(numbers) => numbers,
+            Arena::Packed(_) => unreachable!("opened"),
+        }
+    }
+}
+
+/// An item as interned: its kind, its words (a list's ids, an object's
+/// shape then ids) and its text.
+#[derive(Hash, PartialEq, Eq)]
+struct Draft<'a> {
+    kind: Kind,
+    words: &'a [u32],
+    text: &'a str,
+}
+
+/// The document's values, one item per distinct value. Item `i`'s words
+/// are `words[at[i]..at[i + 1]]`: a list's ids, an object's shape then its
+/// members' ids in the order of the shape's names, which is code-unit
+/// order. Its text, a number's or a string's, is
+/// `texts[text_at[i]..text_at[i + 1]]`.
 pub struct Values {
-    items: Vec<Item>,
+    kinds: Arena,
+    at: Arena,
+    words: Arena,
+    text_at: Arena,
+    texts: String,
+    names: Vec<Box<str>>,
+    name_at: HashMap<Box<str>, u32>,
+    /// Each a list of name ids.
+    shapes: Vec<Box<[u32]>>,
+    shape_at: HashMap<Box<[u32]>, u32>,
+    buffer: Vec<u32>,
     index: HashTable<ValueId>,
     hasher: RandomState,
 }
@@ -44,118 +111,264 @@ pub enum Value<'d> {
 #[derive(Clone, Copy)]
 pub struct ValueList<'d> {
     values: &'d Values,
-    items: &'d [ValueId],
+    start: usize,
+    len: usize,
 }
 
 #[derive(Clone, Copy)]
 pub struct ValueObject<'d> {
     values: &'d Values,
-    members: &'d [(Box<str>, ValueId)],
+    names: &'d [u32],
+    start: usize,
 }
 
 impl Default for Values {
     fn default() -> Self {
         Values {
-            items: Vec::new(),
+            kinds: Arena::Open(Vec::new()),
+            at: Arena::Open(vec![0]),
+            words: Arena::Open(Vec::new()),
+            text_at: Arena::Open(vec![0]),
+            texts: String::new(),
+            names: Vec::new(),
+            name_at: HashMap::default(),
+            shapes: Vec::new(),
+            shape_at: HashMap::default(),
+            buffer: Vec::new(),
             index: HashTable::new(),
             hasher: RandomState::default(),
         }
     }
 }
 
+fn offset(len: usize) -> u32 {
+    u32::try_from(len).expect("values within 2^32 words")
+}
+
 impl Values {
     pub fn len(&self) -> usize {
-        self.items.len()
+        self.kinds.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
+        self.kinds.len() == 0
     }
 
+    #[inline(always)]
+    fn kind(&self, value: ValueId) -> Kind {
+        KINDS[self.kinds.get(value as usize) as usize]
+    }
+
+    #[inline(always)]
+    fn span(&self, value: ValueId) -> (usize, usize) {
+        let start = self.at.get(value as usize) as usize;
+        (start, self.at.get(value as usize + 1) as usize)
+    }
+
+    #[inline(always)]
+    fn text(&self, value: ValueId) -> &str {
+        let at = value as usize;
+        &self.texts[self.text_at.get(at) as usize..self.text_at.get(at + 1) as usize]
+    }
+
+    #[inline(always)]
     pub fn get(&self, value: ValueId) -> Value<'_> {
-        match &self.items[value as usize] {
-            Item::Null => Value::Null,
-            Item::Bool(bool) => Value::Bool(*bool),
-            Item::Number(text) => Value::Number(text),
-            Item::Text(text) => Value::Text(text),
-            Item::List(items) => Value::List(ValueList {
-                values: self,
-                items,
-            }),
-            Item::Object(members) => Value::Object(ValueObject {
-                values: self,
-                members,
-            }),
+        match self.kind(value) {
+            Kind::Null => Value::Null,
+            Kind::False => Value::Bool(false),
+            Kind::True => Value::Bool(true),
+            Kind::Number => Value::Number(self.text(value)),
+            Kind::Text => Value::Text(self.text(value)),
+            Kind::List => {
+                let (start, end) = self.span(value);
+                Value::List(ValueList {
+                    values: self,
+                    start,
+                    len: end - start,
+                })
+            }
+            Kind::Object => {
+                let start = self.at.get(value as usize) as usize;
+                Value::Object(ValueObject {
+                    values: self,
+                    names: &self.shapes[self.words.get(start) as usize],
+                    start: start + 1,
+                })
+            }
         }
     }
 
-    fn intern(&mut self, item: Item) -> ValueId {
-        let hash = self.hasher.hash_one(&item);
-        let items = &self.items;
-        if let Some(&found) = self.index.find(hash, |&id| items[id as usize] == item) {
+    /// While open.
+    #[inline(always)]
+    fn draft(&self, value: ValueId) -> Draft<'_> {
+        let kind = self.kind(value);
+        match (kind, &self.words) {
+            (Kind::Number | Kind::Text, _) => Draft {
+                kind,
+                words: &[],
+                text: self.text(value),
+            },
+            (_, Arena::Open(words)) => {
+                let (start, end) = self.span(value);
+                Draft {
+                    kind,
+                    words: &words[start..end],
+                    text: "",
+                }
+            }
+            (_, Arena::Packed(_)) => unreachable!("drafts are of open values"),
+        }
+    }
+
+    fn hash(&self, draft: &Draft) -> u64 {
+        self.hasher.hash_one(draft)
+    }
+
+    fn intern(&mut self, kind: Kind, words: &[u32], text: &str) -> ValueId {
+        self.kinds.open();
+        self.at.open();
+        self.words.open();
+        self.text_at.open();
+        if self.index.len() < self.len() {
+            self.reindex();
+        }
+        let draft = Draft { kind, words, text };
+        let hash = self.hash(&draft);
+        if let Some(&found) = self.index.find(hash, |&id| self.draft(id) == draft) {
             return found;
         }
-        let id = self.items.len() as ValueId;
-        self.items.push(item);
-        let (items, hasher) = (&self.items, &self.hasher);
-        self.index
-            .insert_unique(hash, id, |&id| hasher.hash_one(&items[id as usize]));
+        let id = offset(self.len());
+        self.kinds.open().push(kind as u32);
+        let arena = self.words.open();
+        arena.extend_from_slice(words);
+        let end = offset(arena.len());
+        self.at.open().push(end);
+        self.texts.push_str(text);
+        self.text_at.open().push(offset(self.texts.len()));
+        let mut index = std::mem::take(&mut self.index);
+        index.insert_unique(hash, id, |&id| self.hash(&self.draft(id)));
+        self.index = index;
+        id
+    }
+
+    fn reindex(&mut self) {
+        let mut index = HashTable::with_capacity(self.len());
+        for id in 0..self.len() as ValueId {
+            let hash = self.hash(&self.draft(id));
+            index.insert_unique(hash, id, |&id| self.hash(&self.draft(id)));
+        }
+        self.index = index;
+    }
+
+    fn name(&mut self, name: &str) -> u32 {
+        if self.name_at.len() < self.names.len() {
+            self.name_at = (0..)
+                .zip(&self.names)
+                .map(|(id, name)| (name.clone(), id))
+                .collect();
+        }
+        if let Some(&id) = self.name_at.get(name) {
+            return id;
+        }
+        let id = offset(self.names.len());
+        self.names.push(name.into());
+        self.name_at.insert(name.into(), id);
+        id
+    }
+
+    fn shape(&mut self, names: &[u32]) -> u32 {
+        if self.shape_at.len() < self.shapes.len() {
+            self.shape_at = (0..)
+                .zip(&self.shapes)
+                .map(|(id, shape)| (shape.clone(), id))
+                .collect();
+        }
+        if let Some(&id) = self.shape_at.get(names) {
+            return id;
+        }
+        let id = offset(self.shapes.len());
+        self.shapes.push(names.into());
+        self.shape_at.insert(names.into(), id);
+        id
+    }
+
+    fn object(&mut self, mut members: Vec<(&str, ValueId)>) -> ValueId {
+        members.sort_by(|(x, _), (y, _)| compare_code_units(x, y));
+        let mut words = std::mem::take(&mut self.buffer);
+        words.clear();
+        for &(name, _) in &members {
+            let name = self.name(name);
+            words.push(name);
+        }
+        let shape = self.shape(&words);
+        words.clear();
+        words.push(shape);
+        words.extend(members.iter().map(|&(_, member)| member));
+        let id = self.intern(Kind::Object, &words, "");
+        self.buffer = words;
         id
     }
 
     pub fn json(&mut self, value: &serde_json::Value) -> ValueId {
-        let item = match value {
-            serde_json::Value::Null => Item::Null,
-            serde_json::Value::Bool(bool) => Item::Bool(*bool),
-            serde_json::Value::Number(written) => Item::Number(number_text(written).into()),
-            serde_json::Value::String(text) => Item::Text(text.as_str().into()),
-            serde_json::Value::Array(items) => Item::List(
-                items
+        match value {
+            serde_json::Value::Null => self.intern(Kind::Null, &[], ""),
+            serde_json::Value::Bool(bool) => {
+                self.intern(if *bool { Kind::True } else { Kind::False }, &[], "")
+            }
+            serde_json::Value::Number(written) => {
+                self.intern(Kind::Number, &[], &number_text(written))
+            }
+            serde_json::Value::String(text) => self.intern(Kind::Text, &[], text),
+            serde_json::Value::Array(items) => {
+                let items: Vec<ValueId> = items
                     .iter()
                     .map(|item| deeper(|| self.json(item)))
-                    .collect(),
-            ),
-            serde_json::Value::Object(members) => {
-                let mut members: Vec<(Box<str>, ValueId)> = members
-                    .iter()
-                    .map(|(name, member)| (name.as_str().into(), deeper(|| self.json(member))))
                     .collect();
-                members.sort_by(|(x, _), (y, _)| compare_code_units(x, y));
-                Item::Object(members.into())
+                self.intern(Kind::List, &items, "")
             }
-        };
-        self.intern(item)
+            serde_json::Value::Object(members) => {
+                let members: Vec<(&str, ValueId)> = members
+                    .iter()
+                    .map(|(name, member)| (name.as_str(), deeper(|| self.json(member))))
+                    .collect();
+                self.object(members)
+            }
+        }
     }
 
     /// `from`'s value `value`, as an item of these values.
     pub fn copy(&mut self, from: &Values, value: ValueId) -> ValueId {
-        let item = match &from.items[value as usize] {
-            Item::List(items) => Item::List(
-                items
-                    .iter()
-                    .map(|&item| deeper(|| self.copy(from, item)))
-                    .collect(),
-            ),
-            Item::Object(members) => Item::Object(
-                members
-                    .iter()
-                    .map(|(name, member)| (name.clone(), deeper(|| self.copy(from, *member))))
-                    .collect(),
-            ),
-            item => item.clone(),
-        };
-        self.intern(item)
+        match from.get(value) {
+            Value::Null => self.intern(Kind::Null, &[], ""),
+            Value::Bool(bool) => self.intern(if bool { Kind::True } else { Kind::False }, &[], ""),
+            Value::Number(text) => self.intern(Kind::Number, &[], text),
+            Value::Text(text) => self.intern(Kind::Text, &[], text),
+            Value::List(list) => {
+                let items: Vec<ValueId> = list
+                    .ids()
+                    .map(|item| deeper(|| self.copy(from, item)))
+                    .collect();
+                self.intern(Kind::List, &items, "")
+            }
+            Value::Object(object) => {
+                let members: Vec<(&str, ValueId)> = object
+                    .ids()
+                    .map(|(name, member)| (name, deeper(|| self.copy(from, member))))
+                    .collect();
+                self.object(members)
+            }
+        }
     }
 
     pub fn write_canonical(&self, value: ValueId, out: &mut String) {
-        match &self.items[value as usize] {
-            Item::Null => out.push_str("null"),
-            Item::Bool(bool) => out.push_str(if *bool { "true" } else { "false" }),
-            Item::Number(text) => out.push_str(text),
-            Item::Text(text) => write_string(text, out),
-            Item::List(items) => {
+        match self.get(value) {
+            Value::Null => out.push_str("null"),
+            Value::Bool(bool) => out.push_str(if bool { "true" } else { "false" }),
+            Value::Number(text) => out.push_str(text),
+            Value::Text(text) => write_string(text, out),
+            Value::List(list) => {
                 out.push('[');
-                for (at, &item) in items.iter().enumerate() {
+                for (at, item) in list.ids().enumerate() {
                     if at > 0 {
                         out.push(',');
                     }
@@ -163,15 +376,15 @@ impl Values {
                 }
                 out.push(']');
             }
-            Item::Object(members) => {
+            Value::Object(object) => {
                 out.push('{');
-                for (at, (name, member)) in members.iter().enumerate() {
+                for (at, (name, member)) in object.ids().enumerate() {
                     if at > 0 {
                         out.push(',');
                     }
                     write_string(name, out);
                     out.push(':');
-                    deeper(|| self.write_canonical(*member, out));
+                    deeper(|| self.write_canonical(member, out));
                 }
                 out.push('}');
             }
@@ -185,26 +398,31 @@ impl Values {
     }
 
     /// The values `used` holds or reaches, renumbered in canonical JSON
-    /// order; `order[old]` is a value's new id, `u32::MAX` for one dropped.
-    pub fn into_canonical(self, used: &[bool]) -> (Values, Vec<ValueId>) {
+    /// order and packed; `order[old]` is a value's new id, `u32::MAX` for
+    /// one dropped.
+    pub fn into_canonical(mut self, used: &[bool]) -> (Values, Vec<ValueId>) {
+        self.index = HashTable::new();
+        self.name_at = HashMap::default();
+        self.shape_at = HashMap::default();
+        self.buffer = Vec::new();
         let mut kept = used.to_vec();
-        kept.resize(self.items.len(), false);
-        for value in (0..self.items.len()).rev() {
+        kept.resize(self.len(), false);
+        for value in (0..self.len()).rev() {
             if !kept[value] {
                 continue;
             }
-            match &self.items[value] {
-                Item::List(items) => items.iter().for_each(|&item| kept[item as usize] = true),
-                Item::Object(members) => members
-                    .iter()
-                    .for_each(|(_, member)| kept[*member as usize] = true),
+            match self.get(value as ValueId) {
+                Value::List(list) => list.ids().for_each(|item| kept[item as usize] = true),
+                Value::Object(object) => object
+                    .ids()
+                    .for_each(|(_, member)| kept[member as usize] = true),
                 _ => {}
             }
         }
-        let texts: Vec<Option<String>> = (0..self.items.len())
+        let texts: Vec<Option<String>> = (0..self.len())
             .map(|value| kept[value].then(|| self.canonical(value as ValueId)))
             .collect();
-        let mut sorted: Vec<ValueId> = (0..self.items.len() as ValueId)
+        let mut sorted: Vec<ValueId> = (0..self.len() as ValueId)
             .filter(|&value| kept[value as usize])
             .collect();
         sorted.sort_by(|&x, &y| {
@@ -214,28 +432,50 @@ impl Values {
             )
         });
         drop(texts);
-        let mut order = vec![ValueId::MAX; self.items.len()];
+        let mut order = vec![ValueId::MAX; self.len()];
         for (new, &old) in sorted.iter().enumerate() {
             order[old as usize] = new as ValueId;
         }
-        let mut items: Vec<Option<Item>> = self.items.into_iter().map(Some).collect();
-        let mut renumbered = Values::default();
+        let mut kinds = Vec::with_capacity(sorted.len());
+        let mut at = Vec::with_capacity(sorted.len() + 1);
+        let mut words = Vec::new();
+        let mut text_at = Vec::with_capacity(sorted.len() + 1);
+        let mut texts = String::new();
+        at.push(0);
+        text_at.push(0);
         for &old in &sorted {
-            let item = match items[old as usize].take().expect("each value once") {
-                Item::List(list) => {
-                    Item::List(list.iter().map(|&item| order[item as usize]).collect())
+            let kind = self.kind(old);
+            kinds.push(kind as u32);
+            let (start, end) = self.span(old);
+            texts.push_str(self.text(old));
+            text_at.push(offset(texts.len()));
+            match kind {
+                Kind::Null | Kind::False | Kind::True | Kind::Number | Kind::Text => {}
+                Kind::List => {
+                    words.extend((start..end).map(|at| order[self.words.get(at) as usize]))
                 }
-                Item::Object(members) => Item::Object(
-                    members
-                        .into_vec()
-                        .into_iter()
-                        .map(|(name, member)| (name, order[member as usize]))
-                        .collect(),
-                ),
-                item => item,
-            };
-            renumbered.intern(item);
+                Kind::Object => {
+                    words.push(self.words.get(start));
+                    words.extend((start + 1..end).map(|at| order[self.words.get(at) as usize]));
+                }
+            }
+            at.push(offset(words.len()));
         }
+        texts.shrink_to_fit();
+        let renumbered = Values {
+            kinds: Arena::Packed(Packed::pack(&kinds)),
+            at: Arena::Packed(Packed::pack(&at)),
+            words: Arena::Packed(Packed::pack(&words)),
+            text_at: Arena::Packed(Packed::pack(&text_at)),
+            texts,
+            names: self.names,
+            name_at: HashMap::default(),
+            shapes: self.shapes,
+            shape_at: HashMap::default(),
+            buffer: Vec::new(),
+            index: HashTable::new(),
+            hasher: self.hasher,
+        };
         (renumbered, order)
     }
 
@@ -269,10 +509,7 @@ impl Values {
             ValueType::List { items, min_items } => match value {
                 Value::List(list) => {
                     list.len() as f64 >= *min_items
-                        && list
-                            .ids()
-                            .iter()
-                            .all(|&item| deeper(|| self.accepts(items, item)))
+                        && list.ids().all(|item| deeper(|| self.accepts(items, item)))
                 }
                 _ => false,
             },
@@ -316,39 +553,44 @@ fn number_text(written: &serde_json::Number) -> String {
 
 impl<'d> ValueList<'d> {
     pub fn len(&self) -> usize {
-        self.items.len()
+        self.len
     }
 
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
+        self.len == 0
     }
 
-    pub fn ids(&self) -> &'d [ValueId] {
-        self.items
+    pub fn ids(&self) -> impl Iterator<Item = ValueId> + 'd {
+        let (values, start) = (self.values, self.start);
+        (0..self.len).map(move |at| values.words.get(start + at))
     }
 
     pub fn get(&self, at: usize) -> Option<Value<'d>> {
-        self.items.get(at).map(|&item| self.values.get(item))
+        (at < self.len).then(|| self.values.get(self.values.words.get(self.start + at)))
     }
 
     pub fn iter(&self) -> impl Iterator<Item = Value<'d>> + 'd {
         let values = self.values;
-        self.items.iter().map(move |&item| values.get(item))
+        self.ids().map(move |item| values.get(item))
     }
 }
 
 impl<'d> ValueObject<'d> {
     pub fn len(&self) -> usize {
-        self.members.len()
+        self.names.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.members.is_empty()
+        self.names.is_empty()
     }
 
     /// Members in code-unit order of their names.
     pub fn ids(&self) -> impl Iterator<Item = (&'d str, ValueId)> + 'd {
-        self.members.iter().map(|(name, member)| (&**name, *member))
+        let (values, start) = (self.values, self.start);
+        self.names
+            .iter()
+            .enumerate()
+            .map(move |(at, &name)| (&*values.names[name as usize], values.words.get(start + at)))
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&'d str, Value<'d>)> + 'd {
@@ -358,10 +600,11 @@ impl<'d> ValueObject<'d> {
     }
 
     pub fn get(&self, name: &str) -> Option<Value<'d>> {
-        self.members
-            .binary_search_by(|(member, _)| compare_code_units(member, name))
+        let names = &self.values.names;
+        self.names
+            .binary_search_by(|&known| compare_code_units(&names[known as usize], name))
             .ok()
-            .map(|at| self.values.get(self.members[at].1))
+            .map(|at| self.values.get(self.values.words.get(self.start + at)))
     }
 }
 

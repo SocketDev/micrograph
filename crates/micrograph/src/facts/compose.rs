@@ -9,8 +9,9 @@ pub fn compose(documents: &[&Document], work: &mut Work) -> Done<Document> {
         add(&mut builder, document)?;
     }
     let mut composed = builder.finish(work)?;
-    let mut kept: Vec<usize> = Vec::with_capacity(composed.graphs.len());
-    for at in 0..composed.graphs.len() {
+    let count = composed.graphs().len();
+    let mut kept: Vec<usize> = Vec::with_capacity(count);
+    for at in 0..count {
         if !kept
             .iter()
             .any(|&earlier| same_graph(&composed, earlier, at))
@@ -18,24 +19,22 @@ pub fn compose(documents: &[&Document], work: &mut Work) -> Done<Document> {
             kept.push(at);
         }
     }
-    if kept.len() < composed.graphs.len() {
-        let mut graphs: Vec<Option<_>> = composed.graphs.into_iter().map(Some).collect();
-        composed.graphs = kept
-            .into_iter()
-            .map(|at| graphs[at].take().expect("each graph once"))
-            .collect();
+    if kept.len() < count {
+        composed.keep_graphs(&kept);
     }
     Ok(composed)
 }
 
 fn same_graph(document: &Document, x: usize, y: usize) -> bool {
-    let (x, y) = (&document.graphs[x], &document.graphs[y]);
-    x.workspaces == y.workspaces
-        && x.relations.len() == y.relations.len()
-        && x.relations
-            .iter()
-            .zip(&y.relations)
-            .all(|((p, a), (q, b))| p == q && a.columns == b.columns)
+    let (x, y) = (document.graph(x), document.graph(y));
+    x.workspaces() == y.workspaces()
+        && x.relations().count() == y.relations().count()
+        && x.relations().zip(y.relations()).all(|((p, a), (q, b))| {
+            p == q
+                && a.len() == b.len()
+                && a.stated() == b.stated()
+                && a.covered().map(|cover| cover.tuples) == b.covered().map(|cover| cover.tuples)
+        })
 }
 
 fn add(builder: &mut Builder, document: &Document) -> Done<()> {
@@ -55,45 +54,47 @@ fn add(builder: &mut Builder, document: &Document) -> Done<()> {
         nodes.push(builder.group()?);
     }
     let mut terms: Vec<Term> = Vec::new();
+    let mut expander = document.expander();
     for (predicate, declared) in document.predicates.iter().enumerate() {
         if declared.place != Place::Define {
             continue;
         }
-        let relation = document.define(predicate as u32);
-        for at in 0..relation.len() {
-            terms.clear();
-            for (column, sort) in declared.columns.iter().enumerate() {
-                terms.push(term(
-                    document,
-                    sort,
-                    relation.column(column)[at],
-                    &words,
-                    &nodes,
-                    &[],
-                ));
+        let mut stated = Ok(());
+        expander.each_fact(document.define(predicate as u32), |tuple| {
+            if stated.is_err() {
+                return;
             }
-            builder.define(predicates[predicate], &terms)?;
-        }
+            terms.clear();
+            terms.extend(
+                declared
+                    .columns
+                    .iter()
+                    .zip(tuple)
+                    .map(|(sort, &number)| term(document, sort, number, &words, &nodes, &[])),
+            );
+            stated = builder.define(predicates[predicate], &terms);
+        });
+        stated?;
     }
-    for graph in &document.graphs {
+    for graph in document.graphs() {
         let mut staged = builder.graph();
-        let workspaces: Vec<u32> = (0..graph.workspaces).map(|_| staged.workspace()).collect();
+        let workspaces: Vec<u32> = (0..graph.workspaces())
+            .map(|_| staged.workspace())
+            .collect();
         for (predicate, relation) in graph.relations() {
             let declared = &document.predicates[predicate as usize];
-            for at in 0..relation.len() {
-                terms.clear();
-                for (column, sort) in declared.columns.iter().enumerate() {
-                    terms.push(term(
-                        document,
-                        sort,
-                        relation.column(column)[at],
-                        &words,
-                        &nodes,
-                        &workspaces,
-                    ));
+            let mut stated = Ok(());
+            expander.each_fact(relation, |tuple| {
+                if stated.is_err() {
+                    return;
                 }
-                staged.state(predicates[predicate as usize], &terms)?;
-            }
+                terms.clear();
+                terms.extend(declared.columns.iter().zip(tuple).map(|(sort, &number)| {
+                    term(document, sort, number, &words, &nodes, &workspaces)
+                }));
+                stated = staged.state(predicates[predicate as usize], &terms);
+            });
+            stated?;
         }
     }
     Ok(())
