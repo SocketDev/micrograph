@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use crate::facts::{BNode, BWord, Builder, Document, PredicateId, Sort, Term};
+use crate::facts::{BNode, BWord, Builder, Document, PredicateId, Relation, Sort, Term};
 use crate::work::Work;
 use crate::work::unmetered;
 use crate::workspace::{
@@ -11,7 +11,8 @@ use crate::workspace::{
 struct Facts {
     builder: Builder,
     work: Work,
-    stated: Vec<(&'static str, Vec<Stated>)>,
+    stated: Vec<(u32, &'static str, Vec<Stated>)>,
+    workspace: u32,
 }
 
 #[derive(Clone)]
@@ -28,6 +29,7 @@ impl Facts {
             builder: Builder::new(&mut work),
             work,
             stated: Vec::new(),
+            workspace: 0,
         }
     }
 
@@ -84,9 +86,9 @@ impl Facts {
         group
     }
 
-    // A fact of workspace 0: its terms after the workspace.
+    // A fact of the current workspace: its terms after the workspace.
     fn state(&mut self, name: &'static str, terms: &[Stated]) {
-        self.stated.push((name, terms.to_vec()));
+        self.stated.push((self.workspace, name, terms.to_vec()));
     }
 
     fn member(&mut self, key: &'static str, groups: &[BNode]) {
@@ -97,13 +99,13 @@ impl Facts {
     }
 
     fn finish(mut self) -> Document {
-        let stated: Vec<(PredicateId, Vec<Stated>)> = self
+        let stated: Vec<(u32, PredicateId, Vec<Stated>)> = self
             .stated
             .iter()
-            .map(|(name, terms)| (self.predicate(name), terms.clone()))
+            .map(|(workspace, name, terms)| (*workspace, self.predicate(name), terms.clone()))
             .collect();
         let mut words = Vec::new();
-        for (_, terms) in &stated {
+        for (_, _, terms) in &stated {
             for term in terms {
                 if let Stated::Word(text) = term {
                     words.push(self.word(text));
@@ -113,13 +115,20 @@ impl Facts {
         let tool = self.word("test");
         let tool_predicate = self.predicate("tool");
         let mut graph = self.builder.graph();
-        let workspace = graph.workspace();
+        let workspaces = stated
+            .iter()
+            .map(|(workspace, _, _)| *workspace + 1)
+            .max()
+            .unwrap_or(1);
+        for _ in 0..workspaces {
+            graph.workspace();
+        }
         graph
             .state(tool_predicate, &[Term::Word(tool)])
             .expect("stated");
         let mut words = words.into_iter();
-        for (predicate, terms) in &stated {
-            let mut all = vec![Term::Workspace(workspace)];
+        for (workspace, predicate, terms) in &stated {
+            let mut all = vec![Term::Workspace(*workspace)];
             for term in terms {
                 all.push(match term {
                     Stated::Word(_) => Term::Word(words.next().expect("made")),
@@ -137,10 +146,45 @@ fn breaks(doc: &Document) -> Vec<FormBreak> {
     lockfile_form_breaks(doc, &mut unmetered()).expect("checked")
 }
 
+// A document's facts as text, values by their canonical JSON.
 fn written(doc: &Document) -> String {
-    let mut out = Vec::new();
-    doc.write(&mut out, &mut unmetered()).expect("written");
-    String::from_utf8(out).expect("UTF-8")
+    let mut out = String::new();
+    let words: Vec<&str> = doc.words().iter().collect();
+    out.push_str(&format!("words {words:?}\n"));
+    let relation =
+        |out: &mut String, name: &str, predicate: PredicateId, relation: Relation<'_>| {
+            let columns = &doc.predicates()[predicate as usize].columns;
+            for at in 0..relation.len() {
+                let terms: Vec<String> = relation
+                    .tuple(at)
+                    .zip(columns.iter())
+                    .map(|(term, sort)| match sort {
+                        Sort::Value(_) => doc.values().canonical(term),
+                        _ => term.to_string(),
+                    })
+                    .collect();
+                out.push_str(&format!("{name}({})\n", terms.join(", ")));
+            }
+        };
+    for (predicate, declared) in doc.predicates().iter().enumerate() {
+        relation(
+            &mut out,
+            &declared.name,
+            predicate as PredicateId,
+            doc.define(predicate as PredicateId),
+        );
+    }
+    for (at, graph) in doc.graphs().iter().enumerate() {
+        out.push_str(&format!(
+            "graph {at} of {} workspaces\n",
+            graph.workspaces()
+        ));
+        for (predicate, found) in graph.relations() {
+            let name = &doc.predicates()[predicate as usize].name;
+            relation(&mut out, name, predicate, found);
+        }
+    }
+    out
 }
 
 // Each record as `name -> names`, with its completeness and files.
@@ -469,6 +513,7 @@ fn shared_group() -> Document {
             "test.paths",
             &[Sort::Workspace, Sort::Word, Sort::Group, Sort::Dependency],
             Some(&json!({"type": "string"})),
+            &[],
         )
         .expect("declared");
     let a = facts.package("a");
@@ -531,4 +576,42 @@ fn keeps_a_member_fact_on_a_dependency_its_groups_read_through_replacements() {
     let cut = cut(&doc, 0, 0, &[], &mut unmetered()).expect("cut");
     assert_eq!(written(&cut.document), written(&doc));
     assert_eq!((cut.dropped, cut.ambiguous), (0, 0));
+}
+
+#[test]
+fn cuts_one_workspace_and_leaves_another_sharing_its_nodes() {
+    let mut facts = Facts::new();
+    let b = facts.package("b");
+    let a = facts.package("a");
+    facts.on(a, &[b]);
+    facts.on(b, &[a]);
+    let main = facts.group("main", &[a], &[]);
+    for workspace in 0..2 {
+        facts.workspace = workspace;
+        facts.member("app", &[main]);
+        facts.state(
+            "writtenAt",
+            &[
+                Stated::Word("app"),
+                Stated::Node(b),
+                Stated::Value(json!({"file": "app.lock"})),
+            ],
+        );
+    }
+    let doc = facts.finish();
+    let cut = cut_out(&doc, &["b"]);
+    assert_eq!(breaks(&cut.document), Vec::new());
+    let projections = project(&cut.document, 0, &mut unmetered()).expect("projected");
+    let shown: Vec<Vec<String>> = projections
+        .iter()
+        .map(|at| shown(&cut.document, at))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            vec!["a ->  []", "app -> a []"],
+            vec!["a -> b []", "b -> a [app.lock]", "app -> a []"],
+        ]
+    );
+    assert_eq!((cut.dropped, cut.ambiguous), (1, 0));
 }
