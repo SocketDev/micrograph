@@ -50,8 +50,6 @@ impl NativeFactWriter {
     /// Takes `[name, declaration]` pairs as JSON.
     #[napi(constructor, catch_unwind)]
     pub fn new(declarations: String) -> napi::Result<Self> {
-        let declarations: serde_json::Value = serde_json::from_str(&declarations)
-            .map_err(|problem| invalid(format!("Declarations are no JSON: {problem}")))?;
         let (writer, predicates) = Writer::new(&declarations).map_err(thrown)?;
         Ok(NativeFactWriter {
             writer: Mutex::new(Some(Arc::new(writer))),
@@ -94,7 +92,6 @@ impl NativeFactWriter {
             words,
             statements: Statements {
                 rows: rows.into_vec(),
-                words: Vec::new(),
                 terms: terms.into_vec(),
                 texts: texts.into_vec(),
                 ends: ends.into_vec(),
@@ -141,7 +138,6 @@ impl NativeFactWriter {
                 direct: direct.into_vec(),
                 statements: Statements {
                     rows: rows.into_vec(),
-                    words: Vec::new(),
                     terms: terms.into_vec(),
                     texts: texts.into_vec(),
                     ends: ends.into_vec(),
@@ -188,9 +184,9 @@ impl Task for StateTask {
     type JsValue = ();
 
     fn compute(&mut self) -> napi::Result<()> {
-        self.statements.words = texts(std::mem::take(&mut self.words))?;
+        let words = texts(std::mem::take(&mut self.words))?;
         self.writer
-            .state(self.producer, &self.statements)
+            .state(self.producer, &words, &self.statements)
             .map_err(thrown)
     }
 

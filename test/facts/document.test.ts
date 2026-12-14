@@ -94,7 +94,7 @@ describe('fact documents', () => {
 
   it('refuse a default engine over two predicates of one name', async () => {
     const both = await composeMicroSBOM([await stating('example.value', { type: 'string' }, 'a'), await stating('example.value', { type: 'natural' }, 1)])
-    await expect(factEngine(both)).rejects.toThrow(/The document declares example\.value beside another predicate of that name/)
+    await expect(factEngine(both)).rejects.toThrow(/^The document declares example\.value beside another predicate of that name/)
     ;(await factEngine(both, { predicates: {} })).close()
   })
 

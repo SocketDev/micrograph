@@ -4,6 +4,7 @@ mod json;
 mod tests;
 mod workspace;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -13,7 +14,8 @@ use crate::facts::{
 };
 use crate::overlay::ordered::Json;
 use crate::overlay::types::{Type, Unwritten, ValueType, same_type};
-use crate::work::{Done, Meter, Work, error};
+use crate::util::i_json::i_json_text;
+use crate::work::{Done, Fail, Meter, Work, error};
 
 use workspace::Parsed;
 pub use workspace::{Statements, WorkspaceInput};
@@ -61,10 +63,10 @@ pub enum Tag {
     Word = 0,
     Workspace = 1,
     Group = 2,
-    /// Each dependency member `a` reads entry `b` as.
-    MemberDependency = 3,
     /// The dependency group `a` reads entry `b` as.
-    GroupDependency = 4,
+    GroupDependency = 3,
+    /// Each dependency member `a` reads entry `b` as.
+    MemberDependency = 4,
 }
 
 impl Tag {
@@ -73,8 +75,8 @@ impl Tag {
             0 => Tag::Word,
             1 => Tag::Workspace,
             2 => Tag::Group,
-            3 => Tag::MemberDependency,
-            4 => Tag::GroupDependency,
+            3 => Tag::GroupDependency,
+            4 => Tag::MemberDependency,
             _ => return error(format!("No term tag {number}")),
         })
     }
@@ -93,8 +95,26 @@ impl Tag {
 /// apart, and only its facts take the builder.
 pub struct Writer {
     held: Mutex<Held>,
+    // Set under `held`; read without it, so a producer is refused at once.
+    interrupted: AtomicBool,
+    /// Taken only briefly, so a producer is numbered while workspaces write.
+    producers: Mutex<Vec<Producer>>,
     signatures: Vec<Signature>,
     unwritten: Vec<PredicateId>,
+}
+
+/// Its graph is made at the next write.
+struct Producer {
+    texts: [Vec<String>; 3],
+}
+
+impl Producer {
+    fn name(&self, graph: u32) -> String {
+        match self.texts[0].first() {
+            Some(tool) => format!("Producer {graph} ({tool})"),
+            None => format!("Producer {graph}"),
+        }
+    }
 }
 
 /// What a statement of a predicate must be.
@@ -150,7 +170,6 @@ pub struct Built {
 pub(crate) struct Held {
     pub builder: Builder,
     pub graphs: u32,
-    interrupted: bool,
 }
 
 pub(crate) fn unbudgeted(operator: &str) -> Work {
@@ -166,18 +185,21 @@ pub(crate) fn unbudgeted(operator: &str) -> Work {
 }
 
 impl Writer {
-    /// Declares `declarations` (see `declare`); gives each predicate's id in their order.
-    pub fn new(declarations: &serde_json::Value) -> Done<(Writer, Vec<PredicateId>)> {
+    /// Declares the JSON text `declarations` (see `declare`); gives each
+    /// predicate's id in their order.
+    pub fn new(declarations: &str) -> Done<(Writer, Vec<PredicateId>)> {
+        let text = i_json_text(declarations.as_bytes())
+            .map_err(|problem| Fail::Text(format!("Declarations text: {problem}")))?;
+        let declarations: serde_json::Value = serde_json::from_str(text)
+            .or_else(|problem| error(format!("Declarations are no JSON: {problem}")))?;
         let mut builder = Builder::new(&mut unbudgeted("build"));
-        let (ids, unwritten) = declare::declare(&mut builder, declarations)?;
+        let (ids, unwritten) = declare::declare(&mut builder, &declarations)?;
         let signatures = builder.predicates().iter().map(Signature::of).collect();
         Ok((
             Writer {
-                held: Mutex::new(Held {
-                    builder,
-                    graphs: 0,
-                    interrupted: false,
-                }),
+                held: Mutex::new(Held { builder, graphs: 0 }),
+                interrupted: AtomicBool::new(false),
+                producers: Mutex::default(),
                 signatures,
                 unwritten,
             },
@@ -194,15 +216,54 @@ impl Writer {
         write: impl FnOnce(&mut Held) -> Done<T>,
     ) -> Done<T> {
         let mut held = self.held.lock().or_else(|_| interrupted())?;
-        if held.interrupted {
+        if self.interrupted.load(Ordering::Relaxed) {
             return interrupted();
+        }
+        if let Err(fail) = self.made(&mut held) {
+            self.interrupted.store(true, Ordering::Relaxed);
+            return Err(fail);
         }
         if let Some(graph) = graph.filter(|&graph| graph >= held.graphs) {
             return error(format!("No producer {graph}"));
         }
         let written = write(&mut held);
-        held.interrupted = written.is_err();
+        if written.is_err() {
+            self.interrupted.store(true, Ordering::Relaxed);
+        }
         written
+    }
+
+    /// Makes the graphs of producers numbered since the last write, in number order.
+    fn made(&self, held: &mut Held) -> Done<()> {
+        let producers = self.producers.lock().or_else(|_| interrupted())?;
+        let Held {
+            builder, graphs, ..
+        } = held;
+        for producer in &producers[*graphs as usize..] {
+            let words = [TOOL, SOURCE, RUN]
+                .into_iter()
+                .zip(&producer.texts)
+                .flat_map(|(predicate, texts)| texts.iter().map(move |text| (predicate, text)))
+                .map(|(predicate, text)| Ok((predicate, builder.word(text)?)))
+                .collect::<Done<Vec<_>>>()?;
+            let mut graph = builder.graph();
+            debug_assert_eq!(graph.at(), *graphs, "a producer's graph is its number");
+            for (predicate, word) in words {
+                graph.state(predicate, &[Term::Word(word)])?;
+            }
+            *graphs += 1;
+        }
+        Ok(())
+    }
+
+    fn producer_name(&self, graph: u32) -> String {
+        match self.producers.lock() {
+            Ok(producers) => match producers.get(graph as usize) {
+                Some(producer) => producer.name(graph),
+                None => format!("Producer {graph}"),
+            },
+            Err(_) => format!("Producer {graph}"),
+        }
     }
 
     pub(crate) fn signature(&self, predicate: PredicateId) -> Done<&Signature> {
@@ -213,8 +274,9 @@ impl Writer {
     }
 
     /// Refuses what the builder would refuse of `statements`, so a call
-    /// that fails states nothing. `subjects` bounds a row's subject numbers,
-    /// `term` each term of a `Terms` subject. Gives each row's first value.
+    /// that fails states nothing; a refusal of a row names its subject as
+    /// `named` gives it. `subjects` bounds a row's subject numbers, `term`
+    /// each term of a `Terms` subject. Gives each row's first value.
     pub(crate) fn check(
         &self,
         statements: &Statements,
@@ -222,6 +284,7 @@ impl Writer {
         in_workspace: bool,
         subjects: impl Fn(Shape, u32, u32) -> Done<()>,
         term: impl Fn(Tag, u32, u32) -> Done<()>,
+        named: impl Fn(&[u32; STATEMENT_WIDTH]) -> String,
     ) -> Done<Vec<u32>> {
         use Sort::{Dependency, Group, Word, Workspace};
         if !statements.rows.len().is_multiple_of(STATEMENT_WIDTH) {
@@ -232,7 +295,7 @@ impl Writer {
         let mut sorts: Vec<Sort> = Vec::new();
         let mut starts = Vec::with_capacity(statements.rows.len() / STATEMENT_WIDTH);
         let mut next = 0;
-        for row in statements.rows.as_chunks::<STATEMENT_WIDTH>().0 {
+        let mut one = |row: &[u32; STATEMENT_WIDTH]| -> Done<()> {
             let signature = self.signature(row[0])?;
             let name = &signature.name;
             if !signature.graph {
@@ -272,7 +335,7 @@ impl Writer {
                     .zip(subject)
                     .all(|(sort, given)| sort.holds(given))
             {
-                return error(format!("{name} takes no {shape:?} subject"));
+                return error(format!("{name} takes no subject ({})", sort_names(subject)));
             }
             if row[4] != signature.values() {
                 return error(format!(
@@ -292,6 +355,10 @@ impl Writer {
                 }
                 next += 1;
             }
+            Ok(())
+        };
+        for row in statements.rows.as_chunks::<STATEMENT_WIDTH>().0 {
+            one(row).map_err(|fail| located(fail, || named(row)))?;
         }
         if next as usize != values.len() {
             return error(format!(
@@ -302,50 +369,71 @@ impl Writer {
         Ok(starts)
     }
 
-    /// A producer's graph, with its tool, source and run.
+    /// A producer's graph, with its tool, source and run; numbered at once,
+    /// without waiting for a workspace being written.
     pub fn producer(&self, tool: &[String], source: &[String], run: &[String]) -> Done<u32> {
-        let texts = [(TOOL, tool), (SOURCE, source), (RUN, run)];
-        json::i_json_words(texts.iter().flat_map(|(_, texts)| texts.iter()))?;
-        self.writing(None, |held| {
-            let Held {
-                builder, graphs, ..
-            } = held;
-            let words = texts
-                .into_iter()
-                .flat_map(|(predicate, texts)| texts.iter().map(move |text| (predicate, text)))
-                .map(|(predicate, text)| Ok((predicate, builder.word(text)?)))
-                .collect::<Done<Vec<_>>>()?;
-            let mut graph = builder.graph();
-            *graphs = graph.at() + 1;
-            for (predicate, word) in words {
-                graph.state(predicate, &[Term::Word(word)])?;
-            }
-            Ok(graph.at())
-        })
+        json::i_json_words(tool.iter().chain(source).chain(run))?;
+        if self.interrupted.load(Ordering::Relaxed) {
+            return interrupted();
+        }
+        let mut producers = self.producers.lock().or_else(|_| interrupted())?;
+        let graph = u32::try_from(producers.len())
+            .ok()
+            .filter(|&graph| graph < u32::MAX)
+            .map_or_else(|| error("A builder holds fewer than 2^32 producers"), Ok)?;
+        producers.push(Producer {
+            texts: [tool.to_vec(), source.to_vec(), run.to_vec()],
+        });
+        Ok(graph)
     }
 
-    /// A producer's statements about itself and packages.
-    pub fn state(&self, graph: u32, statements: &Statements) -> Done<()> {
-        let values = statements.parsed()?;
-        json::i_json_words(statements.words.iter())?;
-        let word = |at: u32| workspace::below(at, statements.words.len(), "word").map(drop);
-        let starts = self.check(
-            statements,
-            &values,
-            false,
-            |shape, a, _| match shape {
-                Shape::One => word(a),
-                _ => Ok(()),
-            },
-            |tag, a, _| match tag {
-                Tag::Word => word(a),
-                _ => error(format!("A producer's statement names no {tag:?}")),
-            },
-        )?;
+    /// A producer's statements about itself and packages, their words `words`.
+    pub fn state(&self, graph: u32, words: &[String], statements: &Statements) -> Done<()> {
+        let producer = |fail| located(fail, || self.producer_name(graph));
+        let values = statements.parsed().map_err(producer)?;
+        json::i_json_words(words.iter()).map_err(producer)?;
+        let word = |at: u32| workspace::below(at, words.len(), "word").map(drop);
+        let text = |at: u32| match words.get(at as usize) {
+            Some(text) => format!("{text:?}"),
+            None => format!("word {at}"),
+        };
+        let starts = self
+            .check(
+                statements,
+                &values,
+                false,
+                |shape, a, _| match shape {
+                    Shape::One => word(a),
+                    _ => Ok(()),
+                },
+                |tag, a, _| match tag {
+                    Tag::Word => word(a),
+                    _ => error(format!("A producer's statement names no {tag:?}")),
+                },
+                |row| match Shape::of(row[1]) {
+                    Ok(Shape::One) => format!("Package {}", text(row[2])),
+                    Ok(Shape::Terms) => match statements.terms(row[2], row[3]) {
+                        Ok(terms) => format!(
+                            "Terms ({})",
+                            terms
+                                .iter()
+                                .map(|&[tag, a, _]| match Tag::of(tag) {
+                                    Ok(Tag::Word) => text(a),
+                                    Ok(tag) => format!("{tag:?} {a}"),
+                                    Err(_) => "?".into(),
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        Err(_) => "Terms".into(),
+                    },
+                    _ => "The producer".into(),
+                },
+            )
+            .map_err(producer)?;
         self.writing(Some(graph), |held| {
             let builder = &mut held.builder;
-            let words = statements
-                .words
+            let words = words
                 .iter()
                 .map(|text| builder.word(text))
                 .collect::<Done<Vec<_>>>()?;
@@ -384,10 +472,8 @@ impl Writer {
     }
 
     pub fn finish(self) -> Done<Built> {
+        self.writing(None, |_| Ok(()))?;
         let held = self.held.into_inner().or_else(|_| interrupted())?;
-        if held.interrupted {
-            return interrupted();
-        }
         let document = held.builder.finish(&mut unbudgeted("build"))?;
         let unwritten = self
             .unwritten
@@ -399,6 +485,29 @@ impl Writer {
             unwritten,
         })
     }
+}
+
+pub(crate) fn located(fail: Fail, about: impl FnOnce() -> String) -> Fail {
+    match fail {
+        Fail::Error(message) => Fail::Error(format!("{}: {message}", about())),
+        Fail::Type(message) => Fail::Type(format!("{}: {message}", about())),
+        fail => fail,
+    }
+}
+
+fn sort_names(sorts: &[Sort]) -> String {
+    sorts
+        .iter()
+        .map(|sort| match sort {
+            Sort::Word => "word",
+            Sort::Workspace => "workspace",
+            Sort::Group => "group",
+            Sort::Dependency => "dependency",
+            Sort::Union(_) => "union",
+            Sort::Value(_) => "value",
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn interrupted<T>() -> Done<T> {

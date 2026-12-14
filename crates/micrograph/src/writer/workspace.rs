@@ -6,18 +6,18 @@ use crate::facts::{BNode, BWord, Builder, GraphBuilder, PredicateId, Term, Value
 use crate::lockfile::encoding::{AddedMember, Encoding, Graph, Workspace};
 use crate::util::js::compare_code_units;
 use crate::util::seeded::HashMap;
-use crate::work::{Done, error};
-use crate::writer::{STATEMENT_WIDTH, Shape, TERM_WIDTH, Tag, Writer, json};
+use crate::work::{Done, Fail, error};
+use crate::writer::{STATEMENT_WIDTH, Shape, TERM_WIDTH, Tag, Writer, json, located};
 
 const UNRESOLVED_BIT: u8 = 1;
 const INCOMPLETE_BIT: u8 = 2;
 const FLAG_BITS: u32 = 2;
 
-/// Statement rows (`STATEMENT_WIDTH` numbers each) and what they name.
+/// Statement rows (`STATEMENT_WIDTH` numbers each) and what they name; their
+/// words are given beside them.
 #[derive(Default)]
 pub struct Statements {
     pub rows: Vec<u32>,
-    pub words: Vec<String>,
     /// The terms of `Terms` subjects, `TERM_WIDTH` numbers each (see `Tag`).
     pub terms: Vec<u32>,
     /// JSON texts, one after another, each ending where `ends` says.
@@ -92,7 +92,10 @@ impl Statements {
         let mut values = Values::default();
         let mut reading = json::Reading::new(&mut values);
         let ids = (0..self.ends.len() as u32)
-            .map(|at| json::read(&mut reading, self.text(at)?))
+            .map(|at| {
+                json::read(&mut reading, self.text(at)?)
+                    .map_err(|problem| Fail::Error(format!("Value {at} is no I-JSON: {problem}")))
+            })
             .collect::<Done<Vec<ValueId>>>()?;
         Ok(Parsed { values, ids })
     }
@@ -207,6 +210,76 @@ pub(crate) fn below(number: u32, count: usize, what: &str) -> Done<usize> {
         Ok(number as usize)
     } else {
         error(format!("No {what} {number}"))
+    }
+}
+
+struct Names<'a>(&'a WorkspaceInput);
+
+impl Names<'_> {
+    fn word(&self, word: Option<&u32>) -> String {
+        match word.and_then(|&word| self.0.words.get(word as usize)) {
+            Some(text) => format!("{text:?}"),
+            None => "?".into(),
+        }
+    }
+
+    fn member(&self, member: u32) -> String {
+        format!("Member {}", self.word(self.0.members.get(member as usize)))
+    }
+
+    fn group(&self, group: u32) -> String {
+        let at = group as usize * 2;
+        let key = match self.0.groups.get(at) {
+            Some(&member) => self.word(self.0.members.get(member as usize)),
+            None => "?".into(),
+        };
+        format!(
+            "Group {} of member {key}",
+            self.word(self.0.groups.get(at + 1))
+        )
+    }
+
+    fn entry(&self, entry: u32) -> String {
+        let text = match self.0.entries.get(entry as usize) {
+            Some(&at) if at >= 0 => self.word(Some(&(at as u32))),
+            Some(&at) => self.word(self.0.members.get(!at as usize)),
+            None => "?".into(),
+        };
+        format!("entry {entry} ({text})")
+    }
+
+    fn subject(&self, row: &[u32; STATEMENT_WIDTH]) -> String {
+        let (a, b) = (row[2], row[3]);
+        match Shape::of(row[1]) {
+            Ok(Shape::Whole) => "The workspace".into(),
+            Ok(Shape::One) => self.member(a),
+            Ok(Shape::Group) => self.group(a),
+            Ok(Shape::GroupDependency) => format!("{}, {}", self.group(a), self.entry(b)),
+            Ok(Shape::MemberDependency) => format!("{}, {}", self.member(a), self.entry(b)),
+            Ok(Shape::Terms) => {
+                let terms = match self.0.statements.terms(a, b) {
+                    Ok(terms) => terms,
+                    Err(_) => return "Terms".into(),
+                };
+                let named: Vec<String> = terms
+                    .iter()
+                    .map(|&[tag, a, b]| match Tag::of(tag) {
+                        Ok(Tag::Word) => self.word(Some(&a)),
+                        Ok(Tag::Workspace) => "the workspace".into(),
+                        Ok(Tag::Group) => self.group(a),
+                        Ok(Tag::MemberDependency) => {
+                            format!("{}, {}", self.member(a), self.entry(b))
+                        }
+                        Ok(Tag::GroupDependency) => {
+                            format!("{}, {}", self.group(a), self.entry(b))
+                        }
+                        Err(_) => "?".into(),
+                    })
+                    .collect();
+                format!("Terms ({})", named.join("; "))
+            }
+            Err(_) => "A statement".into(),
+        }
     }
 }
 
@@ -566,7 +639,11 @@ fn read(input: &WorkspaceInput, settled: &Settled) -> Done<Read> {
     })
 }
 
-pub(crate) fn commit(writer: &Writer, graph: u32, mut input: WorkspaceInput) -> Done<Vec<String>> {
+pub(crate) fn commit(writer: &Writer, graph: u32, input: WorkspaceInput) -> Done<Vec<String>> {
+    committed(writer, graph, input).map_err(|fail| located(fail, || writer.producer_name(graph)))
+}
+
+fn committed(writer: &Writer, graph: u32, mut input: WorkspaceInput) -> Done<Vec<String>> {
     super::json::i_json_words(input.words.iter())?;
     canonical_words(&mut input)?;
     let values = input.statements.parsed()?;
@@ -585,7 +662,11 @@ pub(crate) fn commit(writer: &Writer, graph: u32, mut input: WorkspaceInput) -> 
                 Shape::One | Shape::MemberDependency => (a, members),
                 Shape::Group | Shape::GroupDependency => (a, groups),
             };
-            below(subject, count, "subject")?;
+            let what = match shape {
+                Shape::One | Shape::MemberDependency => "member",
+                _ => "group",
+            };
+            below(subject, count, what)?;
             if matches!(shape, Shape::GroupDependency | Shape::MemberDependency) {
                 below(b, entries, "entry")?;
             }
@@ -605,6 +686,7 @@ pub(crate) fn commit(writer: &Writer, graph: u32, mut input: WorkspaceInput) -> 
             };
             Ok(())
         },
+        |row| Names(&input).subject(row),
     )?;
     let settled = settle(&input)?;
     let read = read(&input, &settled)?;

@@ -266,8 +266,8 @@ export type NativeFactCursor = {
 
 // Rows of 5: predicate, subject shape, two subject numbers, value count. Shapes: 0 the producer
 // or workspace, 1 a package or member, 2 a group, 3 a group's entry, 4 a member's entry, 5 `b`
-// terms from `a` in `terms`, each (tag, a, b): 0 word `a`, 1 the workspace, 2 group `a`, 3 member
-// `a`'s entry `b`, 4 group `a`'s entry `b`. Rows take their values in row order: JSON texts in
+// terms from `a` in `terms`, each (tag, a, b): 0 word `a`, 1 the workspace, 2 group `a`, 3 group
+// `a`'s entry `b`, 4 member `a`'s entry `b`. Rows take their values in row order: JSON texts in
 // `texts` as UTF-8, value `i` ending at `ends[i]`.
 export type NativeFactWriter = {
   // Each declared predicate's id, in the order of the declarations.

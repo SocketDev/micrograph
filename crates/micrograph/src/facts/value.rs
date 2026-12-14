@@ -683,6 +683,14 @@ impl Values {
 /// Marks an integer the reader's JSON cannot hold; I-JSON text has no noncharacter.
 pub(crate) const EXACT: char = '\u{FFFF}';
 
+/// Whether a number literal is an integer that 64 bits do not hold, which a
+/// JSON parser gives as a binary64 though §8 keeps the integer written.
+pub(crate) fn exact_integer(literal: &str) -> bool {
+    !literal.contains(['.', 'e', 'E'])
+        && literal.parse::<i64>().is_err()
+        && literal.parse::<u64>().is_err()
+}
+
 fn number_text(written: &serde_json::Number) -> String {
     if let Some(natural) = written.as_u64() {
         return natural.to_string();

@@ -21,4 +21,5 @@ pub use model::{
     Covered, Document, Graph, NodeId, Place, Predicate, PredicateId, Relation, Skipped, Sort,
     Tuples, TypeId, Union, ValueId, WordId, Words, WorkspaceId,
 };
+pub(crate) use value::exact_integer;
 pub use value::{Value, ValueList, ValueObject, Values};
