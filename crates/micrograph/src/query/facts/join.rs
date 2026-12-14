@@ -957,6 +957,7 @@ fn closure(
     let mut held = work.ticket();
     let mut found: Vec<u32> = Vec::new();
     let mut frontier = vec![start];
+    let mut frontier_held = work.ticket();
     let mut steps = 0;
     if reflexive && start >= first && start < below {
         set_bit(visited, (start - first) as usize);
@@ -966,6 +967,7 @@ fn closure(
         while !frontier.is_empty() && depth.is_none_or(|depth| steps < depth) {
             steps += 1;
             let mut next = Vec::new();
+            let mut next_held = work.ticket();
             for &node in &frontier {
                 let rows = table.range(0, table.len(), 0, node);
                 work.steps(rows.len() + 1)?;
@@ -979,12 +981,13 @@ fn closure(
                         set_bit(visited, at);
                         held.room(&mut found, 1)?;
                         found.push(child);
-                        held.room(&mut next, 1)?;
+                        next_held.room(&mut next, 1)?;
                         next.push(child);
                     }
                 }
             }
             frontier = next;
+            frontier_held = next_held;
         }
         Ok(())
     })();
