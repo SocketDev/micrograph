@@ -371,6 +371,21 @@ pub struct Limits {
     pub max_param_values: f64,
 }
 
+impl Limits {
+    pub fn checked(&self) -> Done<()> {
+        for (name, limit) in [
+            ("depth", self.max_depth),
+            ("node", self.max_nodes),
+            ("param value", self.max_param_values),
+        ] {
+            if limit.is_nan() {
+                return query_error(Rule::Limit, format!("The {name} limit is no number"));
+            }
+        }
+        Ok(())
+    }
+}
+
 pub const LIMITS: Limits = Limits {
     max_depth: 64.0,
     max_nodes: 4096.0,

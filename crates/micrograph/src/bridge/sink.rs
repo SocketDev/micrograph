@@ -1,6 +1,8 @@
 use serde_json::Value as Json;
 
-use crate::facts::{BNode, BWord, Builder, Predicate, PredicateId, Sort, Term, TypeId};
+use crate::facts::{
+    BNode, BWord, Builder, Predicate, PredicateId, Sort, Term, TypeId, ValueId, Values,
+};
 use crate::work::Done;
 
 #[derive(Clone, Copy)]
@@ -10,6 +12,7 @@ pub enum Of<'a, W> {
     Workspace(u32),
     Value(&'a Json),
     Natural(u128),
+    Held(&'a Values, ValueId),
 }
 
 /// What the bridge writes facts into: `facts::Builder`, graphs by number.
@@ -47,6 +50,7 @@ fn term<'a>(of: &Of<'a, BWord>) -> Term<'a> {
         Of::Workspace(workspace) => Term::Workspace(workspace),
         Of::Value(value) => Term::Value(value),
         Of::Natural(natural) => Term::Natural(natural),
+        Of::Held(values, value) => Term::Held(values, value),
     }
 }
 

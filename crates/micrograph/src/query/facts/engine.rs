@@ -12,6 +12,7 @@ use crate::query::facts::answer;
 use crate::query::facts::ast::Query;
 use crate::query::facts::eval::Run;
 use crate::query::facts::index::{self, Index};
+use crate::query::facts::join::narrowed;
 use crate::query::facts::plan::{Catalog, Compiled, Plan, VSort, compile};
 use crate::query::facts::space::Space;
 use crate::query::facts::spec::FactSpec;
@@ -80,6 +81,14 @@ impl FactEngine {
         };
         let catalog = Catalog::new(spec, &document)?;
         let space = Space::new(&document, &mut Work::new("space", &meter))?;
+        let unions = catalog.predicates.iter().flat_map(|known| &known.columns);
+        for column in unions {
+            if let VSort::Union(union) = column
+                && !space.numbers(*union)
+            {
+                return error("The document has more terms than a union column numbers");
+            }
+        }
         let space_drawn = memory.draw(BUILDING, space.heap_bytes())?;
         let reverses = catalog.walks.iter().map(|_| Arc::default()).collect();
         let mut engine = FactEngine {
@@ -107,7 +116,11 @@ impl FactEngine {
             let Plan::Rows(rows) = &compiled.plan else {
                 return query_error(Rule::Sort, "The marks are rows of dependencies".into());
             };
-            if !matches!(rows.sorts.as_slice(), [VSort::Dependency]) {
+            let dependencies = match rows.sorts.as_slice() {
+                [sort] => VSort::Dependency.meet(sort).is_some(),
+                _ => false,
+            };
+            if !dependencies {
                 return query_error(
                     Rule::Sort,
                     "The marks are one column of dependencies".into(),
@@ -117,7 +130,9 @@ impl FactEngine {
                 let mut work = engine.work("marks", &meter);
                 let params = Params::default();
                 let run = Run::new(&engine, &params, compiled.slots, &work);
-                run.rows(rows, &mut work)?.column(0, &mut work)?.0
+                let found = run.rows(rows, &mut work)?;
+                let found = narrowed(&run, &found, &rows.sorts, &[VSort::Dependency], &mut work)?;
+                found.column(0, &mut work)?.0
             };
             engine.marks = marked;
             engine.walks = Cache::default();
@@ -148,6 +163,7 @@ impl FactEngine {
     }
 
     pub fn compile(&self, query: &Query, limits: Limits) -> Done<Compiled> {
+        limits.checked()?;
         compile(self.id, &self.catalog, query, limits)
     }
 
@@ -235,11 +251,18 @@ impl FactEngine {
         predicate: usize,
         layout: &[u32],
         equal: &[(u32, u32)],
+        narrow: &[(u32, VSort)],
         work: &mut Work,
     ) -> Done<Arc<Index>> {
         let mut key = layout.to_vec();
         key.push(index::GRAPH - 1);
         key.extend(equal.iter().flat_map(|&(x, y)| [x, y]));
+        key.push(index::GRAPH - 1);
+        key.extend(
+            narrow
+                .iter()
+                .flat_map(|(column, sort)| [*column, index::sort_code(sort)]),
+        );
         let known = &self.catalog.predicates[predicate];
         self.indexes.get(work, &(predicate, key), |held, work| {
             index::build(
@@ -248,6 +271,7 @@ impl FactEngine {
                 known,
                 layout,
                 equal,
+                narrow,
                 held,
                 work,
             )
