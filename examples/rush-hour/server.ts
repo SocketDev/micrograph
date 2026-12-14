@@ -19,6 +19,8 @@ import type {
 } from '@socketsecurity/micrograph/graph-query'
 import type { GraphSpec } from '@socketsecurity/micrograph/graph-spec'
 
+const MEMORY_LIMIT = 64e6
+
 const HERE = new URL('./', import.meta.url)
 
 const COLOURS: readonly string[] = [
@@ -508,7 +510,7 @@ export type Runner = (engine: GraphQueryEngine, plan: GraphQueryPlan, params: Re
 export function runnerOf(budget: number, ran: (result: GraphQueryResult) => void = () => undefined): Runner {
   const steps = checkedBudget(budget)
   return async (engine, plan, params) => {
-    const result = await engine.run(plan, { params, budget: steps, timeLimitMs: TIME_LIMIT_MS })
+    const result = await engine.run(plan, { params, budget: steps, timeLimitMs: TIME_LIMIT_MS, memoryLimit: MEMORY_LIMIT })
     ran(result)
     return result
   }
@@ -696,7 +698,7 @@ export function start(found: RushHour) {
     closed: [...found.closed].sort((a, b) => a - b),
     bytes: engine.bytes,
     timings: engine.timings,
-    defaultMemoryLimit: engine.queries.defaultMemoryLimit,
+    defaultMemoryLimit: MEMORY_LIMIT,
     queries: { commute: COMMUTE, cut: CUT },
   }
 }

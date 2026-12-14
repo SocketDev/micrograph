@@ -9,15 +9,16 @@ use napi::{Env, Task};
 use napi_derive::napi;
 
 use micrograph::{
-    Done, Fail, Numbering, Prefix, Reached, Records, Spec, Store, StoreMark, UnknownParts,
+    Done, Drawn, Fail, HeapBytes, Memory, Numbering, Prefix, Reached, Records, Spec, Store,
+    StoreMark, UnknownParts,
 };
 
 use crate::copied::Copied;
 use crate::held::NativeText;
 use crate::pool::Queued;
 use crate::{
-    NativeEngine, NativeSpec, NativeUnknown, closed, failed, invalid, locked, native_unknown,
-    thrown,
+    BUILD_STEP, NativeEngine, NativeSpec, NativeUnknown, closed, draw, draw_more, drawing, failed,
+    invalid, locked, native_unknown, thrown,
 };
 
 pub(crate) struct Held {
@@ -41,16 +42,34 @@ pub(crate) fn unbroken(held: &Held) -> napi::Result<()> {
     Ok(())
 }
 
-fn writing<T>(held: &Mutex<Held>, write: impl FnOnce(&mut Store) -> Done<T>) -> napi::Result<T> {
+// `working` stands for what the write takes in until it is written.
+fn writing<T>(
+    held: &Mutex<Held>,
+    working: Drawn,
+    write: impl FnOnce(&mut Store) -> Done<T>,
+) -> napi::Result<T> {
     let mut held = locked(held);
     unbroken(&held)?;
-    match panic::catch_unwind(AssertUnwindSafe(|| write(&mut held.store))) {
-        Ok(done) => done.map_err(thrown),
-        Err(cause) => {
-            held.broken = true;
-            Err(failed("store", cause))
+    let undo = held.store.undo_point();
+    let written = guarded(&mut held, write);
+    drop(working);
+    match written? {
+        Ok(value) => {
+            held.store.draw_since(undo, BUILD_STEP).map_err(drawing)?;
+            Ok(value)
+        }
+        Err(fail) => {
+            held.store.failed(undo);
+            Err(thrown(fail))
         }
     }
+}
+
+fn guarded<T>(held: &mut Held, write: impl FnOnce(&mut Store) -> T) -> napi::Result<T> {
+    panic::catch_unwind(AssertUnwindSafe(|| write(&mut held.store))).map_err(|cause| {
+        held.broken = true;
+        failed("store", cause)
+    })
 }
 
 // The lock is held only to take the prefix; reading it waits for no write.
@@ -68,9 +87,16 @@ fn unwinding<T>(read: impl FnOnce() -> Done<T>) -> napi::Result<T> {
     }
 }
 
+pub(crate) fn drawn(numbering: &Arc<Numbering>) -> napi::Result<()> {
+    numbering
+        .draw(Memory::engine(), BUILD_STEP)
+        .map_err(drawing)
+}
+
 fn numbered(held: &Mutex<Held>, prefix: &Prefix) -> napi::Result<Arc<Numbering>> {
     let numbering = unwinding(|| prefix.numbering())?;
     if !prefix.is_numbered() {
+        drawn(&numbering)?;
         locked(held).store.keep_numbering(prefix, &numbering);
     }
     Ok(numbering)
@@ -328,14 +354,18 @@ impl NativeStore {
     /// One input as `commit` takes it, naming only stored nodes.
     #[napi(catch_unwind)]
     pub fn add(&self, input: Int32ArraySlice<'_>, text: Utf16String) -> napi::Result<i32> {
-        writing(&self.held, |store| store.add(&input, &text))
+        let working = draw(size_of_val(&*input) + size_of_val(&*text))?;
+        writing(&self.held, working, |store| store.add(&input, &text))
     }
 
     /// Inputs as `Builder::commit` takes them, `~at` for input `at`. Gives each
     /// input's node; a refused batch leaves the store as it was.
     #[napi(ts_return_type = "Promise<Int32Array>")]
     pub fn commit(&self, inputs: Copied<i32>, text: Utf16String) -> Queued<StoreTask<Vec<i32>>> {
-        self.write_task(move |store| store.commit(&inputs, &text))
+        StoreTask::new(self, move |held| {
+            let working = draw(size_of_val(&*inputs) + size_of_val(&*text))?;
+            writing(held, working, |store| store.commit(&inputs, &text))
+        })
     }
 
     /// A task on the engine's threads under the store's lock; a panic in it breaks the store.
@@ -343,7 +373,9 @@ impl NativeStore {
         &self,
         write: impl FnOnce(&mut Store) -> Done<T> + Send + 'static,
     ) -> Queued<StoreTask<T>> {
-        StoreTask::new(self, move |held| writing(held, write))
+        StoreTask::new(self, move |held| {
+            writing(held, Memory::engine().none(), write)
+        })
     }
 
     #[napi]
@@ -361,13 +393,17 @@ impl NativeStore {
         let Some(mark) = locked(&mark.mark).take() else {
             return Err(thrown(Fail::Error("The mark is rolled back to".into())));
         };
-        writing(&self.held, |store| {
-            if mark.size() > store.size() || mark.strings() > store.string_count() {
-                return Err(Fail::Error("The mark is past what the store holds".into()));
-            }
-            store.roll_back(mark);
-            Ok(())
-        })
+        let mut held = locked(&self.held);
+        unbroken(&held)?;
+        let store = &held.store;
+        if mark.size() > store.size() || mark.strings() > store.string_count() {
+            return Err(thrown(Fail::Error(
+                "The mark is past what the store holds".into(),
+            )));
+        }
+        guarded(&mut held, |store| store.roll_back(mark))?;
+        held.store.settle();
+        Ok(())
     }
 
     /// Into an empty store, a document's JSON text, numbered as it is.
@@ -376,10 +412,12 @@ impl NativeStore {
         let spec = self.spec.clone();
         let token = self.token();
         StoreTask::new(self, move |held| {
+            let mut drawn = draw(document.len())?;
             let mut loaded = Store::new(spec.clone());
             let numbering = unwinding(|| loaded.load(document.into_vec()))?;
+            draw_more(&mut drawn, loaded.held_bytes())?;
             let order = numbering.order(&spec).collect();
-            writing(held, |store| {
+            writing(held, drawn, |store| {
                 store.take_loaded(loaded)?;
                 let prefix = store.prefix(store.size())?;
                 Ok(NativeNumbering::ordered(token, &prefix, numbering, order))
@@ -398,10 +436,12 @@ impl NativeStore {
     ) -> Queued<StoreTask<UnknownParts>> {
         let spec = self.spec.clone();
         StoreTask::new(self, move |held| {
+            let mut drawn = draw(document.len())?;
             let (read, dropped) =
                 unwinding(|| Store::read_document(&spec, &document, drop_unknown))?;
+            draw_more(&mut drawn, read.heap_bytes())?;
             drop(document);
-            writing(held, |store| store.add_read(read))?;
+            writing(held, drawn, |store| store.add_read(read))?;
             Ok(dropped)
         })
     }
@@ -450,6 +490,7 @@ impl NativeStore {
         StoreTask::new(self, move |held| {
             let prefix = prefix(held, size)?;
             let numbering = unwinding(|| prefix.canonical_numbering())?;
+            drawn(&numbering)?;
             locked(held).store.keep_canonical(&prefix, &numbering);
             Ok(NativeNumbering::of(token, &prefix, numbering))
         })

@@ -1,8 +1,10 @@
-use std::sync::Arc;
+use std::iter;
+use std::sync::{Arc, Weak};
 
 use crate::build::{Builder, Mark};
 use crate::graph::records::Records;
 use crate::graph::unknown::UnknownParts;
+use crate::memory::{Drawn, Memory, Share};
 use crate::spec::Spec;
 use crate::util::bytes::{HeapBytes, shared_bytes};
 use crate::work::{Done, error};
@@ -82,9 +84,15 @@ pub struct Numbering {
     positions: Vec<i32>,
     size: usize,
     starts: Vec<usize>,
+    pub(crate) share: Share,
 }
 
 impl Numbering {
+    /// Draws what it holds unless it drew already, refused if the engine has no room.
+    pub fn draw(self: &Arc<Self>, memory: &Arc<Memory>, operator: &str) -> Done<()> {
+        self.share.draw(memory, operator, shared_bytes(self))
+    }
+
     fn new(spec: &Spec, tables: Vec<Vec<i32>>, size: usize) -> Done<Numbering> {
         let counts: Vec<usize> = tables.iter().map(Vec::len).collect();
         let runs = Numbering::in_blocks(spec, &counts);
@@ -107,6 +115,7 @@ impl Numbering {
             positions,
             size,
             starts: runs.starts,
+            share: Share::default(),
         })
     }
 
@@ -129,6 +138,7 @@ impl Numbering {
             positions: Vec::new(),
             size: start,
             starts,
+            share: Share::default(),
         }
     }
 
@@ -183,6 +193,15 @@ impl HeapBytes for Numbering {
     }
 }
 
+/// A mark, the numbering kept for §6, and the records a write starts from
+/// while others share them: the write changes a copy, which an undo drops
+/// for them.
+pub struct Undo {
+    mark: StoreMark,
+    canonical: Option<Arc<Numbering>>,
+    shared: Option<Weak<Records>>,
+}
+
 /// What a store held, to roll back to.
 pub struct StoreMark {
     builder: Mark,
@@ -210,16 +229,24 @@ pub struct Store {
     // The size each roll-back that dropped nodes left.
     cuts: Vec<usize>,
     unknown: UnknownParts,
+    // What it holds apart from what it may share with engines.
+    own: Drawn,
 }
 
 impl Store {
+    /// A store drawing on the process's memory (`Memory::engine`).
     pub fn new(spec: Arc<Spec>) -> Self {
+        Store::drawing(spec, Memory::engine())
+    }
+
+    pub fn drawing(spec: Arc<Spec>, memory: &Arc<Memory>) -> Self {
         Store {
             builder: Builder::new(spec),
             read: None,
             canonical: None,
             cuts: Vec::new(),
             unknown: UnknownParts::default(),
+            own: memory.none(),
         }
     }
 
@@ -271,6 +298,70 @@ impl Store {
             (_, canonical) => canonical.as_ref().map_or(0, shared_bytes),
         };
         self.builder.heap_bytes() + self.read.as_ref().map_or(0, shared_bytes) + canonical
+    }
+
+    /// Draws exactly what it holds, made already: what it may share with
+    /// engines through their shares. Writes leave this to their caller.
+    pub fn settle(&mut self) {
+        let memory = self.own.memory();
+        for (share, bytes) in self.shares() {
+            share.settle(memory, bytes);
+        }
+        let own = self.builder.own_bytes();
+        self.own.settle(own);
+    }
+
+    /// Where a write may be undone to.
+    pub fn undo_point(&self) -> Undo {
+        let rows = self.builder.shared_records();
+        Undo {
+            mark: self.mark(),
+            canonical: self.canonical.clone(),
+            shared: (Arc::strong_count(rows) > 1).then(|| Arc::downgrade(rows)),
+        }
+    }
+
+    /// Draws what a write that grew it holds; where the engine has no room
+    /// for its growth since `undo`, undoes the write instead and is refused.
+    pub fn draw_since(&mut self, undo: Undo, operator: &str) -> Done<()> {
+        let Err(short) = self.draw(operator) else {
+            return Ok(());
+        };
+        let builder = undo.mark.builder;
+        self.restore(undo.mark);
+        self.canonical = undo.canonical;
+        match undo.shared.and_then(|rows| rows.upgrade()) {
+            Some(rows) => self.builder.restore_rows(rows),
+            None => self.builder.shrink_to_fit(),
+        }
+        self.builder.unindex_since(builder);
+        self.settle();
+        Err(short)
+    }
+
+    /// After a write that failed and left it as it was, drops the copy of
+    /// shared records the write made.
+    pub fn failed(&mut self, undo: Undo) {
+        if let Some(rows) = undo.shared.and_then(|rows| rows.upgrade()) {
+            self.builder.restore_rows(rows);
+        }
+        self.settle();
+    }
+
+    fn draw(&mut self, operator: &str) -> Done<()> {
+        let memory = self.own.memory();
+        for (share, bytes) in self.shares() {
+            share.resize(memory, operator, bytes)?;
+        }
+        let own = self.builder.own_bytes();
+        self.own.resize(operator, own)
+    }
+
+    fn shares(&self) -> impl Iterator<Item = (&Share, usize)> {
+        let rows = self.builder.shared_records();
+        let numberings = self.read.iter().chain(&self.canonical);
+        iter::once((&rows.share, shared_bytes(rows)))
+            .chain(numberings.map(|numbering| (&numbering.share, shared_bytes(numbering))))
     }
 
     /// How many roll-backs dropped nodes.

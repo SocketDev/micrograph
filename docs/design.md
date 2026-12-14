@@ -28,7 +28,7 @@ Every spec, format and engine change keeps these. A change to what a document st
 
 - One graph per part, unioned into the whole: commutative, associative, idempotent.
 - Composing any two graphs of one spec keeps every fact both state; disagreeing values are kept as claims.
-- Adding valid input to a store never refuses, whatever the store holds or the order inputs arrive in. Only invalid input, or input of another spec, is refused.
+- Adding valid input to a store never refuses, whatever the store holds or the order inputs arrive in. Only invalid input, or input of another spec, is refused; or, where the host sets an engine memory limit, input that would take the engine past it, which then writes nothing.
 
 ## Extensible
 

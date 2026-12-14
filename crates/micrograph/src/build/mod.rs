@@ -1,4 +1,5 @@
 use std::hash::{BuildHasher, Hasher};
+use std::ops::Range;
 use std::sync::Arc;
 
 use foldhash::fast::RandomState;
@@ -50,8 +51,14 @@ pub struct Builder {
 // Rows shared with a prefix being read count here too.
 impl HeapBytes for Builder {
     fn heap_bytes(&self) -> usize {
-        shared_bytes(&self.rows)
-            + table_bytes::<i32>(self.index.capacity())
+        shared_bytes(&self.rows) + self.own_bytes()
+    }
+}
+
+impl Builder {
+    /// Its bytes apart from its rows.
+    pub(crate) fn own_bytes(&self) -> usize {
+        table_bytes::<i32>(self.index.capacity())
             + self.cycles.heap_bytes()
             + self.targets.heap_bytes()
             + self.ends.heap_bytes()
@@ -63,6 +70,7 @@ impl HeapBytes for Builder {
 pub(crate) struct Mark {
     pub size: usize,
     pub strings: usize,
+    unindexed: usize,
     cycles: cycle::CyclesMark,
 }
 
@@ -113,6 +121,32 @@ impl Builder {
 
     pub(crate) fn shared_records(&self) -> &Arc<Records> {
         &self.rows
+    }
+
+    /// Back to `rows`, which a write copied before changing and the builder
+    /// now holds as they were.
+    pub(crate) fn restore_rows(&mut self, rows: Arc<Records>) {
+        self.rows = rows;
+    }
+
+    /// Unindexes what it indexed since `mark`, rolled back to already, and
+    /// gives back the room its index and scratch have beyond what they hold.
+    pub(crate) fn unindex_since(&mut self, mark: Mark) {
+        let Builder {
+            spec,
+            rows,
+            seed,
+            index,
+            unindexed,
+            targets,
+            ends,
+            ..
+        } = self;
+        (*targets, *ends) = (Vec::new(), Vec::new());
+        let since = mark.unindexed.min(rows.size);
+        unindex(index, seed, spec, rows, *unindexed..since);
+        *unindexed = (*unindexed).max(since);
+        index.shrink_to_fit(|&node| row_hash(seed, spec, rows, node));
     }
 
     pub(crate) fn intern(&mut self, text: &str) -> Done<Symbol> {
@@ -312,6 +346,21 @@ impl Builder {
 
 pub(super) fn string_id(string: Option<Symbol>) -> u32 {
     string.map_or(0, Symbol::first_seen)
+}
+
+fn unindex(
+    index: &mut HashTable<i32>,
+    seed: &RandomState,
+    spec: &Spec,
+    rows: &Records,
+    nodes: Range<usize>,
+) {
+    for node in nodes.start as i32..nodes.end as i32 {
+        let hash = row_hash(seed, spec, rows, node);
+        if let Ok(entry) = index.find_entry(hash, |&found| found == node) {
+            entry.remove();
+        }
+    }
 }
 
 fn row_hash(seed: &RandomState, spec: &Spec, rows: &Records, node: i32) -> u64 {

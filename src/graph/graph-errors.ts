@@ -9,16 +9,18 @@ export class GraphRecordError extends Error {
 
 export class GraphSpecError extends Error {}
 
-/** A host limit on reading overlays, not a rule of the spec, that a read went past. */
+/** A host limit, not a rule of the spec, that a read, build step or import went past. */
 export class GraphBudgetError extends Error {
   constructor(
-    readonly budget: 'treeBudget' | 'itemBudget',
+    readonly budget: 'treeBudget' | 'itemBudget' | 'engineMemory',
     readonly limit: number,
   ) {
     super(
       budget === 'treeBudget'
         ? `The subject trees take more than the host's ${budget} of ${limit}`
-        : `The values as read hold more than the host's ${budget} of ${limit} items`,
+        : budget === 'itemBudget'
+          ? `The values as read hold more than the host's ${budget} of ${limit} items`
+          : `The engine has no room within its memory limit of ${limit} bytes`,
     )
   }
 }
@@ -65,7 +67,7 @@ export function engineError(
   if (kind === 'type') {
     return new TypeError(message)
   }
-  if (kind === 'budget' && (rule === 'treeBudget' || rule === 'itemBudget')) {
+  if (kind === 'budget' && (rule === 'treeBudget' || rule === 'itemBudget' || rule === 'engineMemory')) {
     return new GraphBudgetError(rule, Number(message))
   }
   return other(kind, rule, message) ?? new Error(message)

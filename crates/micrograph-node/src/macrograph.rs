@@ -10,8 +10,8 @@ use napi::{Env, Error, JsDeferred, JsValue, Status, Task, sys};
 use napi_derive::napi;
 
 use micrograph::{
-    Beneath, DocumentText, Fail, Held, Imported, Loaded, MacrographRefused, MacrographText,
-    OverlayTreeMeter, Refusal, Registry, Spec, Store, lay_out_macrograph,
+    Beneath, DocumentText, Drawn, Fail, HeapBytes, Held, Imported, Loaded, MacrographRefused,
+    MacrographText, Memory, OverlayTreeMeter, Refusal, Registry, Spec, Store, lay_out_macrograph,
 };
 
 use crate::copied::Copied;
@@ -21,8 +21,8 @@ use crate::overlay::{NativeRegistry, registries};
 use crate::pool::{Queued, leaving};
 use crate::store::{Shared, unbroken};
 use crate::{
-    NativeSpec, NativeUnknown, closed as closed_error, failed, locked, native_unknown,
-    overlay_refused, thrown,
+    NativeSpec, NativeUnknown, closed as closed_error, draw_more, drawing, failed, locked,
+    native_unknown, overlay_refused, thrown,
 };
 
 /// What a document's text read: a macrograph's micrograph and the parts its
@@ -139,19 +139,40 @@ impl ToNapiValue for Pushed {
     }
 }
 
-// The pieces given, read in order; the text ends once they end, or its JS thread does.
+// The pieces given, read in order; the text ends once they end, or its JS
+// thread does. It draws all it has read, standing for the text kept or the
+// store filled until the read ends and what they hold is known.
 struct Given {
     pieces: Receiver<Piece>,
     piece: Vec<u8>,
     at: usize,
+    drawn: Drawn,
+    short: Option<Error>,
+}
+
+impl Given {
+    fn drawn(&mut self, piece: &[u8]) -> io::Result<()> {
+        draw_more(&mut self.drawn, piece.len()).map_err(|short| {
+            self.short = Some(short);
+            no_room()
+        })
+    }
+}
+
+fn no_room() -> io::Error {
+    io::Error::other("The engine has no memory for the text")
 }
 
 impl io::Read for Given {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        if self.short.is_some() {
+            return Err(no_room());
+        }
         while self.at == self.piece.len() {
             match self.pieces.recv_timeout(Duration::from_millis(50)) {
                 Ok((piece, taken)) => {
                     taken.resolve(self::taken);
+                    self.drawn(&piece)?;
                     self.piece = piece;
                     self.at = 0;
                 }
@@ -182,10 +203,12 @@ impl ImportTask {
             .given
             .take()
             .ok_or_else(|| thrown(Fail::Error("The text is read already".into())))?;
-        let given = Given {
+        let mut given = Given {
             pieces,
             piece: Vec::new(),
             at: 0,
+            drawn: Memory::engine().none(),
+            short: None,
         };
         let (registry, built_ins) = std::mem::replace(
             &mut self.registries,
@@ -196,7 +219,7 @@ impl ImportTask {
             Held::new(&registry, built_ins).map_err(|problem| thrown(Fail::Error(problem)))?;
         let mut tree_reads = 0.0;
         let read = micrograph::read_document(
-            given,
+            &mut given,
             self.keep,
             &mut store,
             &mut held,
@@ -206,7 +229,16 @@ impl ImportTask {
         );
         self.tree_reads
             .store(tree_reads.to_bits(), Ordering::Release);
-        match read.map_err(macrograph_refused)? {
+        if let Some(short) = given.short.take() {
+            return Err(short);
+        }
+        let read = read.map_err(macrograph_refused)?;
+        let held = match &read {
+            DocumentText::Micrograph(kept) => kept.heap_bytes(),
+            DocumentText::Macrograph(imported) => store.held_bytes() + imported.document.len(),
+        };
+        given.drawn.resize("An import", held).map_err(drawing)?;
+        match read {
             DocumentText::Micrograph(kept) => Ok(Text::Micrograph(kept)),
             DocumentText::Macrograph(imported) => Ok(Text::Macrograph(imported)),
         }

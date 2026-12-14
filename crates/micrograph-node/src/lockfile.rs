@@ -7,21 +7,24 @@ use napi::{Env, Error, Status, Task};
 use napi_derive::napi;
 
 use micrograph::{
-    Declared, Done, Encoding, Fail, FlagOrder, GroupInput, LockfileGraph, LockfileWorkspace,
-    LockfileWriter, MemberInput, Roles, SingleMember, Spec, Subjects, Validation, Written,
-    bind_extensions, extension_problems, i_json_string, single_member_graph, starts_cover,
+    Declared, Done, Drawn, Encoding, Fail, FlagOrder, GroupInput, HeapBytes, LockfileGraph,
+    LockfileWorkspace, LockfileWriter, MemberInput, Memory, Roles, SingleMember, Spec, Subjects,
+    Validation, Written, bind_extensions, extension_problems, i_json_string, single_member_graph,
+    starts_cover,
 };
 
 use crate::copied::Copied;
 use crate::overlay::NativeValidation;
 use crate::pool::Queued;
 use crate::store::{NativeStore, Settled, StoreTask, StoreToken};
-use crate::{NativeSpec, failed, invalid, locked, panicked, refused, thrown};
+use crate::{NativeSpec, draw, draw_more, failed, invalid, locked, panicked, refused, thrown};
 
 struct State<W> {
     workspace: W,
     // A panic mid-call leaves the workspace half written.
     broken: bool,
+    // What the workspace keeps.
+    drawn: Drawn,
 }
 
 impl<W> State<W> {
@@ -38,6 +41,7 @@ impl<W> State<W> {
         Arc::new(Mutex::new(State {
             workspace,
             broken: false,
+            drawn: Memory::engine().none(),
         }))
     }
 }
@@ -155,11 +159,19 @@ impl Task for AddMemberTask {
             asked,
             ..
         } = self;
-        let added = guarded(state, |state| {
-            state
+        let bytes = graph.contents.heap_bytes()
+            + graph.child_start.heap_bytes()
+            + graph.children.heap_bytes()
+            + directs.heap_bytes()
+            + declarations.heap_bytes();
+        let added = guarded(state, |state| -> napi::Result<_> {
+            let _reading = draw(bytes)?;
+            let added = state
                 .workspace
-                .add_member(graph, directs, declarations, asked)
-        })?;
+                .add_member(graph, directs, declarations, asked);
+            state.drawn.settle(state.workspace.heap_bytes());
+            Ok(added)
+        })??;
         Ok(AddedMember::from(added))
     }
 
@@ -491,6 +503,16 @@ struct RawMember {
 }
 
 impl RawMember {
+    fn bytes(&self) -> usize {
+        self.key.heap_bytes()
+            + self.groups.heap_bytes()
+            + self.subjects.heap_bytes()
+            + self.keys.heap_bytes()
+            + self.flags.heap_bytes()
+            + self.child_start.heap_bytes()
+            + self.children.heap_bytes()
+    }
+
     // On the engine's threads, so a refused text rejects the call's promise.
     fn decoded(self) -> Done<(MemberInput, Subjects)> {
         let groups = self
@@ -542,13 +564,21 @@ impl Task for AddWrittenMemberTask {
         let Some(member) = self.member.take() else {
             return Err(thrown(Fail::Error("The member is added already".into())));
         };
+        let bytes = member.bytes();
         let (member, subjects) = member.decoded().map_err(thrown)?;
         let added = guarded(&self.state, |state| {
-            state
-                .workspace
-                .add_member(member, subjects, &self.declarations, &self.asked)
-        })?;
-        Ok(AddedMember::from(added.map_err(thrown)?))
+            draw_more(&mut state.drawn, bytes)?;
+            let added =
+                state
+                    .workspace
+                    .add_member(member, subjects, &self.declarations, &self.asked);
+            if added.is_err() {
+                let kept = state.drawn.bytes() - bytes;
+                state.drawn.settle(kept);
+            }
+            added.map_err(thrown)
+        })??;
+        Ok(AddedMember::from(added))
     }
 
     fn resolve(&mut self, _: Env, added: AddedMember) -> napi::Result<NativeLockfileMember> {
