@@ -390,6 +390,22 @@ fn every_source(lists: &WalkLists, work: &mut Work) -> Done<Rows> {
 
 /// The domain's source rows with each direct dependency that brings a package in appended.
 pub fn introduced(run: &Run, packages: &Rows, work: &mut Work) -> Done<Rows> {
+    let (walked, relation, _, _) = introductions(run, packages, work)?;
+    let mut rooted: Vec<(i32, i32)> = Vec::new();
+    relation.each_rooted(work, |source, node| {
+        rooted.push((source, node));
+        Ok(())
+    })?;
+    uses(run, &walked, &rooted, work)
+}
+
+/// The domain walk read from every source, its relation to the packages' dependencies, and
+/// per package asked its dependencies.
+fn introductions(
+    run: &Run,
+    packages: &Rows,
+    work: &mut Work,
+) -> Done<(Walked, Relation, Arc<Listers>, Vec<i32>)> {
     let engine = run.engine;
     let domain = engine
         .catalog
@@ -397,18 +413,24 @@ pub fn introduced(run: &Run, packages: &Rows, work: &mut Work) -> Done<Rows> {
         .domain
         .as_ref()
         .expect("compiled with a domain");
-    let (_, _, targets) = listers(run, packages, work)?;
+    let (listers, named, targets) = listers(run, packages, work)?;
     let lists = engine.walk_lists(domain.walk, work)?;
     let every = every_source(&lists, work)?;
     let walked = Walked::new(run, domain.walk, &every, &[], work)?;
     let (relation, _holding) = walked.relation(run, &targets, None, work)?;
-    let mut rooted: Vec<u32> = Vec::new();
-    relation.each_rooted(work, |source, node| {
-        rooted.extend([walked.lists.source_term(source), node as u32]);
-        Ok(())
-    })?;
-    let mut held = work.ticket();
-    sort_rows(2, &mut rooted, &mut held, work)?;
+    let relation = Arc::try_unwrap(relation).ok().expect("one holder");
+    Ok((walked, relation, listers, named))
+}
+
+/// The source rows of each read source, with the root node appended.
+fn uses(run: &Run, walked: &Walked, rooted: &[(i32, i32)], work: &mut Work) -> Done<Rows> {
+    let engine = run.engine;
+    let domain = engine
+        .catalog
+        .spec
+        .domain
+        .as_ref()
+        .expect("compiled with a domain");
     let sources = engine
         .catalog
         .predicate(&engine.catalog.spec.predicates[domain.sources].name)
@@ -424,15 +446,17 @@ pub fn introduced(run: &Run, packages: &Rows, work: &mut Work) -> Done<Rows> {
     layout.extend(0..last);
     let index = engine.index(sources, &layout, &[], work)?;
     let table = Table::Rows(&index.data, index.width);
+    let mut held = work.ticket();
     let mut data = Vec::new();
-    for pair in rooted.chunks(2) {
-        let low = table.seek(0, table.len(), 0, pair[0]);
-        let high = table.seek(low, table.len(), 0, pair[0].saturating_add(1));
+    for &(source, node) in rooted {
+        let term = walked.lists.source_term(source);
+        let low = table.seek(0, table.len(), 0, term);
+        let high = table.seek(low, table.len(), 0, term.saturating_add(1));
         work.steps(high - low + 1)?;
         for row in low..high {
             held.room(&mut data, terms + 1)?;
             data.extend((1..terms).map(|column| table.get(row, column)));
-            data.extend([pair[0], pair[1]]);
+            data.extend([term, node as u32]);
         }
     }
     sort_rows(terms + 1, &mut data, &mut held, work)?;
@@ -836,17 +860,25 @@ fn introduced_by_package(run: &Run, packages: &RowsPlan, work: &mut Work) -> Don
     let mut sorts: Vec<VSort> = known.columns[..terms].to_vec();
     sorts.push(VSort::Dependency);
     let packages = run.rows(packages, work)?;
+    let (walked, relation, listers, named) = introductions(run, &packages, work)?;
+    let mut rooted: Vec<((i32, i32), u32)> = Vec::new();
+    relation.each_rooted(work, |source, node| {
+        rooted.push(((source, node), 0));
+        Ok(())
+    })?;
+    rooted.sort_unstable();
+    rooted.dedup();
+    for (rank, start) in rooted.iter_mut().enumerate() {
+        start.1 = rank as u32;
+    }
+    let mut search = relation.introducing(&rooted, work)?;
     let mut out = Vec::new();
-    for word in packages.column(0, work)? {
+    for word in named {
+        let targets = listers.get(&word).map_or(&[][..], Vec::as_slice);
         let mut held = work.ticket();
-        held.add(size_of::<u32>())?;
-        let one = Rows {
-            width: 1,
-            data: vec![word],
-            tails: None,
-            _held: held,
-        };
-        let uses = introduced(run, &one, work)?;
+        let ranks = search.starts_to(&relation, targets, &mut held, work)?;
+        let starts: Vec<(i32, i32)> = ranks.iter().map(|&rank| rooted[rank as usize].0).collect();
+        let uses = uses(run, &walked, &starts, work)?;
         if uses.is_empty() {
             continue;
         }
