@@ -243,6 +243,24 @@ const MUTATIONS: readonly ((doc: Doc, next: Random) => string | undefined)[] = [
 
 const MUTATIONS_PER_DOCUMENT = 24
 
+// A member's declaration of a dependency none of its groups reaches, which
+// its workspace does not list as unreached.
+async function unlistedDeclaration(doc: Doc, paths: readonly number[][]): Promise<number[][] | undefined> {
+  const [first] = paths
+  if (!first) {
+    return undefined
+  }
+  const document = laidOut(MICRO_SBOM_SPEC, doc)
+  for (const dependency of ofType(doc, 'dependency')) {
+    const declared = [...paths, [...first.slice(0, -1), dependency]]
+    const problems = await lockfileFormProblems(document, { name: 'declarations', subject: 'memberDependency', paths: declared })
+    if (problems.some(problem => problem.detail?.includes('none of its groups reaches'))) {
+      return declared
+    }
+  }
+  return undefined
+}
+
 async function formCases(): Promise<LockfileFormCase[]> {
   const cases: LockfileFormCase[] = []
   const add = async (name: string, from: CorpusFrom, document: unknown, paths: number[][] | undefined) => {
@@ -273,6 +291,10 @@ async function formCases(): Promise<LockfileFormCase[]> {
         if (named === UNREACHED_ADDED) {
           await add(`${base}, ${named} (${turn}), no declarations overlay`, 'snapshot', laidOut(MICRO_SBOM_SPEC, mutated), undefined)
         }
+      }
+      const unlisted = await unlistedDeclaration(doc, paths)
+      if (unlisted) {
+        await add(`${base}, a declaration unlisted`, 'snapshot', laidOut(MICRO_SBOM_SPEC, doc), unlisted)
       }
       await add(`${base}, no declarations overlay`, 'construction', laidOut(MICRO_SBOM_SPEC, doc), undefined)
     }

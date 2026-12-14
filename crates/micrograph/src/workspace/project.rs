@@ -2,11 +2,13 @@ use std::collections::BTreeMap;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::facts::predicates::UNREACHED;
 use crate::facts::{Document, NodeId, Relation, Value, WordId, WorkspaceId};
 use crate::util::js::compare_code_units;
 use crate::work::{Done, Work, error};
 use crate::workspace::read::{
-    Contexts, Defined, Expand, Fact, GraphFacts, INCOMPLETE, UNRESOLVED, WorkspaceFacts, expanding,
+    Contexts, Defined, Expand, Fact, GraphFacts, INCOMPLETE, MEMBER_FACTS, UNRESOLVED,
+    WorkspaceFacts, expanding,
 };
 use crate::workspace::trees::listed;
 
@@ -99,7 +101,9 @@ fn graph_facts(doc: &Document, expand: &mut Expand<'_>, graph: u32) -> Done<Grap
     if graph as usize >= doc.graphs().len() {
         return error(format!("The document has no graph {graph}"));
     }
-    Ok(GraphFacts::of(expand, doc.graph(graph as usize)))
+    let mut read = MEMBER_FACTS.to_vec();
+    read.push(UNREACHED);
+    Ok(GraphFacts::of(expand, doc.graph(graph as usize), &read))
 }
 
 #[derive(Default)]
@@ -218,7 +222,7 @@ fn project_workspace_in<'d>(
 ) -> Done<Projection<'d>> {
     let doc = defined.doc;
     let facts = graph_facts.workspace(workspace);
-    let keys = facts.keys(false);
+    let keys = facts.keys(&MEMBER_FACTS);
     let mut at = Projecting {
         defined,
         facts,

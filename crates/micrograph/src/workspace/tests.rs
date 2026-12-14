@@ -5,7 +5,8 @@ use crate::work::Work;
 use crate::work::unmetered;
 use crate::workspace::read::Defined;
 use crate::workspace::{
-    Completeness, Cut, FormBreak, Projection, RecordOf, cut, lockfile_form_breaks, project,
+    Completeness, Cut, FormBreak, FormBreakKind, Projection, RecordOf, cut, lockfile_form_breaks,
+    project,
 };
 
 // One graph of one workspace, built fact by fact.
@@ -832,4 +833,250 @@ fn cuts_union_columns_by_each_term_s_own_sort() {
         .collect();
     assert_eq!(seen, ["dependency a", "group main", "word note"]);
     assert_eq!((cut.dropped, cut.ambiguous), (2, 0));
+}
+
+// Each fact of a predicate in graph 0, a dependency by its packages and
+// its children's, a group by its name and its direct dependencies'.
+fn described(doc: &Document, name: &str) -> Vec<String> {
+    let predicate = doc.predicate(name).expect("declared");
+    let words = |name: &str, node: u32| -> Vec<String> {
+        let relation = doc.define(doc.predicate(name).expect("built-in"));
+        rows(doc, relation)
+            .into_iter()
+            .filter(|fact| fact[0] == node)
+            .map(|fact| doc.words().get(fact[1]).to_string())
+            .collect()
+    };
+    let targets = |name: &str, node: u32| -> Vec<String> {
+        let relation = doc.define(doc.predicate(name).expect("built-in"));
+        rows(doc, relation)
+            .into_iter()
+            .filter(|fact| fact[0] == node)
+            .flat_map(|fact| words("package", fact[1]))
+            .collect()
+    };
+    let columns = &doc.predicates()[predicate as usize].columns;
+    facts_of(doc, name)
+        .into_iter()
+        .map(|tuple| {
+            let terms: Vec<String> = tuple
+                .iter()
+                .zip(columns.iter())
+                .map(|(&term, sort)| match sort.split(term) {
+                    (Sort::Word, word) => doc.words().get(word).to_string(),
+                    (Sort::Workspace, workspace) => format!("ws{workspace}"),
+                    (Sort::Dependency, node) => format!(
+                        "{}[{}]",
+                        words("package", node).join(","),
+                        targets("dependsOn", node).join(",")
+                    ),
+                    (Sort::Group, number) => {
+                        let node = match sort {
+                            Sort::Union(_) => doc.dependencies() + number,
+                            _ => number,
+                        };
+                        format!(
+                            "{}{{{}}}",
+                            words("name", node).join(","),
+                            targets("direct", node).join(",")
+                        )
+                    }
+                    _ => text_of(doc, term),
+                })
+                .collect();
+            terms.join(" ")
+        })
+        .collect()
+}
+
+fn declare(facts: &mut Facts, name: &str, terms: &[Sort]) {
+    facts
+        .builder
+        .declare(name, terms, Some(&json!({"type": "string"})), &[])
+        .expect("declared");
+}
+
+// Workspaces 0 and 1 list one group, main, of a member app: a brings in b.
+// Each states its facts of the predicate `name` declares.
+fn two_workspaces(
+    name: &str,
+    columns: &[Sort],
+    stated: impl Fn(&mut Facts, BNode, BNode),
+) -> Document {
+    let mut facts = Facts::new();
+    declare(&mut facts, name, columns);
+    let b = facts.package("b");
+    let a = facts.package("a");
+    facts.on(a, &[b]);
+    let main = facts.group("main", &[a], &[]);
+    for workspace in 0..2 {
+        facts.workspace = workspace;
+        facts.member("app", &[main]);
+        stated(&mut facts, a, main);
+    }
+    facts.finish()
+}
+
+#[test]
+fn places_a_union_column_on_its_member_s_counterpart() {
+    let union = Union::of(&[Sort::Dependency, Sort::Group]).expect("a union");
+    let columns = [Sort::Workspace, Sort::Word, Sort::Union(union)];
+    let doc = two_workspaces("test.u", &columns, |facts, a, _| {
+        let value = Stated::Value(json!(format!("ws{}", facts.workspace)));
+        facts.state("test.u", &[Stated::Word("app"), Stated::Node(a), value]);
+    });
+    let cut = cut_out(&doc, &["b"]);
+    assert_eq!(breaks(&cut.document), Vec::new());
+    assert_eq!(
+        described(&cut.document, "test.u"),
+        ["ws0 app a[] ws0", "ws1 app a[b] ws1"]
+    );
+    assert_eq!((cut.dropped, cut.ambiguous), (0, 0));
+}
+
+#[test]
+fn places_a_workspace_s_fact_on_its_counterpart() {
+    let columns = [Sort::Workspace, Sort::Dependency];
+    let doc = two_workspaces("test.w", &columns, |facts, a, _| {
+        let value = Stated::Value(json!(format!("ws{}", facts.workspace)));
+        facts.state("test.w", &[Stated::Node(a), value]);
+    });
+    let cut = cut_out(&doc, &["b"]);
+    assert_eq!(
+        described(&cut.document, "test.w"),
+        ["ws0 a[] ws0", "ws1 a[b] ws1"]
+    );
+    assert_eq!((cut.dropped, cut.ambiguous), (0, 0));
+}
+
+#[test]
+fn places_a_group_s_fact_on_its_new_group_where_another_workspace_keeps_it() {
+    let columns = [Sort::Workspace, Sort::Word, Sort::Group];
+    let doc = two_workspaces("test.g", &columns, |facts, _, main| {
+        let value = Stated::Value(json!(format!("ws{}", facts.workspace)));
+        facts.state("test.g", &[Stated::Word("app"), Stated::Node(main), value]);
+    });
+    let cut = cut_out(&doc, &["b"]);
+    let mut found = described(&cut.document, "test.g");
+    found.sort();
+    assert_eq!(found, ["ws0 app main{a} ws0", "ws1 app main{a} ws1"]);
+    let groups: Vec<u32> = facts_of(&cut.document, "test.g")
+        .iter()
+        .map(|fact| fact[2])
+        .collect();
+    assert_ne!(groups[0], groups[1]);
+    assert_eq!((cut.dropped, cut.ambiguous), (0, 0));
+}
+
+#[test]
+fn places_a_group_s_fact_of_each_member_sharing_it() {
+    let mut facts = Facts::new();
+    declare(
+        &mut facts,
+        "test.g",
+        &[Sort::Workspace, Sort::Word, Sort::Group],
+    );
+    let a = facts.package("a");
+    let b = facts.package("b");
+    facts.on(b, &[a]);
+    let main = facts.group("main", &[b], &[]);
+    facts.member("x", &[main]);
+    facts.member("y", &[main]);
+    for key in ["x", "y"] {
+        let value = Stated::Value(json!(key));
+        facts.state("test.g", &[Stated::Word(key), Stated::Node(main), value]);
+    }
+    let cut = cut_out(&facts.finish(), &["a"]);
+    assert_eq!(
+        described(&cut.document, "test.g"),
+        ["ws0 x main{b} x", "ws0 y main{b} y"]
+    );
+    assert_eq!((cut.dropped, cut.ambiguous), (0, 0));
+}
+
+#[test]
+fn places_a_use_by_a_group_in_a_union_column() {
+    let mut facts = Facts::new();
+    let union = Union::of(&[Sort::Dependency, Sort::Group]).expect("a union");
+    let columns = [
+        Sort::Workspace,
+        Sort::Word,
+        Sort::Union(union),
+        Sort::Dependency,
+    ];
+    declare(&mut facts, "test.use", &columns);
+    let a = facts.package("a");
+    let b = facts.package("b");
+    facts.on(b, &[a]);
+    let main = facts.group("main", &[b], &[]);
+    facts.member("x", &[main]);
+    facts.member("y", &[main]);
+    for key in ["x", "y"] {
+        for (node, name) in [(a, "a"), (b, "b")] {
+            let value = Stated::Value(json!(format!("{key} {name}")));
+            let terms = [
+                Stated::Word(key),
+                Stated::Node(main),
+                Stated::Node(node),
+                value,
+            ];
+            facts.state("test.use", &terms);
+        }
+    }
+    let cut = cut_out(&facts.finish(), &["a"]);
+    assert_eq!(
+        described(&cut.document, "test.use"),
+        ["ws0 x main{b} b[] x b", "ws0 y main{b} b[] y b"]
+    );
+    assert_eq!((cut.dropped, cut.ambiguous), (2, 0));
+}
+
+// Member a declares d, which only member b's group reaches.
+fn declared_elsewhere(listed: bool) -> Document {
+    let mut facts = Facts::new();
+    let x = facts.package("x");
+    let d = facts.package("d");
+    let a_main = facts.group("main", &[x], &[]);
+    let b_main = facts.group("main", &[d], &[]);
+    facts.member("a", &[a_main]);
+    facts.member("b", &[b_main]);
+    let location = Stated::Value(json!({"file": "a.toml"}));
+    facts.state(
+        "declaredAt",
+        &[Stated::Word("a"), Stated::Node(d), location],
+    );
+    if listed {
+        facts.state("unreached", &[Stated::Node(d)]);
+    }
+    facts.finish()
+}
+
+#[test]
+fn reports_a_declared_dependency_none_of_its_member_s_groups_reaches_left_unlisted() {
+    assert_eq!(breaks(&declared_elsewhere(true)), Vec::new());
+    let found = breaks(&declared_elsewhere(false));
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].kind, FormBreakKind::Unlisted);
+    assert_eq!(
+        found[0].detail,
+        "member a declares dependency 0, which none of its groups reaches, and it is not listed as unreached"
+    );
+}
+
+#[test]
+fn names_a_group_by_its_number_in_the_document() {
+    let mut facts = Facts::new();
+    let a = facts.package("a");
+    let x = facts.package("x");
+    let y = facts.package("y");
+    let main = facts.group("main", &[a], &[(x, y)]);
+    let other = facts.group("other", &[x, y], &[]);
+    facts.member("app", &[main, other]);
+    let found = breaks(&facts.finish());
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].kind, FormBreakKind::Replacements);
+    assert_eq!(
+        found[0].detail,
+        "group 0 has replacements its tree does not write"
+    );
 }
