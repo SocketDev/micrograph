@@ -18,6 +18,12 @@ use crate::work::{Done, Work, error};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BWord(u32);
 
+impl BWord {
+    pub(crate) fn id(self) -> u32 {
+        self.0
+    }
+}
+
 /// A dependency or group before §5 settles its identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BNode {
@@ -82,6 +88,7 @@ impl Builder {
         value_type: &serde_json::Value,
         uses: &[TypeId],
     ) -> Done<TypeId> {
+        keyable("Type", name)?;
         let named: Type = Arc::new(ValueType::Named {
             name: name.to_string(),
             shared: false,
@@ -94,7 +101,12 @@ impl Builder {
         Ok(self.types.len() as TypeId - 1)
     }
 
-    fn compile(&self, value_type: &serde_json::Value, place: &str, uses: &[TypeId]) -> Done<Type> {
+    pub(crate) fn compile(
+        &self,
+        value_type: &serde_json::Value,
+        place: &str,
+        uses: &[TypeId],
+    ) -> Done<Type> {
         let json: Json = serde_json::from_value(value_type.clone())
             .map_err(|problem| crate::work::Fail::Error(problem.to_string()))?;
         let mut used = Vec::with_capacity(uses.len());
@@ -132,10 +144,8 @@ impl Builder {
         self.declare_sorts(name, sorts)
     }
 
-    fn declare_sorts(&mut self, name: &str, sorts: Vec<Sort>) -> Done<PredicateId> {
-        if name.is_empty() || name.contains(['/', '#']) {
-            return error(format!("Predicate name {name:?} is empty or has / or #"));
-        }
+    pub(crate) fn declare_sorts(&mut self, name: &str, sorts: Vec<Sort>) -> Done<PredicateId> {
+        keyable("Predicate", name)?;
         if sorts.is_empty() {
             return error(format!("Predicate {name} has no columns"));
         }
@@ -302,6 +312,70 @@ impl Builder {
         ))
     }
 
+    pub(crate) fn named_type(&self, type_id: TypeId) -> Type {
+        self.types[type_id as usize].clone()
+    }
+
+    pub(crate) fn values_mut(&mut self) -> &mut Values {
+        &mut self.values
+    }
+
+    pub(crate) fn raw(
+        &mut self,
+        graph: Option<u32>,
+        predicate: PredicateId,
+        row: &[u32],
+    ) -> Done<()> {
+        let Some(declared) = self.predicates.get(predicate as usize) else {
+            return error(format!("No predicate {predicate}"));
+        };
+        let place = if graph.is_some() {
+            Place::Graph
+        } else {
+            Place::Define
+        };
+        if declared.place != place || declared.columns.len() != row.len() {
+            return error(format!("{} does not take this fact", declared.name));
+        }
+        for (sort, &number) in declared.columns.iter().zip(row) {
+            match sort {
+                Sort::Word if number as usize >= self.words.len() => {
+                    return error(format!("Word {number} is out of range"));
+                }
+                Sort::Dependency => self.dependencies = self.dependencies.max(number + 1),
+                Sort::Group => self.groups = self.groups.max(number + 1),
+                Sort::Node if number.is_multiple_of(2) => {
+                    self.dependencies = self.dependencies.max(number / 2 + 1)
+                }
+                Sort::Node => self.groups = self.groups.max(number / 2 + 1),
+                Sort::Workspace => {
+                    let Some(graph) = graph else {
+                        return error("A workspace in define");
+                    };
+                    let staged = &mut self.graphs[graph as usize];
+                    staged.workspaces = staged.workspaces.max(number + 1);
+                }
+                Sort::Value(value_type) if !self.values.accepts(value_type, number) => {
+                    return error(format!(
+                        "{} does not take {}",
+                        declared.name,
+                        self.values.canonical(number)
+                    ));
+                }
+                _ => {}
+            }
+        }
+        match graph {
+            None => self.define[predicate as usize].extend_from_slice(row),
+            Some(graph) => self.graphs[graph as usize]
+                .facts
+                .entry(predicate)
+                .or_default()
+                .extend_from_slice(row),
+        }
+        Ok(())
+    }
+
     /// Graphs are numbered in the order they are made.
     pub fn graph(&mut self) -> GraphBuilder<'_> {
         self.graphs.push(Staged {
@@ -354,6 +428,7 @@ impl Builder {
             rank_groups(groups, &define, &word_order, &dependency_rank),
             &used.groups,
         );
+        let ranks = predicate_ranks(&predicates)?;
         let numbers = Numbers {
             words: &word_order,
             values: &value_order,
@@ -371,7 +446,7 @@ impl Builder {
         let graphs = graphs
             .into_iter()
             .map(|staged| {
-                let (graph, order) = numbers.graph(&predicates, staged);
+                let (graph, order) = numbers.graph(&predicates, &ranks, staged);
                 workspaces.push(order);
                 graph
             })
@@ -665,13 +740,13 @@ impl Numbers<'_> {
         }
     }
 
-    fn graph(&self, predicates: &[Predicate], staged: Staged) -> (Graph, Vec<u32>) {
+    fn graph(&self, predicates: &[Predicate], ranks: &[u32], staged: Staged) -> (Graph, Vec<u32>) {
         let mut facts: Vec<(PredicateId, Vec<u32>)> = staged.facts.into_iter().collect();
         facts.sort_unstable_by_key(|(predicate, _)| *predicate);
         for (predicate, rows) in &mut facts {
             self.renumber(&predicates[*predicate as usize].columns, rows, None);
         }
-        let order = workspace_order(staged.workspaces, predicates, &facts);
+        let order = workspace_order(staged.workspaces, predicates, ranks, &facts);
         let graph = Graph {
             workspaces: staged.workspaces,
             relations: facts
@@ -685,6 +760,28 @@ impl Numbers<'_> {
         };
         (graph, order)
     }
+}
+
+fn keyable(kind: &str, name: &str) -> Done<()> {
+    if name.is_empty() || name.contains(['/', '#']) {
+        return error(format!("{kind} name {name:?} is empty or has / or #"));
+    }
+    Ok(())
+}
+
+/// By what each predicate is, so the order of declarations changes no bytes.
+fn predicate_ranks(predicates: &[Predicate]) -> Done<Vec<u32>> {
+    let identities = predicates
+        .iter()
+        .map(crate::facts::codec::identity)
+        .collect::<Done<Vec<String>>>()?;
+    let mut sorted: Vec<usize> = (0..predicates.len()).collect();
+    sorted.sort_by(|&x, &y| identities[x].cmp(&identities[y]));
+    let mut ranks = vec![0; predicates.len()];
+    for (rank, &predicate) in sorted.iter().enumerate() {
+        ranks[predicate] = rank as u32;
+    }
+    Ok(ranks)
 }
 
 fn renumber_workspaces(columns: &[Sort], rows: &mut [u32], order: &[u32]) {
@@ -701,9 +798,10 @@ fn renumber_workspaces(columns: &[Sort], rows: &mut [u32], order: &[u32]) {
 fn workspace_order(
     count: u32,
     predicates: &[Predicate],
+    ranks: &[u32],
     facts: &[(PredicateId, Vec<u32>)],
 ) -> Vec<u32> {
-    let mut keys: Vec<Vec<(PredicateId, Vec<u32>)>> = vec![Vec::new(); count as usize];
+    let mut keys: Vec<Vec<(u32, Vec<u32>)>> = vec![Vec::new(); count as usize];
     for (predicate, rows) in facts {
         let columns = &predicates[*predicate as usize].columns;
         for row in rows.chunks_exact(columns.len()) {
@@ -725,7 +823,7 @@ fn workspace_order(
                         }
                     })
                     .collect();
-                keys[row[at] as usize].push((*predicate, rest));
+                keys[row[at] as usize].push((ranks[*predicate as usize], rest));
             }
         }
     }

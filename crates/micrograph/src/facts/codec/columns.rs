@@ -1,0 +1,616 @@
+use crate::facts::codec::layout::{is_reference, is_unit};
+use crate::facts::codec::numbers::{Encoding, Nat, numbers_json, read_numbers};
+use crate::facts::model::ValueId;
+use crate::facts::value::{Value, Values};
+use crate::overlay::chunks::hex;
+use crate::overlay::items::canonical_base64;
+use crate::overlay::json::write_string;
+use crate::overlay::types::{Type, ValueType, property_at};
+use crate::overlay::write::items::hex_base64;
+use crate::util::js::compare_code_units;
+use crate::util::seeded::HashMap;
+use crate::util::stack::deeper;
+use crate::work::{Done, Ticket, error};
+use std::cell::RefCell;
+
+pub struct Writing<'a> {
+    pub values: &'a Values,
+    pub encoding: Encoding,
+    pub pool: Option<&'a HashMap<Box<str>, Nat>>,
+    pub counted: Option<&'a mut HashMap<Box<str>, usize>>,
+    pub code: &'a dyn Fn(&Type, ValueId) -> Nat,
+}
+
+pub fn scalar_code(values: &Values, value_type: &ValueType, value: ValueId) -> Nat {
+    match (value_type.named(), values.get(value)) {
+        (ValueType::Natural, Value::Number(text)) => {
+            text.parse().expect("a natural is digits below 1e21")
+        }
+        (ValueType::Boolean, Value::Bool(bool)) => Nat::from(bool),
+        (ValueType::Enum(names), Value::Text(text)) => names
+            .iter()
+            .position(|name| name == text)
+            .expect("an enum's value")
+            as Nat,
+        _ => unreachable!("a scalar's value"),
+    }
+}
+
+pub fn scalar_json(value_type: &ValueType, code: Nat) -> Done<serde_json::Value> {
+    Ok(match value_type.named() {
+        ValueType::Natural => natural_json(code)?,
+        ValueType::Boolean if code < 2 => serde_json::Value::Bool(code == 1),
+        ValueType::Enum(names) => match names.get(index(code)) {
+            Some(name) => serde_json::Value::String(name.clone()),
+            None => return error("An enum's index is out of range"),
+        },
+        _ => return error("A value is out of its type's range"),
+    })
+}
+
+impl Writing<'_> {
+    /// Returns whether the column tells its item count.
+    pub fn column(
+        &mut self,
+        value_type: &Type,
+        values: &[ValueId],
+        top: bool,
+        out: &mut String,
+    ) -> bool {
+        if !top && is_reference(value_type) {
+            let codes: Vec<Nat> = values
+                .iter()
+                .map(|&value| (self.code)(value_type, value))
+                .collect();
+            numbers_json(&codes, self.encoding, out);
+            return true;
+        }
+        match value_type.named() {
+            ValueType::Named { .. } => unreachable!("resolved"),
+            ValueType::String => {
+                let texts: Vec<&str> = values
+                    .iter()
+                    .map(|&value| text(self.values.get(value)))
+                    .collect();
+                self.strings(&texts, out);
+            }
+            ValueType::Natural | ValueType::Boolean | ValueType::Enum(_) => {
+                let codes: Vec<Nat> = values
+                    .iter()
+                    .map(|&value| scalar_code(self.values, value_type, value))
+                    .collect();
+                numbers_json(&codes, self.encoding, out);
+            }
+            ValueType::True | ValueType::Null => out.push_str("\"\""),
+            ValueType::Hex { .. } => {
+                out.push('[');
+                for (at, &value) in values.iter().enumerate() {
+                    if at > 0 {
+                        out.push(',');
+                    }
+                    out.push('"');
+                    out.push_str(&hex_base64(text(self.values.get(value))));
+                    out.push('"');
+                }
+                out.push(']');
+            }
+            ValueType::Json => {
+                out.push('[');
+                for (at, &value) in values.iter().enumerate() {
+                    if at > 0 {
+                        out.push(',');
+                    }
+                    self.values.write_canonical(value, out);
+                }
+                out.push(']');
+            }
+            ValueType::List { items, .. } => {
+                let mut lengths = Vec::with_capacity(values.len());
+                let mut flat = Vec::new();
+                for &value in values {
+                    let Value::List(list) = self.values.get(value) else {
+                        unreachable!("a list's value");
+                    };
+                    lengths.push(list.len() as Nat);
+                    flat.extend_from_slice(list.ids());
+                }
+                out.push('[');
+                numbers_json(&lengths, self.encoding, out);
+                out.push(',');
+                deeper(|| self.column(items, &flat, false, out));
+                out.push(']');
+            }
+            ValueType::Map { values: below, .. } => {
+                let mut lengths = Vec::with_capacity(values.len());
+                let (mut names, mut flat) = (Vec::new(), Vec::new());
+                for &value in values {
+                    let Value::Object(object) = self.values.get(value) else {
+                        unreachable!("a map's value");
+                    };
+                    lengths.push(object.len() as Nat);
+                    for (name, member) in object.ids() {
+                        names.push(name);
+                        flat.push(member);
+                    }
+                }
+                out.push('[');
+                numbers_json(&lengths, self.encoding, out);
+                out.push(',');
+                self.strings(&names, out);
+                out.push(',');
+                deeper(|| self.column(below, &flat, false, out));
+                out.push(']');
+            }
+            ValueType::Object {
+                properties, needed, ..
+            } => {
+                let mut counts = false;
+                out.push('{');
+                let mut first = true;
+                for (at, (name, property)) in properties.iter().enumerate() {
+                    let mut present = Vec::new();
+                    let mut held = Vec::new();
+                    for (item, &value) in values.iter().enumerate() {
+                        let Value::Object(object) = self.values.get(value) else {
+                            unreachable!("an object's value");
+                        };
+                        if let Some(member) =
+                            object.ids().find(|(member, _)| *member == name.as_str())
+                        {
+                            present.push(item as Nat);
+                            held.push(member.1);
+                        }
+                    }
+                    if present.is_empty() {
+                        continue;
+                    }
+                    if !first {
+                        out.push(',');
+                    }
+                    first = false;
+                    write_string(name, out);
+                    out.push(':');
+                    let every = present.len() == values.len();
+                    if needed[at] {
+                        let tells = deeper(|| self.column(property, &held, false, out));
+                        counts |= tells && !is_unit(property);
+                    } else {
+                        out.push('[');
+                        if every {
+                            out.push_str("\"\"");
+                        } else {
+                            let marks = if self.encoding.gaps {
+                                gaps(&present)
+                            } else {
+                                present
+                            };
+                            numbers_json(&marks, self.encoding, out);
+                        }
+                        out.push(',');
+                        let tells = deeper(|| self.column(property, &held, false, out));
+                        counts |= every && tells && !is_unit(property);
+                        out.push(']');
+                    }
+                }
+                out.push('}');
+                return counts;
+            }
+            ValueType::Union(alternatives) => {
+                let mut tags = Vec::with_capacity(values.len());
+                let mut held: Vec<Vec<ValueId>> = vec![Vec::new(); alternatives.len()];
+                for &value in values {
+                    let tag = alternatives
+                        .iter()
+                        .position(|(_, alternative)| self.values.accepts(alternative, value))
+                        .expect("a union's value");
+                    tags.push(tag as Nat);
+                    held[tag].push(value);
+                }
+                out.push('[');
+                numbers_json(&tags, self.encoding, out);
+                out.push_str(",{");
+                let mut first = true;
+                for ((name, alternative), held) in alternatives.iter().zip(&held) {
+                    if held.is_empty() {
+                        continue;
+                    }
+                    if !first {
+                        out.push(',');
+                    }
+                    first = false;
+                    write_string(name, out);
+                    out.push(':');
+                    deeper(|| self.column(alternative, held, false, out));
+                }
+                out.push_str("}]");
+            }
+        }
+        true
+    }
+
+    fn strings(&mut self, texts: &[&str], out: &mut String) {
+        if let Some(counted) = self.counted.as_deref_mut() {
+            for &text in texts {
+                *counted.entry(text.into()).or_default() += 1;
+            }
+        }
+        let pool = self.pool.filter(|pool| !pool.is_empty());
+        if let Some(pool) = pool
+            && texts.iter().all(|&text| pool.contains_key(text))
+        {
+            let codes: Vec<Nat> = texts.iter().map(|&text| pool[text]).collect();
+            numbers_json(&codes, self.encoding, out);
+            return;
+        }
+        out.push('[');
+        for (at, &text) in texts.iter().enumerate() {
+            if at > 0 {
+                out.push(',');
+            }
+            match pool.and_then(|pool| pool.get(text)) {
+                Some(index) => out.push_str(&index.to_string()),
+                None => write_string(text, out),
+            }
+        }
+        out.push(']');
+    }
+}
+
+fn text(value: Value<'_>) -> &str {
+    match value {
+        Value::Text(text) => text,
+        _ => unreachable!("a string's value"),
+    }
+}
+
+fn number(value: Value<'_>) -> &str {
+    match value {
+        Value::Number(text) => text,
+        _ => unreachable!("a number's value"),
+    }
+}
+
+pub fn gaps(sorted: &[Nat]) -> Vec<Nat> {
+    let mut previous = 0;
+    sorted
+        .iter()
+        .map(|&at| {
+            let gap = at - previous;
+            previous = at;
+            gap
+        })
+        .collect()
+}
+
+pub struct Reading<'a> {
+    pub encoding: Encoding,
+    pub strings: &'a [String],
+    pub ticket: &'a RefCell<Ticket>,
+    pub item: &'a mut dyn FnMut(&Type, Nat) -> Done<serde_json::Value>,
+}
+
+impl Reading<'_> {
+    pub fn column(
+        &mut self,
+        value_type: &Type,
+        column: &serde_json::Value,
+        count: Option<usize>,
+        top: bool,
+    ) -> Done<Vec<serde_json::Value>> {
+        use serde_json::Value as J;
+        if !top && is_reference(value_type) {
+            let codes = read_numbers(column, self.encoding, &mut self.ticket.borrow_mut())?;
+            return codes
+                .into_iter()
+                .map(|code| (self.item)(value_type, code))
+                .collect();
+        }
+        let at = value_type.named();
+        let encoding = self.encoding;
+        let ticket = self.ticket;
+        let numbers = |column: &J| read_numbers(column, encoding, &mut ticket.borrow_mut());
+        Ok(match at {
+            ValueType::Named { .. } => unreachable!("resolved"),
+            ValueType::String => self.strings(column)?.into_iter().map(J::String).collect(),
+            ValueType::Natural | ValueType::Boolean | ValueType::Enum(_) => numbers(column)?
+                .into_iter()
+                .map(|code| scalar_json(value_type, code))
+                .collect::<Done<Vec<J>>>()?,
+            ValueType::True | ValueType::Null => {
+                let Some(count) = count else {
+                    return error("a unit column does not tell its count");
+                };
+                vec![
+                    if matches!(at, ValueType::True) {
+                        J::Bool(true)
+                    } else {
+                        J::Null
+                    };
+                    count
+                ]
+            }
+            ValueType::Hex { .. } => match column {
+                J::Array(items) => items
+                    .iter()
+                    .map(|item| match item {
+                        J::String(text) => canonical_base64(text)
+                            .map(|bytes| J::String(hex(&bytes)))
+                            .map_or_else(|| error("a hex value is no base64"), Ok),
+                        _ => error("a hex value is no string"),
+                    })
+                    .collect::<Done<Vec<J>>>()?,
+                _ => return error("a hex column is no array"),
+            },
+            ValueType::Json => match column {
+                J::Array(items) => items.clone(),
+                _ => return error("a json column is no array"),
+            },
+            ValueType::List { items, .. } => {
+                let J::Array(parts) = column else {
+                    return error("a list column is no array");
+                };
+                let [lengths, elements] = parts.as_slice() else {
+                    return error("a list column is not [lengths, elements]");
+                };
+                let lengths = numbers(lengths)?;
+                let total = total_of(&lengths)?;
+                let elements = deeper(|| self.column(items, elements, Some(total), false))?;
+                if elements.len() != total {
+                    return error("a list column's items do not fit its lengths");
+                }
+                let mut elements = elements.into_iter();
+                lengths
+                    .iter()
+                    .map(|&length| J::Array(elements.by_ref().take(length as usize).collect()))
+                    .collect()
+            }
+            ValueType::Map { values, .. } => {
+                let J::Array(parts) = column else {
+                    return error("a map column is no array");
+                };
+                let [lengths, names, held] = parts.as_slice() else {
+                    return error("a map column is not [lengths, keys, values]");
+                };
+                let lengths = numbers(lengths)?;
+                let total = total_of(&lengths)?;
+                let names = self.strings(names)?;
+                let held = deeper(|| self.column(values, held, Some(total), false))?;
+                if names.len() != total || held.len() != total {
+                    return error("a map column's entries do not fit its lengths");
+                }
+                let (mut names, mut held) = (names.into_iter(), held.into_iter());
+                let mut entries = Vec::with_capacity(lengths.len());
+                for &length in &lengths {
+                    let entry: serde_json::Map<String, J> = names
+                        .by_ref()
+                        .take(length as usize)
+                        .zip(held.by_ref())
+                        .collect();
+                    if entry.len() as Nat != length {
+                        return error("a map entry repeats a key");
+                    }
+                    entries.push(J::Object(entry));
+                }
+                entries
+            }
+            ValueType::Object {
+                properties, needed, ..
+            } => {
+                let (count, members) = match column {
+                    J::Array(parts) if parts.len() == 2 && top => match (&parts[0], &parts[1]) {
+                        (J::Number(written), J::Object(members)) => {
+                            let Some(written) = written
+                                .as_u64()
+                                .and_then(|written| usize::try_from(written).ok())
+                            else {
+                                return error("an object column's count is no natural");
+                            };
+                            if count.is_some_and(|count| count != written) {
+                                return error("an object column's count is not its relation's");
+                            }
+                            (Some(written), members)
+                        }
+                        _ => return error("an object column is not [count, members]"),
+                    },
+                    J::Object(members) => (count, members),
+                    _ => return error("an object column is no object"),
+                };
+                let count = match count {
+                    Some(count) => count,
+                    None => self.count_of(properties, needed, members)?,
+                };
+                let Some(bytes) = count.checked_mul(size_of::<serde_json::Map<String, J>>()) else {
+                    return error("an object column's count is too large");
+                };
+                self.ticket.borrow_mut().add(bytes)?;
+                let mut objects: Vec<serde_json::Map<String, J>> =
+                    vec![serde_json::Map::new(); count];
+                for (name, member) in members {
+                    let Some(at) = property_at(properties, name) else {
+                        continue;
+                    };
+                    let property = &properties[at].1;
+                    let (present, held) = if needed[at] {
+                        ((0..count).collect::<Vec<usize>>(), member)
+                    } else {
+                        let J::Array(pair) = member else {
+                            return error("an optional member is not [presence, column]");
+                        };
+                        let [presence, held] = pair.as_slice() else {
+                            return error("an optional member is not [presence, column]");
+                        };
+                        let present: Vec<usize> = if presence.as_str() == Some("") {
+                            (0..count).collect()
+                        } else {
+                            let mut present: Vec<usize> = Vec::new();
+                            for mark in numbers(presence)? {
+                                let mark = index(mark);
+                                let at = match present.last() {
+                                    Some(&last) if self.encoding.gaps => last.saturating_add(mark),
+                                    _ => mark,
+                                };
+                                if present.last().is_some_and(|&last| at <= last) {
+                                    return error(format!("member {name}'s items do not increase"));
+                                }
+                                present.push(at);
+                            }
+                            present
+                        };
+                        (present, held)
+                    };
+                    let values =
+                        deeper(|| self.column(property, held, Some(present.len()), false))?;
+                    if values.len() != present.len() || present.iter().any(|&item| item >= count) {
+                        return error(format!("member {name} does not fit its items"));
+                    }
+                    for (item, value) in present.into_iter().zip(values) {
+                        objects[item].insert(name.clone(), value);
+                    }
+                }
+                objects.into_iter().map(J::Object).collect()
+            }
+            ValueType::Union(alternatives) => {
+                let J::Array(parts) = column else {
+                    return error("a union column is no array");
+                };
+                let [tags, held] = parts.as_slice() else {
+                    return error("a union column is not [tags, alternatives]");
+                };
+                let J::Object(held) = held else {
+                    return error("a union's alternatives are no object");
+                };
+                let tags = numbers(tags)?;
+                let mut by: Vec<std::vec::IntoIter<J>> = Vec::with_capacity(alternatives.len());
+                for (at, (name, alternative)) in alternatives.iter().enumerate() {
+                    let count = tags.iter().filter(|&&tag| tag == at as Nat).count();
+                    let values = match held.get(name) {
+                        Some(column) => {
+                            deeper(|| self.column(alternative, column, Some(count), false))?
+                        }
+                        None if count == 0 => Vec::new(),
+                        None => return error(format!("alternative {name} has no column")),
+                    };
+                    if values.len() != count {
+                        return error(format!("alternative {name} does not fit its tags"));
+                    }
+                    by.push(values.into_iter());
+                }
+                tags.iter()
+                    .map(|&tag| by.get_mut(index(tag)).and_then(Iterator::next))
+                    .collect::<Option<Vec<J>>>()
+                    .map_or_else(|| error("a union's tag is out of range"), Ok)?
+            }
+        })
+    }
+
+    fn count_of(
+        &mut self,
+        properties: &[(String, Type)],
+        needed: &[bool],
+        members: &serde_json::Map<String, serde_json::Value>,
+    ) -> Done<usize> {
+        let mut names: Vec<&String> = members.keys().collect();
+        names.sort_by(|x, y| compare_code_units(x, y));
+        for name in names {
+            let Some(at) = property_at(properties, name) else {
+                continue;
+            };
+            let property = &properties[at].1;
+            let Some(held) = counting(property, needed[at], &members[name.as_str()]) else {
+                continue;
+            };
+            return Ok(deeper(|| self.column(property, held, None, false))?.len());
+        }
+        error("an object column does not tell its count")
+    }
+
+    fn strings(&self, column: &serde_json::Value) -> Done<Vec<String>> {
+        let pooled = |index: Nat| {
+            self.strings
+                .get(self::index(index))
+                .cloned()
+                .map_or_else(|| error("a strings index is out of range"), Ok)
+        };
+        match column {
+            serde_json::Value::Array(items)
+                if items.iter().all(|item| item.is_string() || item.is_u64()) =>
+            {
+                items
+                    .iter()
+                    .map(|item| match item {
+                        serde_json::Value::String(text) => Ok(text.clone()),
+                        _ => pooled(item.as_u64().expect("an index") as Nat),
+                    })
+                    .collect()
+            }
+            _ => read_numbers(column, self.encoding, &mut self.ticket.borrow_mut())?
+                .into_iter()
+                .map(pooled)
+                .collect(),
+        }
+    }
+}
+
+/// A member's column where it tells the object column's count, as the writer decides it.
+fn counting<'c>(
+    property: &Type,
+    needed: bool,
+    member: &'c serde_json::Value,
+) -> Option<&'c serde_json::Value> {
+    let held = if needed {
+        member
+    } else {
+        match member.as_array().map(Vec::as_slice) {
+            Some([presence, held]) if presence.as_str() == Some("") => held,
+            _ => return None,
+        }
+    };
+    tells_count(property, held).then_some(held)
+}
+
+fn tells_count(value_type: &Type, column: &serde_json::Value) -> bool {
+    if is_unit(value_type) {
+        return false;
+    }
+    if is_reference(value_type) {
+        return true;
+    }
+    match value_type.named() {
+        ValueType::Object {
+            properties, needed, ..
+        } => column.as_object().is_some_and(|members| {
+            members.iter().any(|(name, member)| {
+                property_at(properties, name)
+                    .is_some_and(|at| counting(&properties[at].1, needed[at], member).is_some())
+            })
+        }),
+        _ => true,
+    }
+}
+
+/// A number as an index; one past any vector where it does not fit.
+pub fn index(number: Nat) -> usize {
+    usize::try_from(number).unwrap_or(usize::MAX)
+}
+
+fn total_of(lengths: &[Nat]) -> Done<usize> {
+    lengths
+        .iter()
+        .try_fold(0usize, |total, &length| {
+            usize::try_from(length)
+                .ok()
+                .and_then(|length| total.checked_add(length))
+        })
+        .map_or_else(|| error("Lengths sum past what a column holds"), Ok)
+}
+
+fn natural_json(value: Nat) -> Done<serde_json::Value> {
+    if let Ok(small) = u64::try_from(value) {
+        return Ok(serde_json::Value::from(small));
+    }
+    let large = value as f64;
+    if large >= 1e21 || crate::util::js::number(large) != value.to_string() {
+        return error("A natural is not an integer below 1e21 that a number holds exactly");
+    }
+    Ok(serde_json::Value::from(large))
+}

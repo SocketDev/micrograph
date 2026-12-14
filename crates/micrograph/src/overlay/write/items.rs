@@ -9,7 +9,7 @@ use crate::util::seeded::{HashMap, HashSet};
 use crate::work::{Done, error};
 
 /// Padded base64 (RFC 4648, section 4) of lowercase hex digits.
-fn hex_base64(hex: &str) -> String {
+pub(crate) fn hex_base64(hex: &str) -> String {
     let bytes: Vec<u8> = hex
         .as_bytes()
         .chunks(2)
