@@ -194,10 +194,11 @@ impl Values {
         self.kinds.len() == 0
     }
 
-    pub(crate) fn first_noncharacter(&self) -> Option<u32> {
+    pub(crate) fn first_noncharacter(&self) -> Option<(&str, u32)> {
+        let found = |text| first_noncharacter(text).map(|point| (text, point));
         (0..self.len() as ValueId).find_map(|value| match self.get(value) {
-            Value::Text(text) => first_noncharacter(text),
-            Value::Object(members) => members.ids().find_map(|(name, _)| first_noncharacter(name)),
+            Value::Text(text) => found(text),
+            Value::Object(members) => members.ids().find_map(|(name, _)| found(name)),
             _ => None,
         })
     }

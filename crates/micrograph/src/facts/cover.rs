@@ -242,7 +242,6 @@ pub(crate) struct Contexts<'d> {
     /// The workspace's members by key, each with the dependencies its groups
     /// reach; none if they reach more than the bound.
     members: Option<Vec<(WordId, Vec<NodeId>)>>,
-    /// How many dependencies the members reach, each member counted apart.
     total: usize,
     /// By dependency, how many of the workspace's members reach it.
     reaching: Vec<u32>,

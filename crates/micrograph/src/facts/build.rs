@@ -587,8 +587,10 @@ impl Builder {
         );
         let (words, word_order) = sorted_words(words, &used.words);
         let (values, value_order) = values.into_canonical(&used.values);
-        if let Some(point) = values.first_noncharacter() {
-            return error(format!("A value has noncharacter U+{point:04X}"));
+        if let Some((text, point)) = values.first_noncharacter() {
+            return error(format!(
+                "Value text {text:?}: has noncharacter U+{point:04X}"
+            ));
         }
         let (dependency_rank, dependency_count) = kept(
             rank_dependencies(dependencies, &define, &word_order),
@@ -1190,7 +1192,7 @@ fn workspace_of(sort: &Sort, number: u32) -> Option<u32> {
     }
 }
 
-/// The workspace, if it is the only one the graph's stated or covered rows name.
+/// None if no workspace or several are named.
 fn named_workspaces(
     predicates: &[Predicate],
     facts: &[(PredicateId, Vec<u32>)],
