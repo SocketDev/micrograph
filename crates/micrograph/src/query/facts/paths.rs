@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use crate::query::counts::Count;
 use crate::query::encode::Writer;
@@ -43,13 +43,14 @@ struct Walked {
     model: Arc<Model>,
     // The owners' sources, each owner's list in turn, then where each list starts.
     owners: Vec<i32>,
-    _owners: Ticket,
     lists: Arc<WalkLists>,
     from: VSort,
     partition: Vec<VSort>,
     // Per owner, its partition's terms.
     partitions: Vec<u32>,
     sources: Vec<i32>,
+    // Counts the lists here, the owners' lists the model holds and what the answer keeps.
+    held: Ticket,
 }
 
 impl Walked {
@@ -63,6 +64,7 @@ impl Walked {
         let engine = run.engine;
         let lists = engine.walk_lists(walk, work)?;
         let width = partition.len();
+        let mut held = work.ticket();
         let mut positions: Vec<i32> = Vec::new();
         let mut partitions: Vec<u32> = Vec::new();
         let mut owners = Lists::default();
@@ -72,37 +74,43 @@ impl Walked {
                 return Ok(());
             };
             if width == 0 {
+                held.room(&mut positions, 1)?;
                 positions.push(position);
                 return Ok(());
             }
             let fresh =
                 partitions.len() < width || partitions[partitions.len() - width..] != row[..width];
             if fresh {
+                held.room(&mut partitions, width)?;
                 partitions.extend_from_slice(&row[..width]);
+                held.room(&mut owners.start, 1)?;
                 owners.start.push(owners.targets.len() as i32);
             }
+            held.room(&mut owners.targets, 1)?;
             owners.targets.push(position);
             Ok(())
         })?;
-        let (mut owned, mut owned_held) = (Vec::new(), work.ticket());
+        let mut owned = Vec::new();
         let model = match width {
             0 => {
                 positions.dedup();
                 engine.model(walk, None, work)?
             }
             _ => {
+                held.room(&mut owners.start, 1)?;
                 owners.start.push(owners.targets.len() as i32);
                 for at in 0..owners.count() {
                     let (from, to) = (owners.start[at] as usize, owners.start[at + 1] as usize);
                     owners.targets[from..to].sort_unstable();
                 }
-                owned_held.add(owners.heap_bytes())?;
+                held.room(&mut owned, owners.targets.len() + owners.start.len())?;
                 owned.extend_from_slice(&owners.targets);
                 owned.extend_from_slice(&owners.start);
                 let count = owners.count();
                 let model = engine.model(walk, Some(owners), work)?;
                 let first = model.size as i32 - count as i32;
-                positions = (first..model.size as i32).collect();
+                held.room(&mut positions, count)?;
+                positions.extend(first..model.size as i32);
                 model
             }
         };
@@ -110,12 +118,12 @@ impl Walked {
             walk,
             model: Arc::new(model),
             owners: owned,
-            _owners: owned_held,
             from: engine.catalog.walks[walk].from.clone(),
             lists,
             partition: partition.to_vec(),
             partitions,
             sources: positions,
+            held,
         })
     }
 
@@ -267,17 +275,16 @@ impl Walked {
         work: &mut Work,
     ) -> Done<Relation> {
         let unresolved = run.engine.unresolved(self.walk, &self.model, work)?;
-        let mut read: Vec<i32> = match within {
-            Some(within) => unresolved
+        let mut held = work.ticket();
+        let mut read: Vec<i32> = Vec::new();
+        held.room(&mut read, unresolved.nodes.len() + unresolved.sources.len())?;
+        read.extend(
+            unresolved
                 .nodes
                 .iter()
                 .copied()
-                .filter(|&node| within.contains(node as u32))
-                .collect(),
-            None => unresolved.nodes.clone(),
-        };
-        let mut held = work.take(read.heap_bytes())?;
-        held.room(&mut read, unresolved.sources.len())?;
+                .filter(|&node| within.is_none_or(|within| within.contains(node as u32))),
+        );
         read.extend_from_slice(&unresolved.sources);
         read.sort_unstable();
         let relation = Relation::build(reading, targets, &read, work)?;
@@ -309,33 +316,46 @@ fn through(run: &Run, within: Option<&Rows>, work: &mut Work) -> Done<Option<Hyb
 }
 
 /// Per package word asked, its dependencies: `deps(x)`.
-fn listers(
-    run: &Run,
-    packages: &Rows,
-    work: &mut Work,
-) -> Done<(Arc<Listers>, Vec<i32>, Vec<i32>)> {
+struct Listed {
+    listers: Arc<Listers>,
+    named: Vec<i32>,
+    targets: Vec<i32>,
+    held: Ticket,
+}
+
+fn listers(run: &Run, packages: &Rows, work: &mut Work) -> Done<Listed> {
     let engine = run.engine;
     let domain = domain(run.engine);
     let index = engine.index(domain.package, &[1, 0], &[], &[], work)?;
     let table = Table::Rows(&index.data, index.width);
+    let mut held = work.ticket();
     let mut listers: Listers = FxHashMap::default();
     let mut named = Vec::new();
     let mut targets = Vec::new();
-    let (words, _held) = packages.column(0, work)?;
+    let (words, _words) = packages.column(0, work)?;
     for word in words {
         let rows = table.range(0, table.len(), 0, word);
         work.steps(rows.len() + 1)?;
         if rows.is_empty() {
             continue;
         }
+        held.room(&mut targets, rows.len())?;
+        targets.extend(rows.clone().map(|row| table.get(row, 1) as i32));
+        held.add(rows.len() * size_of::<i32>())?;
         let deps: Vec<i32> = rows.map(|row| table.get(row, 1) as i32).collect();
-        targets.extend_from_slice(&deps);
+        held.room(&mut listers, 1)?;
         listers.insert(word as i32, deps);
+        held.room(&mut named, 1)?;
         named.push(word as i32);
     }
     targets.sort_unstable();
     targets.dedup();
-    Ok((Arc::new(listers), named, targets))
+    Ok(Listed {
+        listers: Arc::new(listers),
+        named,
+        targets,
+        held,
+    })
 }
 
 /// The package words each dependency names.
@@ -385,8 +405,12 @@ pub fn sources(run: &Run, paths: &PathsValue, work: &mut Work) -> Done<Rows> {
     let relation = walked.relation(run, &targets, within.as_ref(), (Span::Toward, true), work)?;
     let width = paths.partition.len().max(1);
     let mut held = work.ticket();
+    let (sources, _sources) = {
+        let mut held = work.ticket();
+        (relation.sources(&mut held)?, held)
+    };
     let mut data = Vec::new();
-    for position in relation.sources() {
+    for position in sources {
         work.one()?;
         held.room(&mut data, width)?;
         match walked.partition_of(position) {
@@ -415,8 +439,9 @@ pub fn reach(
 ) -> Done<Rows> {
     let engine = run.engine;
     let domain = domain(run.engine);
-    let (_, _, targets) = listers(run, packages, work)?;
+    let Listed { targets, .. } = listers(run, packages, work)?;
     let through = through(run, within, work)?;
+    let mut found_held = work.ticket();
     let mut found: Vec<i32> = Vec::new();
     for walk in std::iter::once(domain.walk).chain(domain.unreached) {
         let lists = engine.walk_lists(walk, work)?;
@@ -439,6 +464,7 @@ pub fn reach(
             true => relation.within(depth, through.as_ref(), work)?,
             false => relation.onward(depth, through.as_ref(), work)?,
         };
+        found_held.room(&mut found, near.len())?;
         found.extend(near);
     }
     let namer = Namer::new(engine, work)?;
@@ -474,9 +500,11 @@ fn every_source(lists: &WalkLists, work: &mut Work) -> Done<Rows> {
 
 /// The domain's source rows with each direct dependency that brings a package in appended.
 pub fn introduced(run: &Run, packages: &Rows, work: &mut Work) -> Done<Rows> {
-    let (walked, relation, _, _) = introductions(run, packages, work)?;
+    let (walked, relation, _) = introductions(run, packages, work)?;
+    let mut held = work.ticket();
     let mut rooted: Vec<(i32, i32)> = Vec::new();
     relation.each_rooted(work, |source, node| {
+        held.room(&mut rooted, 1)?;
         rooted.push((source, node));
         Ok(())
     })?;
@@ -485,19 +513,15 @@ pub fn introduced(run: &Run, packages: &Rows, work: &mut Work) -> Done<Rows> {
 
 /// The domain walk read from every source, its relation to the packages' dependencies, and
 /// per package asked its dependencies.
-fn introductions(
-    run: &Run,
-    packages: &Rows,
-    work: &mut Work,
-) -> Done<(Walked, Relation, Arc<Listers>, Vec<i32>)> {
+fn introductions(run: &Run, packages: &Rows, work: &mut Work) -> Done<(Walked, Relation, Listed)> {
     let engine = run.engine;
     let domain = domain(run.engine);
-    let (listers, named, targets) = listers(run, packages, work)?;
+    let listed = listers(run, packages, work)?;
     let lists = engine.walk_lists(domain.walk, work)?;
     let every = every_source(&lists, work)?;
     let walked = Walked::new(run, domain.walk, &every, &[], work)?;
-    let relation = walked.relation(run, &targets, None, (Span::Toward, true), work)?;
-    Ok((walked, relation, listers, named))
+    let relation = walked.relation(run, &listed.targets, None, (Span::Toward, true), work)?;
+    Ok((walked, relation, listed))
 }
 
 /// The source rows of each read source, with the root node appended.
@@ -930,8 +954,14 @@ fn packaged(
     let packages = run.rows(packages, work)?;
     let sources = run.rows(sources, work)?;
     let within = within.map(|within| run.rows(within, work)).transpose()?;
-    let walked = Walked::new(run, domain(run.engine).walk, &sources, partition, work)?;
-    let (listers, named, targets) = listers(run, &packages, work)?;
+    let mut walked = Walked::new(run, domain(run.engine).walk, &sources, partition, work)?;
+    let Listed {
+        listers,
+        named,
+        targets,
+        held,
+    } = listers(run, &packages, work)?;
+    walked.held.join(held);
     let through = through(run, within.as_deref(), work)?;
     let relation = walked.relation(run, &targets, through.as_ref(), (span, true), work)?;
     Ok(Packaged {
@@ -1198,6 +1228,7 @@ impl Introduced {
             let ranks = self
                 .search
                 .starts_to(&self.relation, targets, &mut held, work)?;
+            held.add(ranks.len() * size_of::<(i32, i32)>())?;
             let starts: Vec<(i32, i32)> = ranks
                 .iter()
                 .map(|&rank| self.rooted[rank as usize].0)
@@ -1253,8 +1284,13 @@ fn introduced_by_package(run: &Run, packages: &RowsPlan, work: &mut Work) -> Don
     let mut sorts: Vec<VSort> = known.columns[..terms].to_vec();
     sorts.push(VSort::Dependency);
     let packages = run.rows(packages, work)?;
-    let (walked, relation, listers, named) = introductions(run, &packages, work)?;
-    let mut held = work.ticket();
+    let (walked, relation, listed) = introductions(run, &packages, work)?;
+    let Listed {
+        listers,
+        named,
+        mut held,
+        ..
+    } = listed;
     let mut rooted: Vec<((i32, i32), u32)> = Vec::new();
     relation.each_rooted(work, |source, node| {
         held.room(&mut rooted, 1)?;
@@ -1481,7 +1517,9 @@ fn explain(
         sources,
     } = packaged(run, (packages, sources, None), Span::Toward, work)?;
     let width = walked.partition.len();
-    let on_path: FxHashSet<i32> = relation.sources().into_iter().collect();
+    let mut on_path_held = work.ticket();
+    let mut on_path = relation.sources(&mut on_path_held)?;
+    on_path.sort_unstable();
     let mut kept = work.ticket();
     let mut data = Vec::new();
     sources.each(work, &mut |row| {
@@ -1489,13 +1527,13 @@ fn explain(
             0 => walked.lists.source_position(row[0]),
             _ => walked.owner(&row[..width]),
         };
-        if position.is_some_and(|position| on_path.contains(&position)) {
+        if position.is_some_and(|position| on_path.binary_search(&position).is_ok()) {
             kept.room(&mut data, row.len())?;
             data.extend_from_slice(row);
         }
         Ok(())
     })?;
-    drop(on_path);
+    drop((on_path, on_path_held));
     if attach.iter().any(|attached| attached.at_node) {
         let states = state_rows(
             &walked,
