@@ -513,7 +513,7 @@ impl Document<'_> {
         let mut contexts: Vec<FxHashMap<i32, i32>> = vec![FxHashMap::default()];
         let mut groups: Vec<i32> = Vec::new();
         let mut stated_groups: Vec<StatedGroup<i32>> = Vec::new();
-        let mut all_declared: Vec<i32> = Vec::new();
+        let mut all_declared: Vec<Vec<i32>> = Vec::new();
         let members = self.targets(workspace, shape.members);
         for &member in members {
             let mut trees = MemberTrees::new(self.records, shape.depends_on, labels);
@@ -558,7 +558,7 @@ impl Document<'_> {
                 .declared_by
                 .as_ref()
                 .map_or(&[][..], |declared| declared.of(workspace, member));
-            all_declared.extend_from_slice(member_declared);
+            all_declared.push(member_declared.to_vec());
             let declared: Vec<u32> = member_declared
                 .iter()
                 .map(|&dependency| {

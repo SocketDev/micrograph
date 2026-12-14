@@ -14,7 +14,8 @@ pub(crate) struct StatedGroup<N> {
 pub(crate) struct Stated<'a, N> {
     pub groups: &'a [StatedGroup<N>],
     pub unreached: &'a [N],
-    pub declared: &'a [N],
+    /// By member, in the order encoded.
+    pub declared: &'a [Vec<N>],
     /// Whether its members' declarations are known, so which dependencies
     /// it lists as unreached can be checked.
     pub listing: bool,
@@ -56,7 +57,7 @@ pub(crate) fn compare<N: Copy + Eq + Hash, E>(
             local(&mut local_of, dependency, &mut recorded);
         }
     }
-    let declared = stated.declared.iter().filter(|_| stated.listing);
+    let declared = stated.declared.iter().flatten().filter(|_| stated.listing);
     for &dependency in stated.unreached.iter().chain(declared) {
         local(&mut local_of, dependency, &mut recorded);
     }
@@ -144,8 +145,7 @@ pub(crate) fn compare<N: Copy + Eq + Hash, E>(
         .find(|&&(_, dependency)| !listed.contains(&of_encoding(dependency)));
     Ok(unlisted.map(|&(member, dependency)| {
         let wanted = of_encoding(dependency);
-        let node = stated
-            .declared
+        let node = stated.declared[member]
             .iter()
             .chain(&recorded)
             .find(|&&node| of_document(node) == wanted);

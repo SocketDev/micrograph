@@ -60,7 +60,7 @@ fn form_break(
     let mut encoder = Workspace::new(FLAGS);
     let mut contexts = Contexts::new();
     let mut groups: Vec<NodeId> = Vec::new();
-    let mut all_declared: Vec<NodeId> = Vec::new();
+    let mut all_declared: Vec<Vec<NodeId>> = Vec::new();
     let keys = facts.keys(&[GROUP, DECLARED_AT]);
     for &key in &keys {
         let mut trees = MemberTrees::new(defined, labels, None);
@@ -83,13 +83,14 @@ fn form_break(
             groups.push(group);
         }
         let mut declared: Vec<u32> = Vec::new();
+        let mut member_declared: Vec<NodeId> = Vec::new();
         let mut last = None;
         for &dependency in facts.declared(key) {
             if last == Some(dependency) {
                 continue;
             }
             last = Some(dependency);
-            all_declared.push(dependency);
+            member_declared.push(dependency);
             let context = member_contexts
                 .iter()
                 .copied()
@@ -97,6 +98,7 @@ fn form_break(
             declared.push(trees.position(context.unwrap_or(0), dependency));
         }
         encoder.add_member(&trees.graph(&contexts, work)?, &directs, &declared, &[]);
+        all_declared.push(member_declared);
     }
     let mut unread = MemberTrees::new(defined, labels, None);
     let unreached = facts.unreached();
