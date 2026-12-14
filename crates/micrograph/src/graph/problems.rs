@@ -1,12 +1,11 @@
 use crate::graph::document::{Document, NodeProblem, Problem, Read, read_document};
 use crate::graph::layout::Layout;
-use crate::graph::nodes::{Alike, list_break, node_breaks};
+use crate::graph::nodes::{list_break, node_breaks};
 use crate::graph::records::Records;
+use crate::graph::shared::alike_ranks;
 use crate::graph::unknown::UnknownParts;
 use crate::graph::within::reached_within_breaks;
-use crate::spec::{Arity, Spec};
-use crate::util::interner::Symbol;
-use crate::util::refine::{Rankable, rank_in_order};
+use crate::spec::Spec;
 use crate::work::Done;
 
 /// The spec's rules on a document's graph records; overlays are the host's.
@@ -91,7 +90,7 @@ fn core_of(spec: &Spec, read: Read) -> Done<Core> {
     empty.sort_unstable();
     let mut empty = empty.into_iter().peekable();
     for &at in &present {
-        for rule in node_breaks(spec, &records, at, Alike::Break) {
+        for rule in node_breaks(spec, &records, at, None) {
             problems.push(NodeProblem::at(
                 &rule.rule,
                 at as usize,
@@ -177,36 +176,7 @@ fn core_of(spec: &Spec, read: Read) -> Done<Core> {
         }
     }
 
-    let mut index_of = vec![-1i32; size];
-    for (index, &at) in present.iter().enumerate() {
-        index_of[at as usize] = index as i32;
-    }
-    let mut nodes = Rankable::new();
-    for &at in &present {
-        for (slot, declared) in form_of(at).slots.iter().enumerate() {
-            for &to in records.list(at, slot) {
-                nodes.target(index_of[to as usize]);
-            }
-            nodes.end_list(declared.arity != Arity::Set);
-        }
-        nodes.end_node();
-    }
-    let label = |index: u32| {
-        let at = present[index as usize];
-        let strings = records.strings_of(at).iter();
-        (
-            records.kind_of(at),
-            records.form_of(at),
-            strings.map(|string| string.map(Symbol::first_seen)),
-        )
-    };
-    // W8 reads only which records share a rank, so any order of labels will do.
-    let ranks = rank_in_order(&nodes, |a, b| {
-        let ((kind, form, strings), (other_kind, other_form, other_strings)) = (label(a), label(b));
-        (kind, form)
-            .cmp(&(other_kind, other_form))
-            .then_with(|| strings.cmp(other_strings))
-    });
+    let ranks = alike_ranks(spec, &records, &present);
     let mut first_of_class = vec![-1i32; present.len()];
     for (index, rank) in ranks.into_iter().enumerate() {
         let at = present[index];

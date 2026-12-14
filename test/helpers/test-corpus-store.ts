@@ -279,6 +279,32 @@ const SELF_DEPENDENCY = microSBOMText([
   { type: 'producer', tool: 'npm', workspaces: [4] },
 ])
 
+const CYCLIC_IDS = ['pkg:npm/a@1', 'pkg:npm/b@1', 'pkg:npm/c@1'].map(id => ({ type: 'package', id }))
+
+function cyclicApp(dependencies: unknown[], groups: unknown[]): unknown[] {
+  const member = CYCLIC_IDS.length + dependencies.length + groups.length
+  return [
+    ...CYCLIC_IDS,
+    ...dependencies,
+    ...groups,
+    { type: 'member', key: 'app', dependencyGroups: groups.map((_, at) => member - groups.length + at) },
+    { type: 'workspace', root: member, members: [member] },
+    { type: 'producer', tool: 'npm', workspaces: [member + 1] },
+  ]
+}
+
+function cyclicDep(pkg: number, ...dependsOn: number[]): unknown {
+  return dependsOn.length ? { type: 'dependency', package: pkg, dependsOn } : { type: 'dependency', package: pkg }
+}
+
+function cyclicGroup(name: string, ...direct: number[]): { type: string; name: string; direct: number[] } {
+  return { type: 'dependencyGroup', name, direct }
+}
+
+// Two groups of one name, alike only through their self-loops: merged, W3d holds.
+const ALIKE_CYCLIC_GROUPS = cyclicApp([cyclicDep(0, 3), cyclicDep(0, 4)], [cyclicGroup('main', 3), cyclicGroup('main', 4)])
+const ALIKE_CYCLIC_GROUPS_MERGED = cyclicApp([cyclicDep(0, 3)], [cyclicGroup('main', 3)])
+
 function refusedLoads(): { name: string; text: string }[] {
   const records = reactorRecords()
   const laid = laidOut(MICRO_SBOM_SPEC, records)
@@ -413,6 +439,12 @@ export async function storeCases(): Promise<StoreCase[]> {
   await add('self-dependency-loaded', 'micro-sbom', [{ load: SELF_DEPENDENCY }], await addedAnswer('micro-sbom', SELF_DEPENDENCY))
   await add('loaded-unnumbered-dependency', 'micro-sbom', [{ load: microSBOMText(UNNUMBERED) }], refused)
   await add('added-alike-groups', 'micro-sbom', [{ documents: [microSBOMText(ALIKE_GROUPS)] }])
+  await add(
+    'added-alike-cyclic-groups',
+    'micro-sbom',
+    [{ documents: [microSBOMText(ALIKE_CYCLIC_GROUPS)] }],
+    await addedAnswer('micro-sbom', microSBOMText(ALIKE_CYCLIC_GROUPS_MERGED)),
+  )
   const reactor = await addedAnswer('micro-sbom', REACTOR)
   await add(
     'loaded-takes-a-cycle',

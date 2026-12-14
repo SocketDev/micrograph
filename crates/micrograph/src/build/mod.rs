@@ -7,7 +7,7 @@ use hashbrown::hash_table::Entry;
 use rustc_hash::FxHashSet;
 
 use crate::graph::layout::Layout;
-use crate::graph::nodes::{Alike, copy_rows, list_break, node_breaks, same_rows, slots_of};
+use crate::graph::nodes::{copy_rows, list_break, node_breaks, same_rows, slots_of};
 use crate::graph::records::{Records, read_records};
 use crate::spec::{Arity, Slot, Spec};
 use crate::util::bytes::{HeapBytes, shared_bytes, table_bytes};
@@ -287,7 +287,7 @@ impl Builder {
     }
 
     fn builder_break(&self, node: i32) -> Option<Fail> {
-        node_breaks(&self.spec, &self.rows, node, Alike::Merge)
+        node_breaks(&self.spec, &self.rows, node, None)
             .find(|rule| rule.builder)
             .map(|rule| Fail::Record {
                 rule: rule.rule.clone(),

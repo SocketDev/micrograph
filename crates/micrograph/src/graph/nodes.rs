@@ -58,21 +58,11 @@ pub(crate) fn copy_rows(
     Ok(copied)
 }
 
-/// How `distinctByUnlessAlike` takes two alike targets of one name: a reader
-/// merges them, a validator reports W8 and the rule both.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Alike {
-    Merge,
-    Break,
-}
+/// Whether two nodes are one under §5, so `distinctByUnlessAlike` takes
+/// them as one target; `None` where records are merged, so no two are.
+pub type Alike<'a> = Option<&'a dyn Fn(i32, i32) -> bool>;
 
-pub fn node_broken(
-    spec: &Spec,
-    records: &Records,
-    node: i32,
-    check: NodeCheck,
-    alike: Alike,
-) -> bool {
+pub fn node_broken(records: &Records, node: i32, check: NodeCheck, alike: Alike) -> bool {
     let first = |node: i32, slot: usize| records.list(node, slot).first().copied();
     match check {
         NodeCheck::NonEmpty { slot } => records.list(node, slot).is_empty(),
@@ -92,8 +82,7 @@ pub fn node_broken(
             let mut named = FxHashMap::default();
             records.list(node, slot).iter().any(|&target| {
                 let first = *named.entry(records.symbol(target, field)).or_insert(target);
-                first != target
-                    && (alike == Alike::Break || !same_rows(spec, records, first, target))
+                first != target && !alike.is_some_and(|same| same(first, target))
             })
         }
         NodeCheck::FunctionalPairs { slot, from, to } => {
@@ -125,7 +114,7 @@ pub fn node_breaks<'s>(
         .map_or(&[][..], Vec::as_slice);
     rules
         .iter()
-        .filter(move |rule| node_broken(spec, records, node, rule.check, alike))
+        .filter(move |rule| node_broken(records, node, rule.check, alike))
 }
 
 /// The first list of the node's form that is out of order or repeats an entry.
