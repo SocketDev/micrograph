@@ -189,7 +189,7 @@ fn graphs_hold_sets_and_number_workspaces_by_their_facts() {
     assert_eq!(again.workspace(), 2);
     let document = builder.finish(&mut unmetered()).unwrap();
     let graph = document.graph(0);
-    assert_eq!(graph.workspaces(), 3);
+    assert_eq!(graph.workspaces(), 2);
     let members = graph.relation(MEMBER).unwrap();
     assert_eq!(members.len(), 1);
     let roots = graph.relation(ROOT).unwrap();
@@ -386,8 +386,8 @@ fn numbering_maps_what_was_staged() {
         .state(MEMBER, &[Term::Workspace(earlier), Term::Word(key)])
         .unwrap();
     let (document, numbering) = builder.finish_numbered(&mut unmetered()).unwrap();
-    assert_eq!(numbering.graphs, [0]);
-    assert_eq!(numbering.workspaces, [vec![1, 0]]);
+    assert_eq!(numbering.graphs, [Some(0)]);
+    assert_eq!(numbering.workspaces, [vec![Some(1), Some(0)]]);
     assert_eq!(numbering.nodes, [Some(1), Some(0), Some(2)]);
     assert_eq!(document.dependencies(), 2);
     let _ = (a, b);
@@ -1160,4 +1160,46 @@ fn a_long_ring_shares_down_to_its_two_packages() {
     let document = stated(&records, &(0..count).collect::<Vec<_>>());
     assert_eq!(document.dependencies(), 2);
     assert_eq!(rows(&document, DEPENDS_ON), [[0, 1], [1, 0]]);
+}
+
+#[test]
+fn what_no_fact_names_changes_no_bytes() {
+    let staged = |unnamed: usize| {
+        let mut builder = Builder::new(&mut unmetered());
+        for _ in 0..unnamed {
+            builder.dependency().unwrap();
+            builder.group().unwrap();
+            builder.graph();
+        }
+        let a = package(&mut builder, "a");
+        let key = builder.word("m").unwrap();
+        let mut graph = builder.graph();
+        for _ in 0..unnamed {
+            graph.workspace();
+        }
+        let workspace = graph.workspace();
+        for _ in 0..unnamed {
+            graph.workspace();
+        }
+        graph
+            .state(MEMBER, &[Term::Workspace(workspace), Term::Word(key)])
+            .unwrap();
+        graph
+            .state(UNREACHED, &[Term::Workspace(workspace), Term::Node(a)])
+            .unwrap();
+        text_of(&builder.finish(&mut unmetered()).unwrap())
+    };
+    let text = staged(0);
+    assert_eq!(staged(1), text);
+    assert_eq!(staged(3), text);
+    let mut builder = Builder::new(&mut unmetered());
+    let a = package(&mut builder, "a");
+    let key = builder.word("m").unwrap();
+    let graph = builder.graph().at();
+    builder.raw(Some(graph), MEMBER, &[7, key.id()]).unwrap();
+    let BNode::Dependency(a) = a else {
+        unreachable!("a dependency")
+    };
+    builder.raw(Some(graph), UNREACHED, &[7, a]).unwrap();
+    assert_eq!(text_of(&builder.finish(&mut unmetered()).unwrap()), text);
 }
