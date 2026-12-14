@@ -1,9 +1,9 @@
 import { graphCoreProblems } from '../../src/graph/graph-validate.js'
 import { corpusSpec } from './test-corpus.js'
-import { example } from './test-domain.js'
 import { documentText } from './test-query.js'
 import { laidOut } from './test-record-list.js'
 import { atlasList, changedAtlas } from './test-atlas-docs.js'
+import { RECORD_EXAMPLE } from './test-record-example.js'
 
 import type { GraphProblem } from '../../src/graph/graph-validate.js'
 import type { GraphSpec } from '../../src/graph/graph-spec.js'
@@ -156,7 +156,7 @@ function atlasCasesOf(
 }
 
 function microSBOMCases(): Omit<CoreCase, 'spec' | 'from'>[] {
-  const { spec, version, k, ...rest }: Doc = JSON.parse(example('micro-sbom.md'))
+  const { spec, version, k, ...rest }: Doc = JSON.parse(RECORD_EXAMPLE)
   const doc = { spec, version, k, ...rest }
   const layout = (detail: string) => [{ rule: 'W11', detail }]
   const ranked = (d: Doc[], direct: number): Doc => ({

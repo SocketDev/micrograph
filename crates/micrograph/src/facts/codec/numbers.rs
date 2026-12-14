@@ -6,6 +6,7 @@ pub type Nat = u128;
 const FINAL: &[u8; 32] = b"0123456789abcdefghijklmnopqrstuv";
 const MORE: &[u8; 56] = b"wxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-!#$%'()*+,/:;=?@[]^`{|}~";
 const REPEAT: u8 = b'.';
+pub const POSITIONS: char = '&';
 
 const NO_DIGIT: u8 = u8::MAX;
 
@@ -97,76 +98,126 @@ pub fn numbers_json(values: &[Nat], out: &mut String) {
 }
 
 pub fn read_numbers(value: &serde_json::Value, ticket: &mut Ticket) -> Done<Vec<Nat>> {
-    let mut out: Vec<Nat> = Vec::new();
     match value {
-        serde_json::Value::String(text) => {
-            let (base, more) = (FINAL.len() as Nat, MORE.len() as Nat);
-            let (mut rest, mut count, mut offset, mut repeat) = (0 as Nat, 0u32, 0 as Nat, false);
-            for byte in text.bytes() {
-                if byte == REPEAT && !repeat && count == 0 && !out.is_empty() {
-                    repeat = true;
-                    continue;
-                }
-                let Some((last, digit)) = digit_of(byte) else {
-                    return error(format!("{:?} is no numeral digit", byte as char));
-                };
-                if last {
-                    let Some(number) = rest
-                        .checked_mul(base)
-                        .and_then(|rest| rest.checked_add(digit as Nat))
-                        .and_then(|rest| rest.checked_add(offset))
+        serde_json::Value::String(text) => parse(text, ticket),
+        _ => error("Numbers are not in their form"),
+    }
+}
+
+/// Numbers, and whether they are marked as positions.
+pub fn read_marked(value: &serde_json::Value, ticket: &mut Ticket) -> Done<(bool, Vec<Nat>)> {
+    match value {
+        serde_json::Value::String(text) => match text.strip_prefix(POSITIONS) {
+            Some(rest) => Ok((true, parse(rest, ticket)?)),
+            None => Ok((false, parse(text, ticket)?)),
+        },
+        _ => error("Numbers are not in their form"),
+    }
+}
+
+/// A numeral's digits so far.
+#[derive(Default)]
+struct Numeral {
+    rest: Nat,
+    count: u32,
+    offset: Nat,
+}
+
+impl Numeral {
+    /// The numeral's value once `digit` ends it.
+    fn digit(&mut self, last: bool, digit: u8) -> Done<Option<Nat>> {
+        let (base, more) = (FINAL.len() as Nat, MORE.len() as Nat);
+        if last {
+            let Some(number) = self
+                .rest
+                .checked_mul(base)
+                .and_then(|rest| rest.checked_add(digit as Nat))
+                .and_then(|rest| rest.checked_add(self.offset))
+            else {
+                return error("A numeral is too large");
+            };
+            *self = Numeral::default();
+            return Ok(Some(number));
+        }
+        let Some(next) = more
+            .checked_pow(self.count)
+            .and_then(|power| base.checked_mul(power))
+            .and_then(|step| self.offset.checked_add(step))
+            .zip(
+                self.rest
+                    .checked_mul(more)
+                    .and_then(|rest| rest.checked_add(digit as Nat)),
+            )
+        else {
+            return error("A numeral is too large");
+        };
+        (self.offset, self.rest) = next;
+        self.count += 1;
+        Ok(None)
+    }
+}
+
+/// How many numbers `text` holds, runs charged to `ticket`; what it cannot
+/// read is left to `parse` to refuse.
+fn count(text: &str, ticket: &mut Ticket) -> Done<usize> {
+    let mut total = 0usize;
+    let mut run: Option<Numeral> = None;
+    for byte in text.bytes() {
+        if byte == REPEAT {
+            run = Some(Numeral::default());
+            continue;
+        }
+        let Some((last, digit)) = digit_of(byte) else {
+            break;
+        };
+        match &mut run {
+            None => total += usize::from(last),
+            Some(numeral) => {
+                if let Some(more) = numeral.digit(last, digit)? {
+                    let Some(bytes) = usize::try_from(more)
+                        .ok()
+                        .and_then(|more| more.checked_mul(size_of::<Nat>()))
                     else {
-                        return too_large();
+                        return error("A run is too long");
                     };
-                    if repeat {
-                        run(&mut out, number, ticket)?;
-                        repeat = false;
-                    } else {
-                        out.push(number);
-                    }
-                    (rest, count, offset) = (0, 0, 0);
-                } else {
-                    let Some(next) = more
-                        .checked_pow(count)
-                        .and_then(|power| base.checked_mul(power))
-                        .and_then(|step| offset.checked_add(step))
-                        .zip(
-                            rest.checked_mul(more)
-                                .and_then(|rest| rest.checked_add(digit as Nat)),
-                        )
-                    else {
-                        return too_large();
-                    };
-                    (offset, rest) = next;
-                    count += 1;
+                    ticket.add(bytes)?;
+                    total = total.saturating_add(bytes / size_of::<Nat>());
+                    run = None;
                 }
-            }
-            if count > 0 || repeat {
-                return error("Numbers end inside a numeral");
             }
         }
-        _ => return error("Numbers are not in their form"),
+    }
+    Ok(total)
+}
+
+fn parse(text: &str, ticket: &mut Ticket) -> Done<Vec<Nat>> {
+    let mut out: Vec<Nat> = Vec::with_capacity(count(text, ticket)?);
+    let mut numeral = Numeral::default();
+    let mut repeat = false;
+    for byte in text.bytes() {
+        if byte == REPEAT && !repeat && numeral.count == 0 && !out.is_empty() {
+            repeat = true;
+            continue;
+        }
+        let Some((last, digit)) = digit_of(byte) else {
+            return error(format!("{:?} is no numeral digit", byte as char));
+        };
+        if let Some(number) = numeral.digit(last, digit)? {
+            if repeat {
+                let Some(&previous) = out.last() else {
+                    return error("A run follows no number");
+                };
+                out.extend(std::iter::repeat_n(previous, number as usize));
+                repeat = false;
+            } else {
+                out.push(number);
+            }
+        }
+    }
+    if numeral.count > 0 || repeat {
+        return error("Numbers end inside a numeral");
     }
     Ok(out)
-}
-
-fn too_large() -> Done<Vec<Nat>> {
-    error("A numeral is too large")
-}
-
-fn run(out: &mut Vec<Nat>, more: Nat, ticket: &mut Ticket) -> Done<()> {
-    let Some(&previous) = out.last() else {
-        return error("A run follows no number");
-    };
-    let Ok(more) = usize::try_from(more) else {
-        return error("A run is too long");
-    };
-    let Some(bytes) = more.checked_mul(size_of::<Nat>()) else {
-        return error("A run is too long");
-    };
-    ticket.add(bytes)?;
-    out.extend(std::iter::repeat_n(previous, more));
-    Ok(())
 }
 
 pub fn tuples_to_numbers(rows: &[Vec<Nat>], width: usize) -> Vec<Nat> {

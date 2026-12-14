@@ -474,8 +474,8 @@ fn built_ins_cover_the_three_registries() {
     let builder = Builder::new(&mut unmetered());
     let names: Vec<&str> = builder.predicates().iter().map(|p| &*p.name).collect();
     assert_eq!(
-        names[crate::facts::predicates::PRODUCER as usize],
-        "producer"
+        names[crate::facts::predicates::GENERATED_BY as usize],
+        "generatedBy"
     );
     assert_eq!(
         names[crate::facts::predicates::DECLARED_AT as usize],

@@ -5,9 +5,14 @@ use crate::facts::codec::layout::{
     CONTEXTS, column_json, context, has_value, is_reference, is_table_kind, is_unit, keys,
     named_tables, same_context, table_key, type_name,
 };
-use crate::facts::codec::numbers::{Nat, numbers_json, tuples_to_numbers};
+use crate::facts::codec::numbers::{
+    Nat, POSITIONS, numbers_json, tuples_to_numbers, write_numbers,
+};
+use crate::facts::codec::positions::{Universes, positional};
+use crate::facts::cover::Reach;
+use crate::facts::predicates::{GROUP, PACKAGE, UNREACHED, structural};
 
-use crate::facts::model::{Document, Place, Predicate, PredicateId, Sort, Stored, ValueId};
+use crate::facts::model::{Document, Place, Predicate, PredicateId, Sort, Stored, Tuples, ValueId};
 use crate::facts::value::{Value, Values};
 use crate::overlay::json::write_string;
 use crate::overlay::ordered::Json;
@@ -322,7 +327,8 @@ pub fn text(document: &Document) -> Done<String> {
     }
     let relation_text = |writing: &mut Writing,
                          planned: &Planned,
-                         shared: Option<(usize, &[Vec<Nat>])>|
+                         shared: Option<(usize, &[Vec<Nat>])>,
+                         universes: Option<&mut Universes<Tuples>>|
      -> String {
         let mut text = String::new();
         let sorted = sorted_rows(document, planned, &|table, value| {
@@ -344,8 +350,12 @@ pub fn text(document: &Document) -> Done<String> {
                 None => row.numbers.clone(),
             })
             .collect();
-        let width = rows[0].len();
-        let numbers = tuples_to_numbers(&rows, width);
+        let numbers = match universes {
+            Some(universes) if shared.is_none() && !structural(planned.predicate) => {
+                numbers_of(&rows, context(declared), universes, document.dependencies)
+            }
+            _ => full_numbers(&rows),
+        };
         let inline: Vec<usize> = planned
             .codings
             .iter()
@@ -361,15 +371,14 @@ pub fn text(document: &Document) -> Done<String> {
             .map(|(column, _)| column)
             .collect();
         if shared.is_none() && inline.is_empty() {
-            numbers_json(&numbers, &mut text);
-            return text;
+            return numbers;
         }
         text.push('[');
         if let Some((list, _)) = shared {
             text.push_str(&list.to_string());
             text.push(',');
         }
-        numbers_json(&numbers, &mut text);
+        text.push_str(&numbers);
         if !inline.is_empty() {
             for &column in &value_columns {
                 text.push(',');
@@ -396,7 +405,7 @@ pub fn text(document: &Document) -> Done<String> {
         .map(|planned| {
             (
                 key[planned.predicate as usize].clone().expect("a key"),
-                relation_text(&mut writing, planned, None),
+                relation_text(&mut writing, planned, None, None),
             )
         })
         .collect();
@@ -404,7 +413,23 @@ pub fn text(document: &Document) -> Done<String> {
     write_members(&define_texts, &mut out);
     out.push_str("},\"g\":[");
     let mut graph_texts: Vec<String> = Vec::with_capacity(graphs.len());
+    let mut universes = Universes::new(
+        Reach::indexed(&document.define, document.dependencies),
+        document.define[PACKAGE as usize].all(),
+        Vec::new(),
+    );
     for planned in &graphs {
+        let relation_of = |predicate: PredicateId| -> Stored {
+            planned
+                .iter()
+                .find(|relation| relation.predicate == predicate)
+                .map(|relation| Stored {
+                    len: relation.relation.len,
+                    columns: relation.relation.columns.clone(),
+                })
+                .unwrap_or_default()
+        };
+        universes.graph(relation_of(GROUP), relation_of(UNREACHED));
         let mut by_key: Vec<usize> = (0..planned.len()).collect();
         by_key.sort_by(|&x, &y| {
             compare_code_units(
@@ -433,6 +458,7 @@ pub fn text(document: &Document) -> Done<String> {
         }
         signatures.retain(|(_, members)| members.len() > 1);
         let mut lists: Vec<Vec<Vec<Nat>>> = Vec::new();
+        let mut list_sorts: Vec<&[Sort]> = Vec::new();
         let mut list_of: Vec<Option<usize>> = vec![None; planned.len()];
         for (context, members) in &signatures {
             let mut contexts: Vec<Vec<Nat>> = Vec::new();
@@ -449,36 +475,58 @@ pub fn text(document: &Document) -> Done<String> {
             contexts.sort();
             contexts.dedup();
             lists.push(contexts);
+            list_sorts.push(context);
         }
-        let mut members: Vec<(String, String)> = planned
+        let mut members: Vec<(Option<PredicateId>, String, String)> = planned
             .iter()
             .enumerate()
             .map(|(at, relation)| {
                 let shared = list_of[at].map(|list| (list, lists[list].as_slice()));
                 (
+                    structural(relation.predicate).then_some(relation.predicate),
                     key[relation.predicate as usize].clone().expect("a key"),
-                    relation_text(&mut writing, relation, shared),
+                    relation_text(&mut writing, relation, shared, Some(&mut universes)),
                 )
             })
             .collect();
-        members.sort_by(|x, y| compare_code_units(&x.0, &y.0));
+        members.sort_by(|x, y| {
+            x.0.is_none()
+                .cmp(&y.0.is_none())
+                .then(x.0.cmp(&y.0))
+                .then_with(|| compare_code_units(&x.1, &y.1))
+        });
+        let split = members.partition_point(|(spec, _, _)| spec.is_some());
+        let members: Vec<(String, String)> = members
+            .into_iter()
+            .map(|(_, key, text)| (key, text))
+            .collect();
         let mut text = String::from("{");
+        write_members(&members[..split], &mut text);
         if !lists.is_empty() {
+            if split > 0 {
+                text.push(',');
+            }
             write_string(CONTEXTS, &mut text);
             text.push_str(":[");
-            for (at, contexts) in lists.iter().enumerate() {
+            for (at, (contexts, sorts)) in lists.iter().zip(&list_sorts).enumerate() {
                 if at > 0 {
                     text.push(',');
                 }
-                let width = contexts.first().map_or(0, Vec::len);
-                numbers_json(&tuples_to_numbers(contexts, width), &mut text);
+                text.push_str(&numbers_of(
+                    contexts,
+                    sorts,
+                    &mut universes,
+                    document.dependencies,
+                ));
             }
             text.push(']');
-            if !members.is_empty() {
+        }
+        if split < members.len() {
+            if split > 0 || !lists.is_empty() {
                 text.push(',');
             }
+            write_members(&members[split..], &mut text);
         }
-        write_members(&members, &mut text);
         text.push('}');
         graph_texts.push(text);
     }
@@ -487,6 +535,54 @@ pub fn text(document: &Document) -> Done<String> {
     out.push_str(&graph_texts.join(","));
     out.push_str("]}");
     Ok(out)
+}
+
+/// `rows` as a `Numbers` string, the positional column of their leading
+/// `sorts` as positions where every value is in its universe and that is shorter.
+fn numbers_of(
+    rows: &[Vec<Nat>],
+    sorts: &[Sort],
+    universes: &mut Universes<Tuples>,
+    dependencies: u32,
+) -> String {
+    let full = full_numbers(rows);
+    let Some((column, universe)) = positional(sorts) else {
+        return full;
+    };
+    let mut tuple: Vec<u32> = Vec::with_capacity(column);
+    let mut positioned: Vec<Vec<Nat>> = Vec::with_capacity(rows.len());
+    for row in rows {
+        tuple.clear();
+        tuple.extend(
+            sorts[..column]
+                .iter()
+                .zip(row)
+                .map(|(sort, &number)| match sort {
+                    Sort::Group => dependencies + number as u32,
+                    _ => number as u32,
+                }),
+        );
+        let within = universes.of(universe, &tuple);
+        let Ok(position) = within.binary_search(&(row[column] as u32)) else {
+            return full;
+        };
+        let mut row = row.clone();
+        row[column] = position as Nat;
+        positioned.push(row);
+    }
+    let width = rows[0].len();
+    let mut text = String::from('"');
+    text.push(POSITIONS);
+    write_numbers(&tuples_to_numbers(&positioned, width), &mut text);
+    text.push('"');
+    if text.len() < full.len() { text } else { full }
+}
+
+fn full_numbers(rows: &[Vec<Nat>]) -> String {
+    let width = rows.first().map_or(0, Vec::len);
+    let mut text = String::new();
+    numbers_json(&tuples_to_numbers(rows, width), &mut text);
+    text
 }
 
 fn write_members(members: &[(String, String)], out: &mut String) {

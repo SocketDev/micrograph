@@ -4,9 +4,10 @@ import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
 import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
 import { MICRO_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
 import { GraphQueryEngine, Q, collectGraphQuery } from '../../src/query/graph-query.js'
-import { FAILUREACCESS, example } from '../helpers/test-domain.js'
+import { FAILUREACCESS } from '../helpers/test-domain.js'
 import { NATIVE, documentText, listedResult, listedValue, queryEngine } from '../helpers/test-query.js'
 import { dependencyLayers, identity, microSBOMOf, randomModules } from '../helpers/test-utils.js'
+import { RECORD_EXAMPLE } from '../helpers/test-record-example.js'
 
 import type { NativeCursor, NativeEngine, NativeEngineBytes, NativeOverlayValues, NativeSpec } from '../../src/query/graph-query-native.js'
 import type {
@@ -109,7 +110,7 @@ function bytesOf(item: unknown): number {
 }
 
 async function explaining(): Promise<GraphQueryEngine> {
-  const text = example('micro-sbom.md')
+  const text = RECORD_EXAMPLE
   const doc = JSON.parse(text)
   const overlays = await MicroSBOMOverlays.load(text, identity, MICRO_SBOM_OVERLAYS)
   return queryEngine(MICRO_SBOM_SPEC, doc, { overlays })

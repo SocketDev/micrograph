@@ -5,11 +5,12 @@ import { type GraphOverlayView, Q } from '../../src/query/graph-query.js'
 import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
 import { MICRO_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
 import { ATLAS, atlas } from '../helpers/test-atlas-docs.js'
-import { FAILUREACCESS, dependenciesOf, example as exampleText, exampleDoc } from '../helpers/test-domain.js'
+import { FAILUREACCESS, dependenciesOf, exampleDoc } from '../helpers/test-domain.js'
 import { referencePaths } from '../helpers/test-paths-reference.js'
 import { queryEngine, queryPaths, refusal, valueOf } from '../helpers/test-query.js'
 import { identity, randomModules } from '../helpers/test-utils.js'
 import { type ReferenceWalk, fieldsAt, groupWalk, withUnresolved } from '../helpers/test-walk-reference.js'
+import { RECORD_EXAMPLE } from '../helpers/test-record-example.js'
 
 import type { GraphStateAttribution, NodesExpr } from '../../src/query/graph-query.js'
 import type { GraphOverlaySpec } from '../../src/overlay/overlay-registry.js'
@@ -17,7 +18,7 @@ import type { GraphOverlaySpec } from '../../src/overlay/overlay-registry.js'
 const PACKAGE = Q.nodes('package', 'id', FAILUREACCESS)
 
 async function example() {
-  const text = exampleText('micro-sbom.md')
+  const text = RECORD_EXAMPLE
   const doc = JSON.parse(text)
   const overlays = await MicroSBOMOverlays.load(text, identity, MICRO_SBOM_OVERLAYS)
   return queryEngine(MICRO_SBOM_SPEC, doc, { overlays })

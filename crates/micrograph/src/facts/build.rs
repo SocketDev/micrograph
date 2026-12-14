@@ -390,6 +390,15 @@ impl Builder {
         &mut self.values
     }
 
+    /// `define`'s rows of `predicate`, taken until `restore_define`.
+    pub(crate) fn take_define(&mut self, predicate: PredicateId) -> Vec<u32> {
+        std::mem::take(&mut self.define[predicate as usize])
+    }
+
+    pub(crate) fn restore_define(&mut self, predicate: PredicateId, rows: Vec<u32>) {
+        self.define[predicate as usize] = rows;
+    }
+
     pub(crate) fn raw(
         &mut self,
         graph: Option<u32>,

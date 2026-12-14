@@ -496,17 +496,18 @@ impl PartialEq for Tuples<'_> {
 }
 
 impl Rows for Tuples<'_> {
+    fn len(&self) -> usize {
+        if self.width() == 0 { 0 } else { self.len }
+    }
+
     fn at(&self, column: usize, row: usize) -> u32 {
         self.column(column).get(row)
     }
 
-    fn rows_of(&self, first: u32) -> Range<usize> {
-        if self.width() == 0 {
-            return 0..0;
-        }
-        let column = self.column(0);
-        column.partition_point(0..self.len, |x| x < first)
-            ..column.partition_point(0..self.len, |x| x <= first)
+    fn find(&self, column: usize, rows: Range<usize>, value: u32) -> Range<usize> {
+        let column = self.column(column);
+        column.partition_point(rows.clone(), |x| x < value)
+            ..column.partition_point(rows, |x| x <= value)
     }
 }
 

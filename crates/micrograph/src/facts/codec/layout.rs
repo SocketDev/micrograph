@@ -1,4 +1,4 @@
-use crate::facts::model::{Predicate, Sort};
+use crate::facts::model::{Predicate, PredicateId, Sort};
 use crate::overlay::ordered::Json;
 use crate::overlay::types::{Type, ValueType, named_types, same_type};
 use crate::util::seeded::HashMap;
@@ -7,6 +7,10 @@ use crate::work::{Done, error};
 const DEFINE_KEYS: [&str; 8] = ["p", "m", "d", "n", "i", "r", "u", "c"];
 const GRAPH_KEYS: [&str; 8] = ["t", "s", "n", "m", "r", "p", "g", "e"];
 pub const CONTEXTS: &str = "#";
+
+pub fn define_key(predicate: PredicateId) -> &'static str {
+    DEFINE_KEYS[predicate as usize]
+}
 
 /// The built-ins' keys, then the declared predicates': a spec predicate's
 /// letter, a built-in's name, a declared predicate's name or, where a

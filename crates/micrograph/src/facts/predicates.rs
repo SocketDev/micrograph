@@ -20,7 +20,7 @@ pub const ROOT: PredicateId = 12;
 pub const MEMBER_PACKAGE: PredicateId = 13;
 pub const GROUP: PredicateId = 14;
 pub const UNREACHED: PredicateId = 15;
-pub const PRODUCER: PredicateId = 16;
+pub const GENERATED_BY: PredicateId = 16;
 pub const ENVIRONMENT: PredicateId = 17;
 pub const DEFINED_AT: PredicateId = 18;
 pub const DECLARED_AT: PredicateId = 19;
@@ -79,6 +79,7 @@ fn registered(text: &str) -> Vec<Predicate> {
             };
             let name = match text("name") {
                 "declarations" => "declaredAt",
+                "producer" => "generatedBy",
                 name => name,
             };
             let value = overlay.get("value").expect("a built-in's value type");
@@ -126,6 +127,11 @@ static BUILT_INS: LazyLock<Vec<Predicate>> = LazyLock::new(|| {
     }
     predicates
 });
+
+/// §1's graph predicates, which a graph states before any other.
+pub fn structural(predicate: PredicateId) -> bool {
+    (TOOL..=UNREACHED).contains(&predicate)
+}
 
 pub fn built_ins() -> Vec<Predicate> {
     BUILT_INS.clone()
