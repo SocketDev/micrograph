@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-A spec language and engine for graphs. A spec declares node kinds, edges, walks and overlays; the engine builds, composes, validates and queries graphs of any spec.
+A spec language and engine for graphs as facts. A spec declares sorts of terms and the predicates over them; a document is a set of facts, each a predicate applied to terms. The engine builds, composes, validates and queries documents of any spec.
 
 <p align="center">
   <picture>
@@ -26,7 +26,7 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
   </picture>
   <br>
   Every stated fact kept exactly, nothing dropped or invented<br>
-  Each subgraph kept exactly as stated, never blended
+  Each producer's graph kept exactly as stated, never blended
 </p>
 
 <p align="center">
@@ -47,8 +47,8 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
     <img src="docs/mascot/extensible-banner-light.svg" alt="Extensible" height="110">
   </picture>
   <br>
-  Type-safe nodes and edges, with customizable specs<br>
-  New node kinds, edges and overlays without a version bump<br>
+  Type-safe terms and predicates, with customizable specs<br>
+  New predicates without a version bump<br>
   Readers read what they know and skip the rest
 </p>
 
@@ -83,7 +83,7 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
   </picture>
 </p>
 
-[MicroSBOM](docs/micro-sbom.md) is the first spec built on μgraph. It records how software was resolved: packages, dependencies, dependency groups, members, workspaces and producers, plus anything else a tool knows as overlays. A package id is an opaque string the host chooses. More in [examples/](examples), as micrographs and macrographs.
+[MicroSBOM](docs/micro-sbom.md) is the first spec built on μgraph. It records how software was resolved: packages, dependencies, groups, members and workspaces are terms; `dependsOn`, `direct`, `member` and anything else a tool knows are predicates over them. A producer's facts are one graph. A package id is an opaque string the host chooses. More in [examples/](examples), as micrographs and macrographs.
 
 ```ts
 import { MicroSBOMStore } from '@socketsecurity/micrograph/store'
