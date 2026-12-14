@@ -2,8 +2,9 @@ use std::sync::{Arc, Mutex};
 
 use rustc_hash::FxHashSet;
 
-use crate::cache::{Cache, Ledger, locked};
+use crate::cache::{Cache, Ledger, Victims, locked};
 use crate::facts::Document;
+use crate::memory::Memory;
 use crate::query::engine::Params;
 use crate::query::facts::answer::{self, Answer};
 use crate::query::facts::ast::Query;
@@ -17,9 +18,7 @@ use crate::query::model::{Model, Reverses};
 use crate::query::node::Limits;
 use crate::util::bytes::{HeapBytes, arc_bytes};
 use crate::util::hybrid::{Chunk, Chunks, HybridSet};
-use crate::work::{
-    Done, Meter, Rule, Work, default_cache_limit, default_memory_limit, query_error,
-};
+use crate::work::{Done, Meter, Rule, Work, default_cache_limit, query_error};
 
 /// Queries over a document of facts.
 pub struct FactEngine {
@@ -33,7 +32,6 @@ pub struct FactEngine {
     readings: Cache<(usize, i32), Arc<SourceReading>>,
     chunks: Mutex<Chunks>,
     marks: Vec<u32>,
-    default_memory_limit: f64,
     ledger: Arc<Ledger>,
 }
 
@@ -67,8 +65,7 @@ impl FactEngine {
             readings: Cache::default(),
             chunks: Mutex::default(),
             marks: Vec::new(),
-            default_memory_limit: default_memory_limit(bytes),
-            ledger: Ledger::new(default_cache_limit(bytes)),
+            ledger: Ledger::new(default_cache_limit(bytes), Memory::engine().clone()),
         };
         if let Some(marks) = marks {
             let compiled = engine.compile(marks, crate::query::node::LIMITS)?;
@@ -99,10 +96,6 @@ impl FactEngine {
         Ok(engine)
     }
 
-    pub fn default_memory_limit(&self) -> f64 {
-        self.default_memory_limit
-    }
-
     pub fn ledger(&self) -> &Arc<Ledger> {
         &self.ledger
     }
@@ -130,10 +123,11 @@ impl FactEngine {
     pub fn settle(&self) {
         let mut held = FxHashSet::default();
         loop {
-            let victims = self.ledger.victims(&held);
+            let victims = self.ledger.victims_within(None, &held);
             if victims.is_empty() {
                 return;
             }
+            let victims = Victims::waiting(victims);
             self.indexes.evict(&victims);
             self.walks.evict(&victims);
             self.models
@@ -143,7 +137,12 @@ impl FactEngine {
             }
             self.readings.evict(&victims);
             locked(&self.chunks).prune();
-            held.extend(victims.into_iter().filter(|&id| self.ledger.alive(id)));
+            held.extend(
+                victims
+                    .into_ids()
+                    .into_iter()
+                    .filter(|&id| self.ledger.alive(id)),
+            );
         }
     }
 

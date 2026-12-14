@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::facts::{Document, Place, PredicateId, Relation};
+use crate::facts::{Document, Place, PredicateId, Relation, Sort};
 use crate::spec::{Owner, Rewrite, Walk, WalkFlag};
 use crate::util::bytes::HeapBytes;
 use crate::util::lists::Lists;
@@ -160,7 +160,12 @@ impl WalkLists {
                     continue;
                 }
                 work.steps(relation.len())?;
-                for node in relation.stated().column(0).iter() {
+                let column = &document.predicates()[predicate as usize].columns[0];
+                for raw in relation.stated().column(0).iter() {
+                    let node = match column.split(raw) {
+                        (Sort::Group, group) => nodes + group,
+                        (_, dependency) => dependency,
+                    };
                     let Some(position) =
                         Self::position_of(nodes, sources, source_base, node, !stated_roots)
                     else {

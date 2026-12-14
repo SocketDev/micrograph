@@ -71,7 +71,7 @@ pub fn natural(known: &Known, layout: &[u32], equal: &[(u32, u32)]) -> bool {
         && !known
             .columns
             .iter()
-            .any(|sort| matches!(sort, VSort::Value(_)))
+            .any(|sort| matches!(sort, VSort::Value(_) | VSort::Node))
         && layout.len() == known.columns.len()
         && layout
             .iter()

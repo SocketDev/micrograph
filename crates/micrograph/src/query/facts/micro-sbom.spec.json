@@ -25,7 +25,7 @@
     { "name": "memberPackage", "key": "p", "columns": ["workspace", "word", "word"], "roles": ["workspace", "key", "package"] },
     { "name": "group", "key": "g", "columns": ["workspace", "word", "group"], "roles": ["workspace", "key", "group"] },
     { "name": "unreached", "key": "e", "columns": ["workspace", "dependency"] },
-    { "name": "producer", "columns": [{ "ref": "generatedBy" }] },
+    { "name": "generatedBy", "columns": [{ "ref": "generatedBy" }] },
     { "name": "environment", "columns": ["workspace", { "type": "map", "values": { "type": "string" } }] },
     { "name": "definedAt", "columns": ["workspace", "word", { "ref": "location" }], "roles": ["workspace", "key", "value"] },
     { "name": "declaredAt", "columns": ["workspace", "word", "dependency", { "ref": "location" }], "roles": ["workspace", "key", "dependency", "value"] },

@@ -1,6 +1,6 @@
 use serde_json::{Map, Value as Json};
 
-use crate::facts::{Document, Value};
+use crate::facts::{Document, Sort, Union, Value};
 use crate::query::facts::plan::VSort;
 use crate::util::js::compare_code_units;
 use crate::work::{Done, Work, error};
@@ -90,6 +90,10 @@ impl Space {
         match sort {
             VSort::Workspace => self.workspace_starts[graph] + raw,
             VSort::Value(_) => self.value_rank.get(raw as usize).copied().unwrap_or(raw),
+            VSort::Node => match Sort::Union(Union::NODE).split(raw) {
+                (Sort::Group, group) => self.dependencies + group,
+                (_, dependency) => dependency,
+            },
             _ => raw,
         }
     }

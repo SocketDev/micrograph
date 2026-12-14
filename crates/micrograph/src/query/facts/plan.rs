@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
-use crate::facts::{Document, PredicateId, Sort};
+use crate::facts::{Document, PredicateId, Sort, Union};
 use crate::overlay::types::{Type, ValueType};
 use crate::query::facts::ast::{Attach, Pattern, Query, Slot, Test};
 use crate::query::facts::spec::{Column, FactSpec, TermSort};
@@ -66,15 +66,17 @@ impl VSort {
     }
 }
 
-fn of_sort(sort: &Sort) -> VSort {
-    match sort {
+// None for a union no query column takes.
+fn of_sort(sort: &Sort) -> Option<VSort> {
+    Some(match sort {
         Sort::Word => VSort::Word,
         Sort::Dependency => VSort::Dependency,
         Sort::Group => VSort::Group,
-        Sort::Node => VSort::Node,
+        Sort::Union(union) if *union == Union::NODE => VSort::Node,
+        Sort::Union(_) => return None,
         Sort::Workspace => VSort::Workspace,
         Sort::Value(type_) => VSort::Value(type_.clone()),
-    }
+    })
 }
 
 /// A predicate a query may name: the spec's, or one the document declares.
@@ -144,11 +146,21 @@ impl Catalog {
         for predicate in &spec.predicates {
             let id = document.predicate(&predicate.name);
             let columns = match id {
-                Some(id) => document.predicates()[id as usize]
-                    .columns
-                    .iter()
-                    .map(of_sort)
-                    .collect(),
+                Some(id) => {
+                    let held = &document.predicates()[id as usize].columns;
+                    match held.iter().map(of_sort).collect() {
+                        Some(columns) => columns,
+                        None => {
+                            return query_error(
+                                Rule::Spec,
+                                format!(
+                                    "The document's {} has a union no query takes",
+                                    predicate.name
+                                ),
+                            );
+                        }
+                    }
+                }
                 None => predicate
                     .columns
                     .iter()
@@ -189,7 +201,14 @@ impl Catalog {
             if by_name.contains_key(&*predicate.name) {
                 continue;
             }
-            let columns: Vec<VSort> = predicate.columns.iter().map(of_sort).collect();
+            let Some(columns) = predicate
+                .columns
+                .iter()
+                .map(of_sort)
+                .collect::<Option<Vec<VSort>>>()
+            else {
+                continue;
+            };
             let mut roles: Vec<String> = Vec::new();
             for column in &columns {
                 let base = match column {
