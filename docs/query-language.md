@@ -103,7 +103,7 @@ Compilation gives each variable a sort and each node its columns, and refuses wh
   - a closure over a predicate whose two columns are not one term sort; a rows pattern with other than the rows' number of terms;
   - a set operation over rows whose arity or column sorts differ;
   - `paths` `sources` whose last column is not of the walk's `from`; `targets` or `within` not one column of dependencies; `packages` not one column of words; `variants` `workspaces` not one column of the domain `sources` predicate's first sort;
-  - `countBy` whose `key` is neither a value nor a word, or a word with `by`; an `explain` attach that binds `?dependency` to other than a dependency;
+  - `countBy` whose `key` is neither a value nor a word, or a word with `by`; an `explain` attach that binds `?dependency` to other than a dependency, or whose sources name a `?dependency`;
   - rows, paths or an answer where another goes; a query that is paths.
 - **C3 `predicate`:** a pattern naming a predicate neither the spec nor the document declares; `explain` attaching a name twice.
 - **C4 `value`:** an `eq` or `in` value that is not a JSON value, such as a non-finite number; a `cmp` number that is not finite.

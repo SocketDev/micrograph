@@ -328,8 +328,7 @@ pub struct FactAnswer {
     pub stats: Stats,
 }
 
-/// A fact run's answer, written a chunk at a time, metered as the run, as the old engine's
-/// `Cursor` writes its own.
+/// A fact run's answer, written a chunk at a time, metered as the run.
 pub struct FactCursor {
     items: Option<Box<dyn Items>>,
     outcome: Result<(), Failure>,
@@ -402,6 +401,7 @@ impl FactCursor {
         self.work.pause();
         if chunk.is_err() {
             self.ended = true;
+            engine.settle();
         }
         chunk
     }

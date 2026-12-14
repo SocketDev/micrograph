@@ -193,7 +193,6 @@ impl Walked {
         Ok(())
     }
 
-    /// The nodes of positions, ascending.
     /// Writes `,"key":` and the flagged positions apart by sort, or nothing where none are.
     fn flagged(
         &self,
@@ -227,6 +226,13 @@ impl Walked {
         work: &mut Work,
     ) -> Done<Relation> {
         let engine = run.engine;
+        let _key = work.take(
+            (self.owners.len()
+                + self.sources.len()
+                + within.map_or(0, |within| within.len() as usize)
+                + targets.len())
+                * size_of::<u32>(),
+        )?;
         let mut key = ReadingKey {
             walk: self.walk,
             owners: self.owners.clone(),
@@ -270,7 +276,8 @@ impl Walked {
                 .collect(),
             None => unresolved.nodes.clone(),
         };
-        let _read = work.take(read.heap_bytes())?;
+        let mut held = work.take(read.heap_bytes())?;
+        held.room(&mut read, unresolved.sources.len())?;
         read.extend_from_slice(&unresolved.sources);
         read.sort_unstable();
         let relation = Relation::build(reading, targets, &read, work)?;
@@ -1039,8 +1046,11 @@ fn variants(run: &Run, workspaces: Option<&RowsPlan>, work: &mut Work) -> Done<B
         .map(|walk| engine.walk_lists(walk, work))
         .transpose()?;
     let namer = Namer::new(engine, work)?;
-    let _seen = work.take(lists.nodes.div_ceil(64) as usize * size_of::<u64>())?;
-    let mut seen = vec![0u64; lists.nodes.div_ceil(64) as usize];
+    let nodes = unreached
+        .as_ref()
+        .map_or(lists.nodes, |unreached| unreached.nodes.max(lists.nodes));
+    let _seen = work.take(nodes.div_ceil(64) as usize * size_of::<u64>())?;
+    let mut seen = vec![0u64; nodes.div_ceil(64) as usize];
     let mut found = Variants {
         sort: known.columns[0].clone(),
         items: Vec::new(),

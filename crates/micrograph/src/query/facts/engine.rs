@@ -39,6 +39,7 @@ pub struct FactEngine {
     reverses: Vec<Arc<Reverses>>,
     readings: Cache<(usize, i32), Arc<SourceReading>>,
     walk_readings: Cache<ReadingKey, Arc<Reading>>,
+    // Per walk: a model with owners shares its base model's identities and flags.
     unresolved: Cache<usize, Arc<Unresolved>>,
     hits: Cache<usize, Arc<IdentityHits>>,
     starts: Cache<usize, Arc<Vec<u32>>>,
