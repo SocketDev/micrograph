@@ -12,7 +12,8 @@ use crate::query::facts::space::Space;
 use crate::query::facts::stored::Facts;
 use crate::query::facts::walk::WalkLists;
 use crate::query::predicate::Resolved;
-use crate::util::hybrid::HybridSet;
+use crate::util::bytes::{HeapBytes, arc_bytes};
+use crate::util::hybrid::{Chunk, HybridSet};
 use crate::util::lists::{has_bit, set_bit};
 use crate::work::{Done, Ticket, Work};
 
@@ -86,7 +87,11 @@ struct Join<'a, 'r> {
     visited: Vec<u64>,
     kept: Ticket,
     deduped_len: usize,
+    // The bytes of the sets `sets` keeps.
+    remembered: usize,
 }
+
+const REMEMBERED: usize = 1 << 25;
 
 /// Rows of the variables `plan` selects, for every binding of its variables that its
 /// patterns and tests hold for.
@@ -191,6 +196,7 @@ pub fn matched(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Rows> {
         visited: Vec::new(),
         kept: work.ticket(),
         deduped_len: 0,
+        remembered: 0,
         order,
     };
     join.ranges = join
@@ -704,6 +710,22 @@ impl Join<'_, '_> {
         Ok(true)
     }
 
+    // Keeps a set for its next use from the same term, forgetting every one kept once they
+    // pass `REMEMBERED`: a closure per term would hold the square of the terms.
+    fn remember(&mut self, key: (usize, u32), set: &HybridSet) -> Done<()> {
+        let bytes = size_of::<((usize, u32), HybridSet)>()
+            + set.heap_bytes()
+            + set.chunks() * arc_bytes::<Chunk>();
+        if self.remembered + bytes > REMEMBERED {
+            self.sets.clear();
+            self.remembered = 0;
+        }
+        self.kept.room(&mut self.sets, 1)?;
+        self.sets.insert(key, set.clone());
+        self.remembered += bytes;
+        Ok(())
+    }
+
     /// Whether `term` reaches itself through each closure from `var` to `var`.
     fn onto_itself(&mut self, var: usize, term: u32, work: &mut Work) -> Done<bool> {
         for atom in 0..self.accesses.len() {
@@ -748,8 +770,7 @@ impl Join<'_, '_> {
                         &mut self.kept,
                         work,
                     )?;
-                    self.kept.room(&mut self.sets, 1)?;
-                    self.sets.insert((atom, term), set.clone());
+                    self.remember((atom, term), &set)?;
                     set
                 }
             };
@@ -784,8 +805,7 @@ impl Join<'_, '_> {
                     }
                     None => HybridSet::below([], lists.nodes, work)?,
                 };
-                self.kept.room(&mut self.sets, 1)?;
-                self.sets.insert((atom, term), set.clone());
+                self.remember((atom, term), &set)?;
                 Some(set)
             }
             Access::Closure {
@@ -833,8 +853,7 @@ impl Join<'_, '_> {
                     &mut self.kept,
                     work,
                 )?;
-                self.kept.room(&mut self.sets, 1)?;
-                self.sets.insert((atom, start), set.clone());
+                self.remember((atom, start), &set)?;
                 Some(set)
             }
             _ => None,
@@ -1287,15 +1306,16 @@ fn read_open_lists(
                     continue;
                 };
                 let nodes = engine.space.dependencies as usize;
+                held.add(nodes.div_ceil(64) * size_of::<u64>())?;
+                work.steps(nodes.div_ceil(64))?;
                 let mut visited = vec![0u64; nodes.div_ceil(64)];
-                held.add(visited.len() * size_of::<u64>())?;
-                work.steps(visited.len())?;
                 let mut frontier: Vec<u32> = Vec::new();
+                let mut _frontier = work.ticket();
                 for &term in smallest.terms() {
                     work.one()?;
                     if (term as usize) < nodes && admits(&lists, term) {
                         set_bit(&mut visited, term as usize);
-                        held.room(&mut frontier, 1)?;
+                        _frontier.room(&mut frontier, 1)?;
                         frontier.push(term);
                     }
                 }
@@ -1325,6 +1345,7 @@ fn read_open_lists(
                         }
                     }
                     frontier = next;
+                    _frontier = next_held;
                 }
             }
             _ => {}

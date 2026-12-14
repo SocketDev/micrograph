@@ -1,8 +1,11 @@
 use crate::facts::{Document, Sort, Union, Value};
+use crate::memory::Drawn;
 use crate::query::facts::plan::VSort;
 use crate::util::bytes::HeapBytes;
 use crate::util::js::compare_code_units;
 use crate::work::{Done, Work, error};
+
+const BUILDING: &str = "Numbering a document's values";
 
 /// How the engine numbers terms: words, dependencies and groups by the document's
 /// numbers, workspaces across graphs in graph order, values by their canonical JSON.
@@ -27,8 +30,12 @@ impl HeapBytes for Space {
 }
 
 impl Space {
-    pub fn new(document: &Document, work: &mut Work) -> Done<Space> {
-        let mut workspace_starts = Vec::with_capacity(document.graphs().len() + 1);
+    /// Its value numbering, and the scratch that orders it, drawn by `drawn` before they are
+    /// made.
+    pub fn new(document: &Document, drawn: &mut Drawn, work: &mut Work) -> Done<Space> {
+        let starts = document.graphs().len() + 1;
+        drawn.grow(BUILDING, starts * size_of::<u32>())?;
+        let mut workspace_starts = Vec::with_capacity(starts);
         let mut total: u64 = 0;
         for graph in document.graphs() {
             workspace_starts.push(total as u32);
@@ -62,17 +69,36 @@ impl Space {
         drop((previous, text));
         let (mut value_rank, mut rank_value) = (Vec::new(), Vec::new());
         if !ordered {
-            let texts: Vec<String> = (0..values.len() as u32)
-                .map(|at| values.canonical(at))
-                .collect();
-            rank_value = (0..values.len() as u32).collect();
-            rank_value.sort_by(|&x, &y| compare_code_units(&texts[x as usize], &texts[y as usize]));
+            let count = values.len();
+            let ranks = 2 * count * size_of::<u32>();
+            drawn.grow(BUILDING, ranks + (count + 1) * size_of::<usize>())?;
+            let mut ends = Vec::with_capacity(count + 1);
+            ends.push(0);
+            let (mut texts, mut text) = (String::new(), String::new());
+            for at in 0..count as u32 {
+                text.clear();
+                values.write_canonical(at, &mut text);
+                if texts.capacity() < texts.len() + text.len() {
+                    let (had, capacity) = (
+                        texts.capacity(),
+                        (texts.len() + text.len()).max(2 * texts.capacity()),
+                    );
+                    drawn.grow(BUILDING, capacity)?;
+                    texts.reserve_exact(capacity - texts.len());
+                    drawn.settle(drawn.bytes() - had);
+                }
+                texts.push_str(&text);
+                ends.push(texts.len());
+            }
+            let text_of = |at: u32| &texts[ends[at as usize]..ends[at as usize + 1]];
+            rank_value = (0..count as u32).collect();
+            rank_value.sort_unstable_by(|&x, &y| compare_code_units(text_of(x), text_of(y)));
             value_rank = vec![0; rank_value.len()];
             for (rank, &value) in rank_value.iter().enumerate() {
                 value_rank[value as usize] = rank as u32;
             }
         }
-        Ok(Space {
+        let space = Space {
             dependencies: document.dependencies(),
             groups: document.groups(),
             words: document.words().len() as u32,
@@ -80,7 +106,9 @@ impl Space {
             workspace_starts,
             value_rank,
             rank_value,
-        })
+        };
+        drawn.resize(BUILDING, space.heap_bytes())?;
+        Ok(space)
     }
 
     /// The engine's number of a term a fact of graph `graph` holds as `raw`.
