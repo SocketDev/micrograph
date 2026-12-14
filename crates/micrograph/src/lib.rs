@@ -35,11 +35,6 @@ pub use macrograph::read::Refused as MacrographRefused;
 pub use macrograph::write::MacrographText;
 pub use memory::{Drawing, Drawn, Memory};
 pub use overlay::error::{Budget as OverlayBudget, OverlayError, Refusal};
-pub use query::facts::answer::Answer as FactAnswer;
-pub use query::facts::ast::Query as FactQuery;
-pub use query::facts::engine::FactEngine;
-pub use query::facts::plan::Compiled as FactPlan;
-pub use query::facts::spec::FactSpec;
 pub use overlay::json::layered::{Layered as LayeredValues, Top as TopValues};
 pub use overlay::json::{Id as ValueId, Pool as ValuePool, ValueCopies};
 pub use overlay::listing::{DocumentOverlay, DocumentOverlays, DocumentType, document_overlays};
@@ -56,6 +51,11 @@ pub use query::encode;
 pub use query::engine::{
     Answer, Engine, HostMarks, ParamValue, Params, RUN_CHUNK_BYTES, RunOptions, Universe,
 };
+pub use query::facts::answer::Answer as FactAnswer;
+pub use query::facts::ast::Query as FactQuery;
+pub use query::facts::engine::FactEngine;
+pub use query::facts::plan::Compiled as FactPlan;
+pub use query::facts::spec::FactSpec;
 pub use query::node::{LIMITS, Limits, Node, Plan, compile};
 pub use query::overlays::{OverlayValues, Overlays, ValuesBuilder};
 pub use query::subjects::SubjectSet;

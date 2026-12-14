@@ -121,7 +121,7 @@ pub fn sort_rows(
     work: &mut Work,
 ) -> Done<()> {
     if width == 0 {
-        data.truncate(0);
+        data.clear();
         return Ok(());
     }
     let count = data.len() / width;

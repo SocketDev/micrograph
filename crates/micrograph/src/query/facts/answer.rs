@@ -97,7 +97,9 @@ pub fn count_by(
     let mut last_keyed: Option<u32> = None;
     rows.each(work, &mut |row| {
         let key = match key_sort {
-            VSort::Value(_) => member(values, space.value(row[width]), by).map(|id| space.term(key_sort, 0, id)),
+            VSort::Value(_) => {
+                member(values, space.value(row[width]), by).map(|id| space.term(key_sort, 0, id))
+            }
             _ if by.is_empty() => Some(row[width]),
             _ => None,
         };
@@ -121,7 +123,10 @@ pub fn count_by(
     work.steps(keys.len())?;
     keys.sort_unstable();
     keys.dedup();
-    let input_sorts: Vec<VSort> = plan.vars[..width].iter().map(|var| var.sort.clone()).collect();
+    let input_sorts: Vec<VSort> = plan.vars[..width]
+        .iter()
+        .map(|var| var.sort.clone())
+        .collect();
     let mut out = Vec::new();
     for group in keys.chunk_by(|x, y| x.0 == y.0) {
         let mut key = Vec::new();
@@ -143,10 +148,13 @@ pub fn count_by(
     let mut listed = Vec::new();
     let mut next = 0;
     input.each(work, &mut |row| {
-        while next * width < keyed_subjects.len() && keyed_subjects[next * width..(next + 1) * width] < *row {
+        while next * width < keyed_subjects.len()
+            && keyed_subjects[next * width..(next + 1) * width] < *row
+        {
             next += 1;
         }
-        let keyed = next * width < keyed_subjects.len() && keyed_subjects[next * width..(next + 1) * width] == *row;
+        let keyed = next * width < keyed_subjects.len()
+            && keyed_subjects[next * width..(next + 1) * width] == *row;
         if !keyed {
             none += 1;
             if subjects {

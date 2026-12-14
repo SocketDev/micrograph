@@ -467,16 +467,12 @@ impl Model {
         let Some(rewrite) = self.walk_of().rewrite else {
             return (-1, -1);
         };
-        let (spec, records, pair_kind) = match &self.data {
+        let (records, pair_kind) = match &self.data {
             Data::Records {
-                spec,
-                records,
-                pair_kind,
-                ..
-            } => (spec, records, *pair_kind),
+                records, pair_kind, ..
+            } => (records, *pair_kind),
             Data::Facts(walk) => return walk.pair(at),
         };
-        let _ = spec;
         let first = |slot| match pair_kind >= 0 && records.kind_of(at) == pair_kind {
             true => records.list(at, slot).first().copied(),
             false => None,

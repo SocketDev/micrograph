@@ -977,7 +977,7 @@ fn holds(test: &Resolved, value: Option<Value<'_>>, work: &mut Work) -> Done<boo
         },
         Resolved::And(tests) => {
             for test in tests {
-                if !holds(test, Some(copy(&value)), work)? {
+                if !holds(test, Some(value), work)? {
                     return Ok(false);
                 }
             }
@@ -985,7 +985,7 @@ fn holds(test: &Resolved, value: Option<Value<'_>>, work: &mut Work) -> Done<boo
         }
         Resolved::Or(tests) => {
             for test in tests {
-                if holds(test, Some(copy(&value)), work)? {
+                if holds(test, Some(value), work)? {
                     return Ok(true);
                 }
             }
@@ -994,17 +994,6 @@ fn holds(test: &Resolved, value: Option<Value<'_>>, work: &mut Work) -> Done<boo
         Resolved::Not(test) => !holds(test, Some(value), work)?,
         Resolved::Exists => true,
     })
-}
-
-fn copy<'d>(value: &Value<'d>) -> Value<'d> {
-    match value {
-        Value::Null => Value::Null,
-        Value::Bool(flag) => Value::Bool(*flag),
-        Value::Number(number) => Value::Number(*number),
-        Value::Text(text) => Value::Text(text),
-        Value::List(list) => Value::List(*list),
-        Value::Object(object) => Value::Object(*object),
-    }
 }
 
 fn order_holds(op: Order, x: f64, y: f64) -> bool {

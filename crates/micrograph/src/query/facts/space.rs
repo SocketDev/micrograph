@@ -12,6 +12,7 @@ pub struct Space {
     pub dependencies: u32,
     pub groups: u32,
     pub words: u32,
+    pub values: u32,
     /// Per graph, its first workspace's number; then their count.
     pub workspace_starts: Vec<u32>,
     value_rank: Vec<u32>,
@@ -70,6 +71,7 @@ impl Space {
             dependencies: document.dependencies(),
             groups: document.groups(),
             words: document.words().len() as u32,
+            values: values.len() as u32,
             workspace_starts,
             value_rank,
             rank_value,
@@ -97,7 +99,7 @@ impl Space {
             VSort::Group | VSort::Node => self.dependencies + self.groups,
             VSort::Workspace => *self.workspace_starts.last().unwrap_or(&0),
             VSort::Graph => self.workspace_starts.len().saturating_sub(1) as u32,
-            VSort::Value(_) => self.rank_value.len() as u32,
+            VSort::Value(_) => self.values,
         }
     }
 

@@ -9,7 +9,7 @@ use crate::query::facts::spec::{Column, FactSpec, TermSort};
 use crate::query::node::{Arg, Limits, SetOperation};
 use crate::query::predicate::{Pred, check};
 use crate::util::js::number;
-use crate::work::{Done, Rule, query_error};
+use crate::work::{Done, Rule, error, query_error};
 
 /// The sort of a term a variable or column holds.
 #[derive(Clone, Debug)]
@@ -587,7 +587,10 @@ impl Compiler<'_> {
                 tests,
                 select,
             } => {
-                let plan = self.matched(patterns, tests, select, &[], next)?;
+                if patterns.is_empty() || select.is_empty() {
+                    return error("A match has a pattern and selects a variable");
+                }
+                let plan = self.matched(patterns, tests, select, None, next)?;
                 let sorts = plan
                     .select
                     .iter()
@@ -985,15 +988,11 @@ impl Compiler<'_> {
                 subjects,
             } => {
                 let input = self.rows(input, next)?;
-                let bound: Vec<(String, VSort)> = input
-                    .names
-                    .iter()
-                    .cloned()
-                    .zip(input.sorts.iter().cloned())
-                    .collect();
+                let slot = self.slots;
+                self.slots += 1;
                 let mut select: Vec<String> = input.names.clone();
                 select.push(key.clone());
-                let mut plan = self.matched(patterns, &[], &select, &bound, next)?;
+                let plan = self.matched(patterns, &[], &select, Some((&input, slot)), next)?;
                 let at = plan.select.len() - 1;
                 if !matches!(
                     plan.vars[plan.select[at]].sort,
@@ -1001,13 +1000,6 @@ impl Compiler<'_> {
                 ) {
                     return sort_error("countBy's key is a value or a word".into());
                 }
-                let slot = self.slots;
-                self.slots += 1;
-                let rows_atom = Atom::Rows {
-                    rows: Box::new(input_ref(&input, slot)),
-                    slots: (0..input.names.len()).map(Some).collect(),
-                };
-                plan.atoms.push(rows_atom);
                 let by = by.clone().unwrap_or_default();
                 for _ in &by {
                     self.enter(next)?;
@@ -1042,24 +1034,22 @@ impl Compiler<'_> {
                             format!("explain attaches {name} twice"),
                         );
                     }
-                    let mut bound: Vec<(String, VSort)> = sources
-                        .names
-                        .iter()
-                        .cloned()
-                        .zip(sources.sorts.iter().cloned())
-                        .collect();
-                    bound.push(("?dependency".into(), VSort::Dependency));
                     let uses_node = patterns_use(patterns, "?dependency");
                     let mut select: Vec<String> = sources.names.clone();
                     if uses_node {
                         select.push("?dependency".into());
                     }
                     select.push(value.clone());
-                    let mut plan = self.matched(patterns, &[], &select, &bound, next)?;
-                    plan.atoms.push(Atom::Rows {
-                        rows: Box::new(input_ref(&sources, slot)),
-                        slots: (0..sources.names.len()).map(Some).collect(),
-                    });
+                    let plan =
+                        self.matched(patterns, &[], &select, Some((&sources, slot)), next)?;
+                    if uses_node
+                        && !matches!(
+                            plan.vars[plan.select[sources.names.len()]].sort,
+                            VSort::Dependency
+                        )
+                    {
+                        return sort_error("explain's ?dependency is a dependency".into());
+                    }
                     attached.push(Attached {
                         name: name.clone(),
                         plan,
@@ -1087,14 +1077,13 @@ impl Compiler<'_> {
         }
     }
 
-    /// A match: `bound` names variables whose sorts are given, bound where some pattern of
-    /// `patterns` uses them.
+    /// A match; with `given`, its first variables are the columns of a let slot's rows.
     fn matched(
         &mut self,
         patterns: &[Pattern],
         tests: &[Test],
         select: &[String],
-        bound: &[(String, VSort)],
+        given: Option<(&RowsPlan, usize)>,
         depth: usize,
     ) -> Done<MatchPlan> {
         let mut plan = MatchPlan {
@@ -1104,12 +1093,18 @@ impl Compiler<'_> {
             select: Vec::new(),
         };
         let mut used: Vec<bool> = Vec::new();
-        for (name, sort) in bound {
-            plan.vars.push(Var {
-                name: name.clone(),
-                sort: sort.clone(),
+        if let Some((rows, slot)) = given {
+            for (name, sort) in rows.names.iter().zip(&rows.sorts) {
+                plan.vars.push(Var {
+                    name: name.clone(),
+                    sort: sort.clone(),
+                });
+                used.push(true);
+            }
+            plan.atoms.push(Atom::Rows {
+                rows: Box::new(input_ref(rows, slot)),
+                slots: (0..rows.names.len()).map(Some).collect(),
             });
-            used.push(false);
         }
         for pattern in patterns {
             self.enter(depth)?;

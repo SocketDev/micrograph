@@ -2,8 +2,7 @@ use std::sync::Arc;
 
 use serde_json::{Value as Json, json};
 
-use crate::facts::{BNode, Builder, Document, Sort, Term};
-use crate::overlay::types::ValueType;
+use crate::facts::{BNode, Builder, Document, Term};
 use crate::query::engine::Params;
 use crate::query::facts::ast::Query;
 use crate::query::facts::engine::FactEngine;
@@ -18,29 +17,21 @@ const FA2: &str = "pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar";
 const GUAVA: &str = "pkg:maven/com.google.guava/guava@33.0.0-jre?type=jar";
 const JIMFS: &str = "pkg:maven/com.google.jimfs/jimfs@1.3.0?type=jar";
 
-/// The spec draft's §10 document: a Maven reactor of members `a`, `b` and `parent`.
+/// The example of `docs/micro-sbom.md` §10: a Maven reactor of members `a`, `b` and `parent`.
 pub fn example() -> Document {
+    example_numbered().0
+}
+
+/// The example and where its nodes, staged in the order §10 lists them, were numbered.
+pub fn example_numbered() -> (Document, Vec<u32>) {
     let mut work = unmetered();
     let mut builder = Builder::new(&mut work);
-    let json = Sort::Value(Arc::new(ValueType::Json));
-    let environment = builder
-        .declare("environment", &[Sort::Workspace, json.clone()], None)
-        .expect("declared");
-    let defined_at = builder
-        .declare(
-            "definedAt",
-            &[Sort::Workspace, Sort::Word, json.clone()],
-            None,
-        )
-        .expect("declared");
-    let declared_at = builder
-        .declare(
-            "declaredAt",
-            &[Sort::Workspace, Sort::Word, Sort::Dependency, json],
-            None,
-        )
-        .expect("declared");
     let predicate = |builder: &Builder, name: &str| builder.predicate(name).expect("a predicate");
+    let (environment, defined_at, declared_at) = (
+        predicate(&builder, "environment"),
+        predicate(&builder, "definedAt"),
+        predicate(&builder, "declaredAt"),
+    );
     let (package, module, depends_on) = (
         predicate(&builder, "package"),
         predicate(&builder, "module"),
@@ -51,8 +42,7 @@ pub fn example() -> Document {
         predicate(&builder, "direct"),
         predicate(&builder, "replaced"),
     );
-    let mut word =
-        |builder: &mut Builder, text: &str| Term::Word(builder.word(text).expect("a word"));
+    let word = |builder: &mut Builder, text: &str| Term::Word(builder.word(text).expect("a word"));
     let dependencies: Vec<BNode> = (0..6)
         .map(|_| builder.dependency().expect("a node"))
         .collect();
@@ -128,9 +118,7 @@ pub fn example() -> Document {
     ];
     let mut graph = builder.graph();
     let workspace = graph.workspace();
-    let at = Term::Workspace(workspace);
     let ws = || Term::Workspace(workspace);
-    let _ = at;
     let facts: Vec<(u32, Vec<Term>)> = vec![
         (ids[0], vec![named("maven")]),
         (ids[1], vec![named("pom.xml")]),
@@ -175,7 +163,8 @@ pub fn example() -> Document {
     for (predicate, terms) in facts {
         graph.state(predicate, &terms).expect("a fact");
     }
-    builder.finish(&mut work).expect("a document")
+    let (document, numbering) = builder.finish_numbered(&mut work).expect("a document");
+    (document, numbering.nodes)
 }
 
 pub fn engine_of(document: Document) -> FactEngine {
@@ -204,7 +193,9 @@ fn word(text: &str) -> Json {
 
 #[test]
 fn reads_a_groups_reading_as_rows() {
-    let engine = engine_of(example());
+    let (document, nodes) = example_numbered();
+    let d = |staged: usize| nodes[staged];
+    let engine = engine_of(document);
     let query = json!({
         "op": "match",
         "patterns": [
@@ -216,13 +207,14 @@ fn reads_a_groups_reading_as_rows() {
     });
     assert_eq!(
         ask(&engine, query).expect("rows"),
-        json!([[0, 0, 2, 2, 1], [0, 0, 2, 2, 3]])
+        json!([[0, 0, 2, 2, d(1)], [0, 0, 2, 2, d(3)]])
     );
 }
 
 #[test]
 fn joins_across_columns_and_tests_values() {
-    let engine = engine_of(example());
+    let (document, nodes) = example_numbered();
+    let engine = engine_of(document);
     let packages = json!({
         "op": "match",
         "patterns": [fact("package", &[var("_"), var("?x")])],
@@ -250,7 +242,10 @@ fn joins_across_columns_and_tests_values() {
         ],
         "select": ["?a"],
     });
-    assert_eq!(ask(&engine, parents).expect("rows"), json!([[3], [4], [5]]));
+    let mut numbered: Vec<u32> = [3, 4, 5].map(|staged| nodes[staged]).to_vec();
+    numbered.sort_unstable();
+    let rows: Vec<Json> = numbered.iter().map(|&node| json!([node])).collect();
+    assert_eq!(ask(&engine, parents).expect("rows"), Json::Array(rows));
 }
 
 #[test]
@@ -278,4 +273,88 @@ fn refuses_what_does_not_compile() {
         "select": ["?x"],
     });
     assert_eq!(refused(on_node), "value");
+}
+
+fn packages_named(text: &str) -> Json {
+    json!({
+        "op": "match",
+        "patterns": [fact("package", &[var("_"), var("?x")])],
+        "tests": [{"var": "?x", "test": {"pred": "eq", "value": text}}],
+        "select": ["?x"],
+    })
+}
+
+/// The example queries' answers, with nodes numbered as the document numbers them.
+#[test]
+fn answers_the_example_queries() {
+    let (document, nodes) = example_numbered();
+    let dependencies = document.dependencies() as usize;
+    let d = |staged: usize| nodes[staged];
+    let g = |staged: usize| nodes[dependencies + staged] - dependencies as u32;
+    let engine = engine_of(document);
+    let answer = |query: Json| ask(&engine, query).expect("an answer");
+    assert_eq!(
+        answer(
+            json!({"op": "why", "packages": packages_named(FA2), "k": 3, "total": true, "bySource": true})
+        ),
+        json!([{"package": 6, "source": [0, 0, 2], "chains": [[g(0), d(1)], [g(0), d(3), 0], [g(2), d(1)], [g(2), d(3), 2]], "paths": [1, 3], "total": 2}])
+    );
+    let uses = json!([[0, 0, 2, g(0), d(3)], [0, 0, 2, g(2), d(3)]]);
+    assert_eq!(
+        answer(json!({"op": "introducedBy", "packages": packages_named(FA2)})),
+        uses
+    );
+    assert_eq!(
+        answer(json!({"op": "introducedBy", "packages": packages_named(FA2), "byPackage": true})),
+        json!([{"package": 6, "uses": uses}])
+    );
+    assert_eq!(
+        answer(json!({"op": "dependents", "packages": packages_named(FA1)})),
+        json!([[7], [8]])
+    );
+    assert_eq!(
+        answer(json!({"op": "dependencies", "packages": packages_named(JIMFS)})),
+        json!([[5], [7]])
+    );
+    assert_eq!(
+        answer(json!({"op": "dropped", "packages": packages_named(GUAVA), "bySource": true})),
+        json!([
+            {"source": [0, 0, 2], "nodes": [d(1)], "packages": [6], "unresolved": [], "incomplete": []},
+            {"source": [0, 0, 3], "nodes": [d(0)], "packages": [5], "unresolved": [], "incomplete": []},
+        ])
+    );
+    assert_eq!(
+        answer(json!({"op": "variants"})),
+        json!([{"workspace": [0, 0], "package": 7, "dependencies": [d(2), d(3)]}])
+    );
+    let environment = fact("environment", &[var("?workspace"), var("?v")]);
+    assert_eq!(
+        answer(
+            json!({"op": "countBy", "input": {"op": "terms", "sort": "workspace"}, "patterns": [environment], "key": "?v", "by": ["java"]})
+        ),
+        json!([{"count": 1, "key": "21.0.3"}])
+    );
+    let attach = json!([
+        {"name": "declaredAt", "patterns": [fact("declaredAt", &[var("?workspace"), var("?key"), var("?dependency"), var("?v")])], "value": "?v"},
+        {"name": "definedAt", "patterns": [fact("definedAt", &[var("?workspace"), var("?key"), var("?v")])], "value": "?v"},
+    ]);
+    let declared = json!({"file": "a/pom.xml", "start": 812, "end": 961});
+    let defined = json!({"file": "a/pom.xml"});
+    let attributed = |state: usize| {
+        [
+            json!({"state": state, "name": "declaredAt", "value": declared}),
+            json!({"state": state, "name": "definedAt", "value": defined}),
+        ]
+    };
+    let mut attributions: Vec<Json> = attributed(1).to_vec();
+    attributions.extend(attributed(3));
+    assert_eq!(
+        answer(json!({"op": "explain", "packages": packages_named(FA2), "attach": attach})),
+        json!([{
+            "package": 6,
+            "states": [[g(0), d(1)], [g(0), d(3)], [g(2), d(1)], [g(2), d(3)]],
+            "edges": [[1, 0], [3, 2]],
+            "attributions": attributions,
+        }])
+    );
 }
