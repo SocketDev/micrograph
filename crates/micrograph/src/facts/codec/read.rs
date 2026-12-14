@@ -4,8 +4,8 @@ use crate::facts::build::Builder;
 use crate::facts::codec::columns::index;
 use crate::facts::codec::columns::{Reading, scalar_id};
 use crate::facts::codec::layout::{
-    CONTEXTS, context, define_key, is_table_kind, is_unit, keys, named_tables, same_context,
-    table_key, term_sort,
+    CONTEXTS, context, define_key, has_value, is_table_kind, is_unit, keys, named_tables,
+    same_context, table_key, term_sort,
 };
 use crate::facts::codec::numbers::{Nat, numbers_to_tuples, read_marked};
 use crate::facts::codec::positions::{Universe, Universes, positional};
@@ -551,10 +551,12 @@ impl Tables<'_> {
         }) {
             return error(format!("{} places a unit column", declared.name));
         }
-        let context_sorts: &[Sort] = if list.is_some() {
-            context(&declared)
-        } else {
-            &[]
+        let context_sorts: &[Sort] = match list {
+            Some(_) if !has_value(&declared) || context(&declared).is_empty() => {
+                return error(format!("{} has no context to list", declared.name));
+            }
+            Some(_) => context(&declared),
+            None => &[],
         };
         let context_width = context_sorts.len();
         let in_numbers: Vec<usize> = (context_width..declared.columns.len())

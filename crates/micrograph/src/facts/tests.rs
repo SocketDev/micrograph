@@ -393,6 +393,24 @@ fn numbering_maps_what_was_staged() {
     let _ = (a, b);
 }
 
+#[test]
+fn equal_graphs_are_one() {
+    let mut builder = Builder::new(&mut unmetered());
+    let main = builder.word("main").unwrap();
+    let other = builder.word("other").unwrap();
+    for key in [main, other, main] {
+        let mut graph = builder.graph();
+        let workspace = graph.workspace();
+        graph
+            .state(ROOT, &[Term::Workspace(workspace), Term::Word(key)])
+            .unwrap();
+    }
+    let (document, numbering) = builder.finish_numbered(&mut unmetered()).unwrap();
+    assert_eq!(document.graphs().len(), 2);
+    assert_eq!(numbering.graphs[0], numbering.graphs[2]);
+    assert_ne!(numbering.graphs[0], numbering.graphs[1]);
+}
+
 fn shape(document: &Document) -> String {
     let mut graphs: Vec<String> = document
         .graphs()

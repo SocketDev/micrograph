@@ -698,8 +698,30 @@ impl Document {
             .is_some_and(|pool| pool.lens.len() > 0)
     }
 
-    /// Only the graphs `kept`, in that order.
-    pub(crate) fn keep_graphs(&mut self, kept: &[usize]) {
+    /// Equal graphs as one; per graph, the number of the one it is.
+    pub(crate) fn merge_equal_graphs(&mut self) -> Vec<u32> {
+        let count = self.graphs().len();
+        let mut kept: Vec<usize> = Vec::with_capacity(count);
+        let mut merged = Vec::with_capacity(count);
+        for at in 0..count {
+            match kept
+                .iter()
+                .position(|&earlier| same_graph(self.graph(earlier), self.graph(at)))
+            {
+                Some(place) => merged.push(place as u32),
+                None => {
+                    merged.push(kept.len() as u32);
+                    kept.push(at);
+                }
+            }
+        }
+        if kept.len() < count {
+            self.keep_graphs(&kept);
+        }
+        merged
+    }
+
+    fn keep_graphs(&mut self, kept: &[usize]) {
         let pools = std::mem::take(&mut self.pools);
         self.pools = pools
             .into_iter()
@@ -733,4 +755,15 @@ impl Document {
     pub fn skipped(&self) -> &[Skipped] {
         &self.skipped
     }
+}
+
+fn same_graph(x: Graph<'_>, y: Graph<'_>) -> bool {
+    x.workspaces() == y.workspaces()
+        && x.relations().count() == y.relations().count()
+        && x.relations().zip(y.relations()).all(|((p, a), (q, b))| {
+            p == q
+                && a.len() == b.len()
+                && a.stated() == b.stated()
+                && a.covered().map(|cover| cover.tuples) == b.covered().map(|cover| cover.tuples)
+        })
 }

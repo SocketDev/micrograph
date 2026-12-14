@@ -96,7 +96,7 @@ Micrograph  ::= { spec: "micro-sbom", version: 1,
                   declarations?: [Declaration+],
                   values?: { (TableKey: Column)+ },
                   define: Facts,
-                  graphs: [Graph+] }
+                  graphs: [Graph*] }
 Facts       ::= { (Predicate: Tuples)* }
 Graph       ::= { (Predicate: Tuples)*,                  -- §1's predicates
                   contexts?: [Numbers+],
@@ -113,10 +113,10 @@ ColumnType  ::= "word" | "dependency" | "group" | "workspace"
 Predicate   ::= String    -- a spec predicate's key, or a declared predicate's name
 ```
 
-- **Keys.** `words` `w`, `strings` `s`, `declarations` `e`, `values` `v`, `define` `f`, `graphs` `g`, `contexts` `#`; in a declaration `name` `n`, `columns` `c`, `value` `v`, `uses` `u`. Spec predicates by key: in `define` `package` `p`, `module` `m`, `dependsOn` `d`, `name` `n`, `direct` `i`, `replaced` `r`, `unresolved` `u`, `incomplete` `c`; in a graph `tool` `t`, `source` `s`, `run` `n`, `member` `m`, `root` `r`, `memberPackage` `p`, `group` `g`, `unreached` `e`. A declared predicate's key is its name, or `name#i` where the document declares several predicates of that name, *i* its place among them in declaration order.
+- **Keys.** `words` `w`, `strings` `s`, `declarations` `e`, `values` `v`, `define` `f`, `graphs` `g`, `contexts` `#`; in a declaration `name` `n`, `columns` `c`, `value` `v`, `uses` `u`. Spec predicates by key: in `define` `package` `p`, `module` `m`, `dependsOn` `d`, `name` `n`, `direct` `i`, `replaced` `r`, `unresolved` `u`, `incomplete` `c`; in a graph `tool` `t`, `source` `s`, `run` `n`, `member` `m`, `root` `r`, `memberPackage` `p`, `group` `g`, `unreached` `e`. A declared predicate's key is its name, or `name#i` where the name is a one-letter key above or another predicate's name, spec or declared, *i* its place among the predicates of that name, spec predicates first, then in declaration order.
 - **No node counts.** A node is a number in a column of its sort; a node no fact names states nothing. So the document writes no node count.
 - **Sections in order**, each before what refers to it: words, strings, declarations, value tables, `define`, graphs. An empty one is left out, but `words`, `define` and `graphs`.
-- **A graph in order:** §1's relations first, which no other relation's universe (Positions) depends on, in §1's order; then `contexts`; then §8's relations, by key in code-unit order.
+- **A graph in order:** §1's relations first, since other relations' universes (Positions) depend on them, in §1's order; then `contexts`; then §8's relations, by key in code-unit order.
 - **Words** are the document's word terms, distinct, in code-unit order. A word column holds indices into `words`.
 - **Strings** are the strings value columns hold (§8 Columns) that occur at least twice where written, distinct, in code-unit order. Every other value string is written in place.
 
@@ -244,8 +244,8 @@ So composition is associative, commutative and idempotent.
 - **Dependencies:** the first round ranks each by its `package` words, then its `module` words, in code-unit order, then whether it is `unresolved`, then `incomplete`, false first; later rounds keep the order and split a class by its `dependsOn` children's ranks, sorted, a shorter list first where one is a prefix of the other, until nothing splits. The rank is the number.
 - **Groups:** by their `name` words, then their `direct` dependencies' numbers, sorted, then their `replaced` pairs, sorted, then whether `unresolved`, then `incomplete`.
 - **Workspaces:** within their graph, numbered only where a fact names them, by the graph's facts that name them, predicates by name, then by columns and the named types they use, in canonical JSON.
-- **Declarations:** by level, then canonical JSON.
-- **Tables:** each table's items distinct, by canonical JSON in code-unit order.
+- **Declarations:** in rounds, each the declarations not yet written whose `uses` all are, by canonical JSON.
+- **Tables:** by level, 0 where a table's type holds no named table type, else one more than the highest level of those it holds, then by key in code-unit order; each table's items distinct, by canonical JSON in code-unit order.
 - **Graphs:** by their canonical text, in code-unit order.
 - **Relations:** each tuple as §3 orders and writes them. Members of the document in §3's order; of a graph as §3 orders them; of a table in key order; none with whitespace.
 - **Canonical JSON** is JSON with object members sorted by name in code-unit order, members with no value left out, no whitespace, and numbers and strings each in one fixed spelling, the one `canonicalJson` writes. Readers need not check the spelling.
@@ -295,7 +295,7 @@ The spec declares the predicates of §1 and the built-ins below; a host declares
 
 - **`location`** is `{ file: string, start?: natural, end?: natural, text?: string }`: the whole file, or the region from `start` to `end`, in a unit the producer states. `text` is that file's or region's text, exactly as the producer read it.
 - CycloneDX and SPDX built-ins keep their names and value types, with `producerPackage` subjects as `(package: word, …)` and producer subjects as `(…)`. A host's statements about packages are a graph of the host's own, stating its `generatedBy`.
-- **Host predicates** take a namespaced name (`example.source`).
+- **Names.** A declared predicate's or named type's name is not empty and holds no `/` or `#`. A host names its predicates in a namespace of its own (`example.source`).
 
 ### Types
 
@@ -303,14 +303,14 @@ The spec declares the predicates of §1 and the built-ins below; a host declares
 
 ### Value codes and tables
 
-- **Table types:** `object`, `list`, `map`, `union`, `json`, `hex`, and `string` as a fact's column. A table-type value written as a code is its item number in its table: the named type's (`TableKey` its name, or `name#i` where several declared types share the name, *i* its place among them in declaration order) or, for an anonymous type, the predicate's (`TableKey` its key then `/`, then the column's index where the predicate has several value columns).
+- **Table types:** `object`, `list`, `map`, `union`, `json`, `hex`, and `string` as a fact's column. A table-type value written as a code is its item number in its table: the named type's (`TableKey` its name, or `name#i` where several named types share the name, *i* its place among them, built-in types first, then in declaration order) or, for an anonymous type, the predicate's (`TableKey` its key then `/`, then the column's index where the predicate has several value columns).
 - **Numbers** are exact: an integer is the integer written; other numbers as binary64.
 - **Scalars:** `natural` as itself, `boolean` as 0 or 1, `enum` as its index in the declared values.
 - **Columns** (a table's items, or a column in place), by type:
   - `string`: `Numbers` of `strings` indices where every string is there, else `[(String | Nat)*]`, a `Nat` an index into `strings`;
   - `natural`, `boolean`, `enum`: `Numbers`; `true`, `null`: `""`;
   - `hex`: `[String*]`, each the padded base64 of its bytes (RFC 4648, section 4); `json`: `[Json*]`;
-  - `object`: `{ member: Column }` for each required member, `[Presence, Column]` for each optional one, `Presence` `""` where every item has it, else `Numbers` of the gaps between the items that do; a member no item has is left out. A table whose items have no member that every one holds is `[count, { … }]`;
+  - `object`: `{ member: Column }` for each required member, `[Presence, Column]` for each optional one, `Presence` `""` where every item has it, else `Numbers` of the gaps between the items that do; a member no item has is left out. A table or column in place whose items have no member that every one holds and whose column tells the count is `[count, { … }]`; every column tells its count but a `true` or `null` one and an object one with no such member;
   - `list`: `[Numbers of lengths, Column of the elements]`; `map`: `[lengths, keys as a string column, Column of the values]`, entries in key order;
   - `union`: `[Numbers of alternative indices, { alternative: Column }]`, each value at the first alternative, in code-unit order, that accepts it;
   - a `ref` to a table type: `Numbers` of item numbers in its table; to another type, that type's column.

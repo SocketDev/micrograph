@@ -598,12 +598,12 @@ impl Builder {
                     .map(|&rank| (rank != u32::MAX).then(|| dependency_count + rank)),
             )
             .collect();
-        let numbering = Numbering {
+        let mut numbering = Numbering {
             graphs: graph_numbers,
             workspaces,
             nodes,
         };
-        let document = Document {
+        let mut document = Document {
             words,
             dependencies: dependency_count,
             groups: group_count,
@@ -614,6 +614,10 @@ impl Builder {
             values,
             skipped: Vec::new(),
         };
+        let merged = document.merge_equal_graphs();
+        for graph in numbering.graphs.iter_mut().flatten() {
+            *graph = merged[*graph as usize];
+        }
         Ok((document, numbering))
     }
 }
@@ -1013,7 +1017,10 @@ fn predicate_ranks(predicates: &[Predicate]) -> Done<Vec<u32>> {
         .map(crate::facts::codec::identity)
         .collect::<Done<Vec<String>>>()?;
     let mut sorted: Vec<usize> = (0..predicates.len()).collect();
-    sorted.sort_by(|&x, &y| identities[x].cmp(&identities[y]));
+    sorted.sort_by(|&x, &y| {
+        compare_code_units(&predicates[x].name, &predicates[y].name)
+            .then_with(|| compare_code_units(&identities[x], &identities[y]))
+    });
     let mut ranks = vec![0; predicates.len()];
     for (rank, &predicate) in sorted.iter().enumerate() {
         ranks[predicate] = rank as u32;
@@ -1024,10 +1031,31 @@ fn predicate_ranks(predicates: &[Predicate]) -> Done<Vec<u32>> {
 fn renumber_workspaces(columns: &[Sort], rows: &mut [u32], order: &[Option<u32>]) {
     for row in rows.chunks_exact_mut(columns.len()) {
         for (number, sort) in row.iter_mut().zip(columns) {
-            if matches!(sort, Sort::Workspace) {
-                *number = order[*number as usize].expect("a workspace a fact names");
-            }
+            let Some(workspace) = workspace_of(sort, *number) else {
+                continue;
+            };
+            let renumbered = order[workspace as usize].expect("a workspace a fact names");
+            *number = match sort {
+                Sort::Union(union) => {
+                    let joined = union
+                        .join(&Sort::Workspace, u128::from(renumbered))
+                        .expect("a sort of the union");
+                    u32::try_from(joined).expect("a renumbered term no larger than as stated")
+                }
+                _ => renumbered,
+            };
         }
+    }
+}
+
+fn workspace_of(sort: &Sort, number: u32) -> Option<u32> {
+    match sort {
+        Sort::Workspace => Some(number),
+        Sort::Union(union) => match union.split(u128::from(number)) {
+            (Sort::Workspace, number) => Some(number as u32),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -1042,28 +1070,33 @@ fn workspace_order(
     let mut entries: Vec<(u32, u32, u32)> = Vec::new();
     for (predicate, rows) in facts {
         let columns = &predicates[*predicate as usize].columns;
-        let named: Vec<usize> = columns
+        if !columns
             .iter()
-            .enumerate()
-            .filter(|(_, sort)| matches!(sort, Sort::Workspace))
-            .map(|(at, _)| at)
-            .collect();
-        if named.is_empty() {
+            .any(|sort| matches!(sort, Sort::Workspace | Sort::Union(_)))
+        {
             continue;
         }
         for row in rows.chunks_exact(columns.len()) {
+            let named = || {
+                columns
+                    .iter()
+                    .zip(row)
+                    .filter_map(|(sort, &number)| workspace_of(sort, number))
+            };
+            if named().next().is_none() {
+                continue;
+            }
             let start = arena.len() as u32;
             arena.push(ranks[*predicate as usize]);
-            arena.extend(row.iter().enumerate().map(|(column, &number)| {
-                if named.contains(&column) {
-                    u32::MAX
-                } else {
-                    number
+            arena.extend(columns.iter().zip(row).map(|(sort, &number)| {
+                match workspace_of(sort, number) {
+                    Some(_) => u32::MAX,
+                    None => number,
                 }
             }));
             let end = arena.len() as u32;
-            for &at in &named {
-                entries.push((row[at], start, end));
+            for workspace in named() {
+                entries.push((workspace, start, end));
             }
         }
     }

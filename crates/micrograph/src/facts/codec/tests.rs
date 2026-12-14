@@ -301,8 +301,7 @@ fn round_trips(document: &Document) -> String {
     text
 }
 
-#[test]
-fn union_columns_round_trip() {
+fn stated_with_unions(reverse: bool) -> Document {
     let mut builder = Builder::new(&mut unmetered());
     let union = |sorts: &[Sort]| Sort::Union(Union::of(sorts).unwrap());
     let named = builder
@@ -322,7 +321,7 @@ fn union_columns_round_trip() {
         )
         .unwrap();
     let mut terms = Vec::new();
-    for at in 0..5 {
+    for at in 0..4 {
         let dependency = builder.dependency().unwrap();
         let word = builder.word(&format!("pkg:npm/p{at}@1")).unwrap();
         builder
@@ -333,29 +332,50 @@ fn union_columns_round_trip() {
         builder
             .define(NAME, &[Term::Node(group), Term::Word(name)])
             .unwrap();
-        terms.push((dependency, word, group));
+        terms.push((
+            at,
+            dependency,
+            word,
+            group,
+            builder.word(&format!("k{at}")).unwrap(),
+        ));
     }
-    let key = builder.word("app").unwrap();
+    if reverse {
+        terms.reverse();
+    }
     let mut graph = builder.graph();
-    let workspaces: Vec<u32> = (0..3).map(|_| graph.workspace()).collect();
-    for (at, &(dependency, word, group)) in terms.iter().enumerate() {
-        let workspace = workspaces[at % workspaces.len()];
+    let mut workspaces = Vec::new();
+    for &(at, dependency, word, group, key) in &terms {
+        let workspace = graph.workspace();
+        if at < 2 {
+            workspaces.push(workspace);
+        }
         graph
             .state(ROOT, &[Term::Workspace(workspace), Term::Word(key)])
             .unwrap();
         for term in [Term::Node(dependency), Term::Word(word)] {
             graph.state(named, &[term]).unwrap();
         }
-        for term in [Term::Workspace(workspace), Term::Node(group)] {
-            graph.state(held, &[term]).unwrap();
-        }
+        graph.state(held, &[Term::Node(group)]).unwrap();
     }
-    assert!(graph.state(named, &[Term::Node(terms[0].2)]).is_err());
-    assert!(graph.state(held, &[Term::Node(terms[0].0)]).is_err());
-    let document = builder.finish(&mut unmetered()).unwrap();
+    let only_held = graph.workspace();
+    graph.state(held, &[Term::Workspace(only_held)]).unwrap();
+    for &workspace in &workspaces {
+        graph.state(held, &[Term::Workspace(workspace)]).unwrap();
+    }
+    assert!(graph.state(named, &[Term::Node(terms[0].3)]).is_err());
+    assert!(graph.state(held, &[Term::Node(terms[0].1)]).is_err());
+    builder.finish(&mut unmetered()).unwrap()
+}
+
+#[test]
+fn union_columns_round_trip_and_depend_only_on_facts() {
+    let document = stated_with_unions(false);
+    assert_eq!(document.graphs().next().unwrap().workspaces(), 5);
     let text = round_trips(&document);
     assert!(text.contains(r#"["word","dependency"]"#), "{text}");
     assert!(text.contains(r#"["group","workspace"]"#), "{text}");
+    assert_eq!(text_of(&stated_with_unions(true)), text);
     assert_eq!(text_of(&read_back(&text)), text);
 }
 
@@ -588,6 +608,11 @@ fn malformed_texts_are_refused() {
             r#"["{count}",{{"size":["{presence}","{sizes}"],"tags":["201",[{names}],["x","y","z"]]}}]"#
         )
     };
+    let listed = |column: &str| {
+        format!(
+            r##"{{"spec":"micro-sbom","version":1,"w":["k0"],"e":[{{"c":[{column}],"n":"test.held"}}],"f":{{}},"g":[{{"#":["0"],"test.held":[0,"0"]}}]}}"##
+        )
+    };
     let good = held("011", "02", "35", r#"0,"b",0"#);
     assert!(read_text(&text("1", declaration, &good)).is_ok());
     let counted = good.replacen("{", "[3,{", 1).replacen("]]}]", "]]}]]", 1);
@@ -622,6 +647,8 @@ fn malformed_texts_are_refused() {
             r#"{"c":["word",{"type":"true"}],"n":"test.held"}"#,
             r#"["01",["x","y"]]"#,
         ),
+        listed(r#"{"type":"natural"}"#),
+        listed(r#""word""#),
     ] {
         assert!(read_text(&wrong).is_err(), "{wrong}");
     }

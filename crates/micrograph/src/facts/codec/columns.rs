@@ -231,10 +231,11 @@ impl Writing<'_> {
             }
         }
         let pool = self.pool.filter(|pool| !pool.is_empty());
-        if let Some(pool) = pool
-            && texts.iter().all(|&text| pool.contains_key(text))
-        {
-            let codes: Vec<Nat> = texts.iter().map(|&text| pool[text]).collect();
+        let codes: Option<Vec<Nat>> = texts
+            .iter()
+            .map(|&text| pool.and_then(|pool| pool.get(text)).copied())
+            .collect();
+        if let Some(codes) = codes {
             numbers_json(&codes, out);
             return;
         }

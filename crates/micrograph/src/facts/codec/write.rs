@@ -449,7 +449,6 @@ pub fn text(document: &Document) -> Done<String> {
                 structural(predicate).then_some(predicate),
             )
         });
-        let start = out.len();
         if !written.is_empty() {
             out.push(',');
         }
@@ -502,15 +501,7 @@ pub fn text(document: &Document) -> Done<String> {
             );
         }
         out.push('}');
-        let range = graph_start..out.len();
-        let fresh = written
-            .iter()
-            .all(|known: &Range<usize>| out[known.clone()] != out[range.clone()]);
-        if fresh {
-            written.push(range);
-        } else {
-            out.truncate(start);
-        }
+        written.push(graph_start..out.len());
     }
     let sorted = written
         .windows(2)
