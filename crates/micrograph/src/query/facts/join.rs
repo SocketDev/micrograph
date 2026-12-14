@@ -3,16 +3,17 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 
 use crate::facts::Value;
-use crate::query::engine::glob_matches;
 use crate::query::facts::eval::Run;
-use crate::query::facts::index::{GRAPH, Index, Table, facts, natural};
+use crate::query::facts::holds;
+use crate::query::facts::index::{GRAPH, Index, Table, facts, is_identity, natural};
 use crate::query::facts::plan::{Atom, MatchPlan, TestPlan, VSort};
 use crate::query::facts::rows::{Rows, sort_rows, sort_tails};
+use crate::query::facts::stored::Facts;
 use crate::query::facts::walk::WalkLists;
-use crate::query::predicate::{Order, Resolved};
+use crate::query::predicate::Resolved;
 use crate::util::hybrid::HybridSet;
 use crate::util::lists::{has_bit, set_bit};
-use crate::work::{Done, Work};
+use crate::work::{Done, Ticket, Work};
 
 /// A test of one variable's terms, each term tested once a run.
 enum Check {
@@ -44,8 +45,12 @@ enum Access<'a> {
         reflexive: bool,
         below: u32,
         first: u32,
+        walks: Vec<Arc<WalkLists>>,
     },
 }
+
+// Walks whose lists a pattern reads, each with whether it reads their roots, not their steps.
+type Reads = Vec<(Arc<WalkLists>, bool)>;
 
 /// Where a level's candidates come from.
 enum Driver {
@@ -56,9 +61,11 @@ enum Driver {
         to: usize,
     },
     Set(HybridSet),
-    Words(Vec<u32>),
+    WordsOfCheck(usize),
     Every(u32, u32),
 }
+
+const DEDUPE_FROM: usize = 1 << 16;
 
 struct Join<'a, 'r> {
     run: &'r Run<'a>,
@@ -68,12 +75,15 @@ struct Join<'a, 'r> {
     accesses: Vec<Access<'r>>,
     checks: Vec<Vec<Check>>,
     bound: Vec<u32>,
-    ranges: Vec<(usize, usize, usize)>,
+    ranges: Vec<(usize, usize)>,
     last_selected: usize,
     tail: bool,
     out: Vec<u32>,
     tails: Vec<HybridSet>,
     sets: FxHashMap<(usize, u32), HybridSet>,
+    visited: Vec<u64>,
+    kept: Ticket,
+    deduped_len: usize,
 }
 
 /// Rows of the variables `plan` selects, for every binding of its variables that its
@@ -109,7 +119,7 @@ pub fn matched(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Rows> {
             _held: work.ticket(),
         });
     }
-    let checks = checks(run, plan, work)?;
+    let (checks, _checking) = checks(run, plan, work)?;
     let order = order(run, plan, &rows, &checks);
     let mut level_of = vec![usize::MAX; plan.vars.len()];
     for (level, &var) in order.iter().enumerate() {
@@ -121,7 +131,6 @@ pub fn matched(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Rows> {
     for (at, atom) in plan.atoms.iter().enumerate() {
         specs.push(access_spec(
             run,
-            plan,
             atom,
             at,
             &level_of,
@@ -147,10 +156,11 @@ pub fn matched(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Rows> {
         Some(var) == plan.select.last().copied()
             && last_selected + 1 == order.len()
             && checks[var].is_empty()
-            && matches!(
-                (providers.next(), providers.next()),
-                (Some(Access::Walk { .. } | Access::Closure { .. }), None)
-            )
+            && match (providers.next(), providers.next()) {
+                (Some(Access::Walk { source, node, .. }), None) => *node == var && *source != var,
+                (Some(Access::Closure { from, to, .. }), None) => from != to,
+                _ => false,
+            }
     });
     let mut join = Join {
         run,
@@ -165,25 +175,29 @@ pub fn matched(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Rows> {
         out: Vec::new(),
         tails: Vec::new(),
         sets: FxHashMap::default(),
+        visited: Vec::new(),
+        kept: work.ticket(),
+        deduped_len: 0,
         order,
     };
     join.ranges = join
         .accesses
         .iter()
         .map(|access| match access {
-            Access::Table { table, .. } => (0, table.len(), 0),
-            _ => (0, 0, 0),
+            Access::Table { table, .. } => (0, table.len()),
+            _ => (0, 0),
         })
         .collect();
+    read_open_lists(run, plan, &rows, &join.accesses, &join.checks, work)?;
     let mut held = work.ticket();
     if !join.order.is_empty() {
         join.level(0, &mut held, work)?;
     }
     let width = plan.select.len();
-    let Join { out, tails, .. } = join;
-    let mut out = out;
+    let Join { mut out, tails, .. } = join;
     if tail {
-        let (data, tails) = sort_tails(width, out, tails, work)?;
+        debug_assert_eq!(out.len(), tails.len() * (width - 1));
+        let (data, tails) = sort_tails(width, out, tails, &mut held, work)?;
         return Ok(Rows {
             width,
             data,
@@ -226,6 +240,7 @@ enum Spec {
         depth: Option<u32>,
         reflexive: bool,
         sort: VSort,
+        walks: Vec<Arc<WalkLists>>,
     },
 }
 
@@ -240,15 +255,15 @@ impl Spec {
             Some(at) => Table::Rows(&indexes[at].data, indexes[at].width),
             None => {
                 let known = &run.engine.catalog.predicates[predicate];
-                match known.id {
-                    Some(id) => {
-                        let tuples = run.engine.document.define(id).stated();
+                match known.ids.as_slice() {
+                    &[id] => {
+                        let facts = Facts::define(&run.engine.document, id);
                         let columns = (0..known.columns.len())
-                            .map(|at| tuples.column(at))
+                            .map(|at| facts.column(at))
                             .collect();
-                        Table::Columns(columns, tuples.len())
+                        Table::Columns(columns, facts.rows())
                     }
-                    None => Table::Rows(&[], known.columns.len()),
+                    _ => Table::Rows(&[], known.columns.len()),
                 }
             }
         };
@@ -285,6 +300,7 @@ impl Spec {
                 depth,
                 reflexive,
                 sort,
+                walks,
             } => Access::Closure {
                 table: table_of(forward, predicate),
                 back: Table::Rows(&indexes[back].data, indexes[back].width),
@@ -294,6 +310,7 @@ impl Spec {
                 reflexive,
                 below: run.engine.space.below(&sort),
                 first: run.engine.space.first(&sort),
+                walks,
             },
         }
     }
@@ -312,7 +329,6 @@ impl Access<'_> {
 #[allow(clippy::too_many_arguments)]
 fn access_spec(
     run: &Run,
-    plan: &MatchPlan,
     atom: &Atom,
     at: usize,
     level_of: &[usize],
@@ -370,12 +386,7 @@ fn access_spec(
                 .expect("evaluated")
                 .1;
             let (vars, columns, equal) = layout(slots, None);
-            let identity = equal.is_empty()
-                && columns.len() == rows.width
-                && columns
-                    .iter()
-                    .enumerate()
-                    .all(|(at, &column)| column == at as u32);
+            let identity = equal.is_empty() && is_identity(&columns, rows.width);
             let kept = match (identity, &rows.tails) {
                 (true, None) => rows.clone(),
                 _ => Arc::new(project(rows, &columns, &equal, work)?),
@@ -408,7 +419,12 @@ fn access_spec(
                 }
             };
             indexes.push(engine.index(*predicate, &[1, 0], &[], work)?);
-            let _ = plan;
+            let mut walks = Vec::new();
+            for (walk, known) in engine.catalog.walks.iter().enumerate() {
+                if known.step == *predicate && engine.flags_any(walk) {
+                    walks.push(engine.walk_lists(walk, work)?);
+                }
+            }
             Spec::Closure {
                 forward,
                 back: indexes.len() - 1,
@@ -418,6 +434,7 @@ fn access_spec(
                 depth: *depth,
                 reflexive: *reflexive,
                 sort: known.columns[0].clone(),
+                walks,
             }
         }
     })
@@ -447,7 +464,8 @@ fn project(rows: &Rows, columns: &[u32], equal: &[(u32, u32)], work: &mut Work) 
     })
 }
 
-fn checks(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Vec<Vec<Check>>> {
+fn checks(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<(Vec<Vec<Check>>, Ticket)> {
+    let mut held = work.ticket();
     let mut checks: Vec<Vec<Check>> = (0..plan.vars.len()).map(|_| Vec::new()).collect();
     for (var, test) in &plan.tests {
         let check = match test {
@@ -456,6 +474,7 @@ fn checks(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Vec<Vec<Check>>>
                 for text in run.values(arg)? {
                     work.one()?;
                     if let Some(word) = run.engine.document.words().find(&text) {
+                        held.room(&mut found, 1)?;
                         found.push(word);
                     }
                 }
@@ -468,6 +487,7 @@ fn checks(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Vec<Vec<Check>>>
                 let word = matches!(plan.vars[*var].sort, VSort::Word);
                 let below = run.engine.space.below(&plan.vars[*var].sort) as usize;
                 work.steps(below / 32 + 1)?;
+                held.add(below.div_ceil(64) * 2 * size_of::<u64>())?;
                 Check::Pred {
                     test,
                     word,
@@ -478,7 +498,7 @@ fn checks(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Vec<Vec<Check>>>
         };
         checks[*var].push(check);
     }
-    Ok(checks)
+    Ok((checks, held))
 }
 
 /// The order variables are bound in: tested and small first, each next to those bound,
@@ -595,14 +615,11 @@ impl Join<'_, '_> {
                     let at = term as usize;
                     if !has_bit(known, at) {
                         set_bit(known, at);
-                        let held = match word {
-                            true => holds_text(test, engine.document.words().get(term), work)?,
-                            false => holds_value(
-                                test,
-                                engine.document.values().get(engine.space.value(term)),
-                                work,
-                            )?,
+                        let value = match word {
+                            true => Value::Text(engine.document.words().get(term)),
+                            false => engine.document.values().get(engine.space.value(term)),
                         };
+                        let held = holds::holds(test, Some(value), work)?;
                         if held {
                             set_bit(holds, at);
                         }
@@ -639,7 +656,14 @@ impl Join<'_, '_> {
             let set = match self.sets.get(&(atom, term)) {
                 Some(set) => set.clone(),
                 None => {
-                    let set = closure(table, term, *depth, *reflexive, *below, *first, work)?;
+                    let reach = Reach {
+                        depth: *depth,
+                        reflexive: *reflexive,
+                        below: *below,
+                        first: *first,
+                    };
+                    let set = closure(table, term, reach, &mut self.visited, &mut self.kept, work)?;
+                    self.kept.room(&mut self.sets, 1)?;
                     self.sets.insert((atom, term), set.clone());
                     set
                 }
@@ -667,20 +691,17 @@ impl Join<'_, '_> {
                 let set = match lists.source_position(term) {
                     Some(position) => {
                         let reading = self.run.engine.reading(*walk, lists, position, work)?;
-                        self.run.read(lists, position);
+                        self.run.read(lists, position)?;
                         for &node in &reading.flagged {
-                            self.run.read(lists, node);
+                            self.run.read(lists, node)?;
                         }
                         reading.set.clone()
                     }
                     None => HybridSet::below([], lists.nodes, work)?,
                 };
+                self.kept.room(&mut self.sets, 1)?;
                 self.sets.insert((atom, term), set.clone());
                 Some(set)
-            }
-            Access::Walk { lists, source, .. } if *source == var => {
-                let _ = lists;
-                None
             }
             Access::Closure {
                 table,
@@ -691,21 +712,24 @@ impl Join<'_, '_> {
                 reflexive,
                 below,
                 first,
+                ..
             } => {
-                let (start, table, other) = match (var == *to, var == *from) {
-                    (true, _) if self.level_of[*from] < self.level_of[*to] => {
-                        (bound[*from], table, *from)
-                    }
-                    (_, true) if self.level_of[*to] < self.level_of[*from] => {
-                        (bound[*to], back, *to)
-                    }
+                let (start, table) = match (var == *to, var == *from) {
+                    (true, _) if self.level_of[*from] < self.level_of[*to] => (bound[*from], table),
+                    (_, true) if self.level_of[*to] < self.level_of[*from] => (bound[*to], back),
                     _ => return Ok(None),
                 };
-                let _ = other;
                 if let Some(set) = self.sets.get(&(atom, start)) {
                     return Ok(Some(set.clone()));
                 }
-                let set = closure(table, start, *depth, *reflexive, *below, *first, work)?;
+                let reach = Reach {
+                    depth: *depth,
+                    reflexive: *reflexive,
+                    below: *below,
+                    first: *first,
+                };
+                let set = closure(table, start, reach, &mut self.visited, &mut self.kept, work)?;
+                self.kept.room(&mut self.sets, 1)?;
                 self.sets.insert((atom, start), set.clone());
                 Some(set)
             }
@@ -713,12 +737,7 @@ impl Join<'_, '_> {
         })
     }
 
-    fn level(
-        &mut self,
-        level: usize,
-        held: &mut crate::work::Ticket,
-        work: &mut Work,
-    ) -> Done<bool> {
+    fn level(&mut self, level: usize, held: &mut Ticket, work: &mut Work) -> Done<bool> {
         if level == self.order.len() {
             return Ok(true);
         }
@@ -770,36 +789,38 @@ impl Join<'_, '_> {
             if !join.check(var, term, work)? || !join.onto_itself(var, term, work)? {
                 return Ok(false);
             }
-            let saved: Vec<(usize, usize, usize)> =
+            let saved: Vec<(usize, usize)> =
                 tables.iter().map(|&(atom, _)| join.ranges[atom]).collect();
             let mut empty = false;
             for &(atom, column) in &tables {
-                let (from, to, _) = join.ranges[atom];
+                let (from, to) = join.ranges[atom];
                 let Access::Table { table, .. } = &join.accesses[atom] else {
                     unreachable!("a table");
                 };
-                let low = table.seek(from, to, column, term);
-                let high = table.seek(low, to, column, term.saturating_add(1));
-                let high = if term == u32::MAX { to } else { high };
+                let rows = table.range(from, to, column, term);
+                let (low, high) = (rows.start, rows.end);
                 if low == high {
                     empty = true;
                     break;
                 }
-                join.ranges[atom] = (low, high, column + 1);
+                join.ranges[atom] = (low, high);
             }
             let mut kept = false;
             if !empty {
                 join.bound[var] = term;
                 if level == join.last_selected {
                     if join.level(level + 1, held, work)? {
-                        let row: Vec<u32> = join
-                            .plan
-                            .select
-                            .iter()
-                            .map(|&var| join.bound[var])
-                            .collect();
-                        held.room(&mut join.out, row.len())?;
-                        join.out.extend_from_slice(&row);
+                        let width = join.plan.select.len();
+                        held.room(&mut join.out, width)?;
+                        let bound = &join.bound;
+                        join.out
+                            .extend(join.plan.select.iter().map(|&var| bound[var]));
+                        // Rows repeat where a variable bound before is not selected: dedupe as
+                        // they double, so they stay near the answer's size.
+                        if join.out.len() >= 2 * join.deduped_len.max(DEDUPE_FROM) {
+                            sort_rows(width, &mut join.out, held, work)?;
+                            join.deduped_len = join.out.len();
+                        }
                         kept = true;
                     }
                 } else {
@@ -847,12 +868,16 @@ impl Join<'_, '_> {
                     }
                 }
             }
-            Driver::Words(words) => {
-                for term in words {
+            Driver::WordsOfCheck(check) => {
+                let mut at = 0;
+                while let Check::Words(words) = &self.checks[var][check]
+                    && let Some(&term) = words.get(at)
+                {
                     found |= each(self, term, work)?;
                     if found && existential {
                         return Ok(true);
                     }
+                    at += 1;
                 }
             }
             Driver::Every(first, below) => {
@@ -875,7 +900,7 @@ impl Join<'_, '_> {
             }
         };
         for &(atom, column) in tables {
-            let (from, to, _) = self.ranges[atom];
+            let (from, to) = self.ranges[atom];
             offer(
                 to - from,
                 Driver::Range {
@@ -890,9 +915,9 @@ impl Join<'_, '_> {
         for set in sets {
             offer(set.len() as usize, Driver::Set(set.clone()), &mut best);
         }
-        for check in &self.checks[var] {
+        for (at, check) in self.checks[var].iter().enumerate() {
             if let Check::Words(words) = check {
-                offer(words.len(), Driver::Words(words.clone()), &mut best);
+                offer(words.len(), Driver::WordsOfCheck(at), &mut best);
             }
         }
         match best {
@@ -916,147 +941,290 @@ impl Join<'_, '_> {
     }
 }
 
-/// The terms reached from `start` by 1 to `depth` rows of `table` (0 to `depth` with
-/// `reflexive`), each visited once.
-fn closure(
-    table: &Table,
-    start: u32,
+#[derive(Clone, Copy)]
+struct Reach {
     depth: Option<u32>,
     reflexive: bool,
     below: u32,
     first: u32,
+}
+
+/// The terms reached from `start` by 1 to `depth` rows of `table` (0 to `depth` with
+/// `reflexive`), each visited once; `visited` is clear before and after.
+fn closure(
+    table: &Table,
+    start: u32,
+    reach: Reach,
+    visited: &mut Vec<u64>,
+    kept: &mut Ticket,
     work: &mut Work,
 ) -> Done<HybridSet> {
-    let span = below.saturating_sub(first) as usize;
-    let mut seen = vec![0u64; span.div_ceil(64)];
+    let Reach {
+        depth,
+        reflexive,
+        below,
+        first,
+    } = reach;
+    let words = (below.saturating_sub(first) as usize).div_ceil(64);
+    if visited.len() < words {
+        work.steps(words - visited.len())?;
+        kept.room(visited, words - visited.len())?;
+        visited.resize(words, 0);
+    }
+    let mut held = work.ticket();
     let mut found: Vec<u32> = Vec::new();
     let mut frontier = vec![start];
+    let mut frontier_held = work.ticket();
     let mut steps = 0;
     if reflexive && start >= first && start < below {
-        set_bit(&mut seen, (start - first) as usize);
+        set_bit(visited, (start - first) as usize);
         found.push(start);
     }
-    while !frontier.is_empty() && depth.is_none_or(|depth| steps < depth) {
-        steps += 1;
-        let mut next = Vec::new();
-        for &node in &frontier {
-            let low = table.seek(0, table.len(), 0, node);
-            let high = table.seek(low, table.len(), 0, node.saturating_add(1));
-            work.steps(high - low + 1)?;
-            for row in low..high {
-                let child = table.get(row, 1);
-                if child < first || child >= below {
-                    continue;
-                }
-                let at = (child - first) as usize;
-                if !has_bit(&seen, at) {
-                    set_bit(&mut seen, at);
-                    found.push(child);
-                    next.push(child);
+    let reached = (|| -> Done<()> {
+        while !frontier.is_empty() && depth.is_none_or(|depth| steps < depth) {
+            steps += 1;
+            let mut next = Vec::new();
+            let mut next_held = work.ticket();
+            for &node in &frontier {
+                let rows = table.range(0, table.len(), 0, node);
+                work.steps(rows.len() + 1)?;
+                for row in rows {
+                    let child = table.get(row, 1);
+                    if child < first || child >= below {
+                        continue;
+                    }
+                    let at = (child - first) as usize;
+                    if !has_bit(visited, at) {
+                        set_bit(visited, at);
+                        held.room(&mut found, 1)?;
+                        found.push(child);
+                        next_held.room(&mut next, 1)?;
+                        next.push(child);
+                    }
                 }
             }
+            frontier = next;
+            frontier_held = next_held;
         }
-        frontier = next;
+        Ok(())
+    })();
+    for &term in &found {
+        let at = (term - first) as usize;
+        visited[at / 64] &= !(1 << (at % 64));
     }
+    reached?;
     HybridSet::below(found, below, work)
 }
 
-pub fn holds_text(test: &Resolved, text: &str, work: &mut Work) -> Done<bool> {
-    holds(test, Some(Value::Text(text)), work)
-}
-
-pub fn holds_value(test: &Resolved, value: Value<'_>, work: &mut Work) -> Done<bool> {
-    holds(test, Some(value), work)
-}
-
-fn equal(value: &Value<'_>, json: &serde_json::Value) -> bool {
-    use serde_json::Value as Json;
-    match (value, json) {
-        (Value::Null, Json::Null) => true,
-        (Value::Bool(x), Json::Bool(y)) => x == y,
-        (Value::Number(x), Json::Number(y)) => y.as_f64() == x.parse().ok(),
-        (Value::Text(x), Json::String(y)) => x == y,
-        (Value::List(list), Json::Array(items)) => {
-            list.len() == items.len() && list.iter().zip(items).all(|(x, y)| equal(&x, y))
-        }
-        (Value::Object(object), Json::Object(members)) => {
-            object.iter().count() == members.len()
-                && members.iter().all(|(name, member)| {
-                    object.get(name).is_some_and(|value| equal(&value, member))
-                })
+/// Adds to the caveat the flagged terms whose lists the patterns read: a closure over a walk's
+/// step the steps of each node it steps from, a fact pattern over its roots or step the lists
+/// of the terms its first column binds.
+fn read_open_lists(
+    run: &Run,
+    plan: &MatchPlan,
+    rows: &[(usize, Arc<Rows>)],
+    accesses: &[Access],
+    checks: &[Vec<Check>],
+    work: &mut Work,
+) -> Done<()> {
+    let engine = run.engine;
+    let reads_first = |at: usize, var: usize| match &plan.atoms[at] {
+        Atom::Fact {
+            predicate, slots, ..
+        } => {
+            slots[0] == Some(var)
+                && engine
+                    .catalog
+                    .walks
+                    .iter()
+                    .any(|walk| walk.roots == *predicate || walk.step == *predicate)
         }
         _ => false,
-    }
-}
-
-fn holds(test: &Resolved, value: Option<Value<'_>>, work: &mut Work) -> Done<bool> {
-    work.one()?;
-    let Some(value) = value else {
-        return Ok(false);
     };
-    Ok(match test {
-        Resolved::Eq(wanted) => equal(&value, wanted),
-        Resolved::In(wanted) => wanted.iter().any(|wanted| equal(&value, wanted)),
-        Resolved::Cmp(op, bound) => {
-            matches!(value, Value::Number(text) if text.parse().is_ok_and(|number| order_holds(*op, number, *bound)))
+    // Sorted lists of the terms each other fact or rows pattern allows `var`, apart from those
+    // reading its lists; none where nothing else binds it.
+    let allowed = |var: usize, at: usize, work: &mut Work| -> Done<Vec<Allowed>> {
+        let mut lists = Vec::new();
+        for (other, atom) in plan.atoms.iter().enumerate() {
+            if other == at || reads_first(other, var) {
+                continue;
+            }
+            let (slots, rows_of) = match atom {
+                Atom::Fact { slots, .. } => (slots, None),
+                Atom::Rows { slots, .. } => (slots, rows.iter().find(|(at, _)| *at == other)),
+                _ => continue,
+            };
+            let Some(column) = slots.iter().position(|slot| *slot == Some(var)) else {
+                continue;
+            };
+            let column = column as u32;
+            let words = slots.iter().enumerate().find_map(|(at, slot)| {
+                let words = checks[(*slot)?].iter().find_map(|check| match check {
+                    Check::Words(words) => Some(words),
+                    _ => None,
+                })?;
+                Some((at as u32, words))
+            });
+            lists.push(match (atom, rows_of, words) {
+                (Atom::Fact { predicate, .. }, _, Some((word, words))) => {
+                    let index = engine.index(*predicate, &[word, column], &[], work)?;
+                    let table = Table::Rows(&index.data, 2);
+                    let mut held = work.ticket();
+                    let mut terms = Vec::new();
+                    for &word in words {
+                        let found = table.range(0, table.len(), 0, word);
+                        work.steps(found.len() + 1)?;
+                        held.room(&mut terms, found.len())?;
+                        terms.extend(found.map(|row| table.get(row, 1)));
+                    }
+                    terms.sort_unstable();
+                    terms.dedup();
+                    Allowed::Terms { terms, _held: held }
+                }
+                (Atom::Fact { predicate, .. }, _, None) => {
+                    Allowed::Index(engine.index(*predicate, &[column], &[], work)?)
+                }
+                (_, Some((_, rows)), _) => Allowed::Rows(project(rows, &[column], &[], work)?),
+                _ => continue,
+            });
         }
-        Resolved::Glob(globs) => match value {
-            Value::Text(text) => {
-                let mut found = false;
-                for glob in globs {
-                    work.steps(1 + glob.len() * text.len() / 8)?;
-                    if glob_matches(glob, text) {
-                        found = true;
-                        break;
+        Ok(lists)
+    };
+    let admits = |lists: &[Allowed], term: u32| {
+        lists
+            .iter()
+            .all(|list| list.terms().binary_search(&term).is_ok())
+    };
+    for (at, atom) in plan.atoms.iter().enumerate() {
+        match atom {
+            Atom::Fact { slots, .. } => {
+                let Some(reads) = caveat(run, atom, work)? else {
+                    continue;
+                };
+                let lists = match slots[0] {
+                    Some(var) => allowed(var, at, work)?,
+                    None => Vec::new(),
+                };
+                let mut held = work.ticket();
+                for (walk, position) in every_flagged(&reads, &mut held, work)? {
+                    let lists_of = &reads[walk].0;
+                    work.one()?;
+                    if admits(&lists, lists_of.term(position)) {
+                        run.read(lists_of, position)?;
                     }
                 }
-                found
             }
-            _ => false,
-        },
-        Resolved::Field(name, test) => match value {
-            Value::Object(object) => holds(test, object.get(name), work)?,
-            _ => false,
-        },
-        Resolved::Any(test) => match value {
-            Value::List(list) => {
-                let mut found = false;
-                for item in list.iter() {
-                    if holds(test, Some(item), work)? {
-                        found = true;
-                        break;
+            Atom::Closure { from, depth, .. } => {
+                let Access::Closure { table, walks, .. } = &accesses[at] else {
+                    unreachable!("a closure");
+                };
+                if walks.is_empty() {
+                    continue;
+                }
+                let lists = allowed(*from, at, work)?;
+                let reads: Reads = walks.iter().map(|lists| (lists.clone(), false)).collect();
+                let mut held = work.ticket();
+                let flagged = every_flagged(&reads, &mut held, work)?;
+                if flagged.is_empty() {
+                    continue;
+                }
+                let Some(smallest) = lists.iter().min_by_key(|list| list.terms().len()) else {
+                    for (walk, position) in flagged {
+                        run.read(&reads[walk].0, position)?;
+                    }
+                    continue;
+                };
+                let nodes = engine.space.dependencies as usize;
+                let mut visited = vec![0u64; nodes.div_ceil(64)];
+                held.add(visited.len() * size_of::<u64>())?;
+                work.steps(visited.len())?;
+                let mut frontier: Vec<u32> = Vec::new();
+                for &term in smallest.terms() {
+                    work.one()?;
+                    if (term as usize) < nodes && admits(&lists, term) {
+                        set_bit(&mut visited, term as usize);
+                        held.room(&mut frontier, 1)?;
+                        frontier.push(term);
                     }
                 }
-                found
-            }
-            _ => false,
-        },
-        Resolved::And(tests) => {
-            for test in tests {
-                if !holds(test, Some(value), work)? {
-                    return Ok(false);
+                let mut steps = 0;
+                while !frontier.is_empty() {
+                    for &node in &frontier {
+                        for (lists, _) in &reads {
+                            run.read(lists, node as i32)?;
+                        }
+                    }
+                    steps += 1;
+                    if depth.is_some_and(|depth| steps >= depth) {
+                        break;
+                    }
+                    let mut next = Vec::new();
+                    let mut next_held = work.ticket();
+                    for &node in &frontier {
+                        let found = table.range(0, table.len(), 0, node);
+                        work.steps(found.len() + 1)?;
+                        for row in found {
+                            let child = table.get(row, 1);
+                            if (child as usize) < nodes && !has_bit(&visited, child as usize) {
+                                set_bit(&mut visited, child as usize);
+                                next_held.room(&mut next, 1)?;
+                                next.push(child);
+                            }
+                        }
+                    }
+                    frontier = next;
                 }
             }
-            true
+            _ => {}
         }
-        Resolved::Or(tests) => {
-            for test in tests {
-                if holds(test, Some(value), work)? {
-                    return Ok(true);
-                }
-            }
-            false
-        }
-        Resolved::Not(test) => !holds(test, Some(value), work)?,
-        Resolved::Exists => true,
-    })
+    }
+    Ok(())
 }
 
-fn order_holds(op: Order, x: f64, y: f64) -> bool {
-    match op {
-        Order::Below => x < y,
-        Order::AtMost => x <= y,
-        Order::Above => x > y,
-        Order::AtLeast => x >= y,
+/// The terms, ascending, a pattern lets a variable take.
+enum Allowed {
+    Index(Arc<Index>),
+    Rows(Rows),
+    Terms { terms: Vec<u32>, _held: Ticket },
+}
+
+impl Allowed {
+    fn terms(&self) -> &[u32] {
+        match self {
+            Allowed::Index(index) => &index.data,
+            Allowed::Rows(rows) => &rows.data,
+            Allowed::Terms { terms, .. } => terms,
+        }
     }
+}
+
+fn every_flagged(reads: &Reads, held: &mut Ticket, work: &mut Work) -> Done<Vec<(usize, i32)>> {
+    let mut found = Vec::new();
+    for (at, (lists, roots)) in reads.iter().enumerate() {
+        let (nodes, sources) = lists.flagged(held, work)?;
+        let positions = match roots {
+            true => sources,
+            false => nodes,
+        };
+        held.room(&mut found, positions.len())?;
+        found.extend(positions.into_iter().map(|position| (at, position)));
+    }
+    Ok(found)
+}
+
+/// The walks whose roots or steps a fact pattern reads, where any of their terms is flagged.
+fn caveat(run: &Run, atom: &Atom, work: &mut Work) -> Done<Option<Reads>> {
+    let Atom::Fact { predicate, .. } = atom else {
+        return Ok(None);
+    };
+    let engine = run.engine;
+    let mut reads = Vec::new();
+    for (walk, known) in engine.catalog.walks.iter().enumerate() {
+        for (read, roots) in [(known.roots, true), (known.step, false)] {
+            if read == *predicate && engine.flags_any(walk) {
+                reads.push((engine.walk_lists(walk, work)?, roots));
+            }
+        }
+    }
+    Ok((!reads.is_empty()).then_some(reads))
 }

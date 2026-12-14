@@ -1,6 +1,13 @@
-use serde::Deserialize;
-use serde_json::Value;
+use std::sync::{Arc, LazyLock};
 
+use serde::Deserialize;
+use serde_json::{Map, Value};
+
+use crate::facts::Sort;
+use crate::facts::predicates::built_ins;
+use crate::overlay::ordered::Json;
+use crate::overlay::types::{Type, TypeError, ValueType, fail, value_type};
+use crate::util::i_json::i_json_text;
 use crate::util::js::compare_code_units;
 use crate::work::{Done, Rule, query_error};
 
@@ -15,7 +22,7 @@ pub enum TermSort {
 pub enum Column {
     /// One sort, or a union of several.
     Term(Vec<TermSort>),
-    Value,
+    Value(Type),
 }
 
 #[derive(Clone, Debug)]
@@ -70,8 +77,7 @@ struct Written {
     version: u32,
     sorts: Vec<WrittenSort>,
     #[serde(default)]
-    #[allow(dead_code)]
-    types: Option<serde_json::Map<String, Value>>,
+    types: Option<Json>,
     define: Vec<WrittenPredicate>,
     #[serde(default)]
     state: Vec<WrittenPredicate>,
@@ -128,12 +134,119 @@ fn refused<T>(message: String) -> Done<T> {
     query_error(Rule::Spec, message)
 }
 
+static MICRO_SBOM: LazyLock<Arc<FactSpec>> = LazyLock::new(|| {
+    let mut spec =
+        FactSpec::compile(include_str!("micro-sbom.spec.json")).expect("the MicroSBOM spec");
+    for built_in in built_ins() {
+        if spec.predicate(&built_in.name).is_some() {
+            continue;
+        }
+        let columns = built_in
+            .columns
+            .iter()
+            .map(|sort| spec.column_of(sort))
+            .collect();
+        let compiled = spec
+            .predicate_of_columns(built_in.name.to_string(), columns, None, false)
+            .expect("a built-in fits the MicroSBOM spec");
+        spec.predicates.push(compiled);
+    }
+    Arc::new(spec)
+});
+
 impl FactSpec {
+    pub fn micro_sbom() -> Arc<FactSpec> {
+        MICRO_SBOM.clone()
+    }
+
+    /// This spec with a host's predicates, in the writer's declaration form: `[name, entry]`
+    /// pairs, a predicate `{context, value?, values?}` stated per graph, or a named type
+    /// `{value}`.
+    pub fn declaring(&self, declarations: &Value) -> Done<FactSpec> {
+        let Some(entries) = declarations.as_array() else {
+            return refused("Declarations are a list of [name, entry] pairs".into());
+        };
+        let mut named = Map::new();
+        let mut predicates: Vec<(&str, &Map<String, Value>)> = Vec::new();
+        for pair in entries {
+            let (Some(name), Some(Value::Object(entry))) =
+                (pair.get(0).and_then(Value::as_str), pair.get(1))
+            else {
+                return refused("A declaration is a [name, entry] pair".into());
+            };
+            if named.contains_key(name) || predicates.iter().any(|(known, _)| *known == name) {
+                return refused(format!("The declarations name {name} twice"));
+            }
+            match (entry.get("context"), entry.get("value")) {
+                (Some(_), _) => predicates.push((name, entry)),
+                (None, Some(value)) => {
+                    named.insert(name.to_string(), value.clone());
+                }
+                (None, None) => {
+                    return refused(format!("Declaration {name} has neither context nor value"));
+                }
+            }
+        }
+        let mut pending = Vec::new();
+        let mut types: Map<String, Value> = named
+            .iter()
+            .map(|(name, value)| (name.clone(), plain_type(value, &mut pending)))
+            .collect();
+        let mut columns_of = Vec::new();
+        for (name, entry) in &predicates {
+            let Some(Value::Array(context)) = entry.get("context") else {
+                return refused(format!("Predicate {name}'s context is a list of sorts"));
+            };
+            let values = match (entry.get("value"), entry.get("values")) {
+                (Some(value), None) => vec![value.clone()],
+                (None, Some(Value::Array(values))) => values.clone(),
+                (None, None) => Vec::new(),
+                _ => return refused(format!("Predicate {name} has value and values")),
+            };
+            let mut columns = context.clone();
+            for value in values {
+                columns.push(plain_type(&value, &mut pending));
+            }
+            columns_of.push(columns);
+        }
+        while let Some((name, value)) = pending.pop() {
+            let plain = plain_type(&value, &mut pending);
+            match types.get(&name) {
+                Some(known) if *known != plain => {
+                    return refused(format!("The declarations give type {name} twice"));
+                }
+                Some(_) => {}
+                None => {
+                    types.insert(name, plain);
+                }
+            }
+        }
+        let types = Json::deserialize(&Value::Object(types))
+            .map_err(|problem| problem.to_string())
+            .or_else(refused)?;
+        let mut spec = self.clone();
+        for ((name, _), columns) in predicates.into_iter().zip(columns_of) {
+            let written = WrittenPredicate {
+                name: name.to_string(),
+                key: None,
+                columns,
+                roles: None,
+            };
+            let compiled = spec.predicate_of(written, false, &types)?;
+            spec.predicates.push(compiled);
+        }
+        Ok(spec)
+    }
+
     pub fn compile(text: &str) -> Done<FactSpec> {
+        if let Err(problem) = i_json_text(text.as_bytes()) {
+            return refused(format!("The spec is no I-JSON: {problem}"));
+        }
         let written: Written = match serde_json::from_str(text) {
             Ok(written) => written,
             Err(problem) => return refused(format!("The spec is not one: {problem}")),
         };
+        let types = written.types.unwrap_or(Json::Object(Vec::new()));
         let mut sorts = Vec::new();
         for sort in written.sorts {
             if sort.name == "word" || sorts.iter().any(|known: &SpecSort| known.name == sort.name) {
@@ -162,7 +275,7 @@ impl FactSpec {
                     .map(|predicate| (false, predicate)),
             )
         {
-            let compiled = spec.predicate_of(predicate, define)?;
+            let compiled = spec.predicate_of(predicate, define, &types)?;
             spec.predicates.push(compiled);
         }
         let mut names: Vec<&String> = written.walks.keys().collect();
@@ -192,7 +305,12 @@ impl FactSpec {
         }
     }
 
-    fn predicate_of(&self, written: WrittenPredicate, define: bool) -> Done<SpecPredicate> {
+    fn predicate_of(
+        &self,
+        written: WrittenPredicate,
+        define: bool,
+        types: &Json,
+    ) -> Done<SpecPredicate> {
         let name = written.name;
         if self.predicates.iter().any(|known| known.name == name) {
             return refused(format!("The spec names predicate {name} twice"));
@@ -210,7 +328,18 @@ impl FactSpec {
                     }
                 },
                 Value::Object(_) => {
-                    columns.push(Column::Value);
+                    let typed = Json::deserialize(column)
+                        .map_err(|problem| problem.to_string())
+                        .and_then(|value| {
+                            let named =
+                                |name: &str, place: &str| named_type(types, name, place, &[]);
+                            value_type(&value, &named, &name, true)
+                                .map_err(|TypeError(problem)| problem)
+                        });
+                    match typed {
+                        Ok(typed) => columns.push(Column::Value(typed)),
+                        Err(problem) => return refused(problem),
+                    }
                     continue;
                 }
                 _ => return refused(format!("Predicate {name} has a column that is none")),
@@ -230,24 +359,32 @@ impl FactSpec {
                             "Identifying predicate {name} has a column of a local sort"
                         ));
                     }
+                    if matches!(columns.last(), Some(Column::Value(_))) {
+                        return refused(format!(
+                            "Predicate {name} has a term column after a value column"
+                        ));
+                    }
                     columns.push(Column::Term(union));
                 }
                 _ => return refused(format!("Predicate {name} has a column naming no sort")),
             }
         }
+        self.predicate_of_columns(name, columns, written.roles, define)
+    }
+
+    fn predicate_of_columns(
+        &self,
+        name: String,
+        columns: Vec<Column>,
+        roles: Option<Vec<String>>,
+        define: bool,
+    ) -> Done<SpecPredicate> {
         if columns.is_empty() {
             return refused(format!("Predicate {name} has no columns"));
         }
-        let roles = match written.roles {
+        let roles = match roles {
             Some(roles) => roles,
-            None => columns
-                .iter()
-                .map(|column| match column {
-                    Column::Term(union) if union.len() == 1 => self.sort_name(union[0]).to_string(),
-                    Column::Term(_) => "node".to_string(),
-                    Column::Value => "value".to_string(),
-                })
-                .collect(),
+            None => self.default_roles(&columns),
         };
         let distinct = roles
             .iter()
@@ -264,6 +401,62 @@ impl FactSpec {
             roles,
             define,
         })
+    }
+
+    fn default_roles(&self, columns: &[Column]) -> Vec<String> {
+        let bases: Vec<String> = columns
+            .iter()
+            .map(|column| match column {
+                Column::Term(union) => self.union_role(union),
+                Column::Value(_) => "value".to_string(),
+            })
+            .collect();
+        bases
+            .iter()
+            .enumerate()
+            .map(
+                |(at, base)| match bases[..at].iter().filter(|known| *known == base).count() {
+                    0 => base.clone(),
+                    earlier => format!("{base}{}", earlier + 1),
+                },
+            )
+            .collect()
+    }
+
+    fn union_role(&self, union: &[TermSort]) -> String {
+        let mut role = String::new();
+        for &sort in union {
+            let name = self.sort_name(sort);
+            let mut letters = name.chars();
+            match letters.next() {
+                Some(first) if !role.is_empty() => {
+                    role.push_str("Or");
+                    role.extend(first.to_uppercase());
+                    role.push_str(letters.as_str());
+                }
+                _ => role.push_str(name),
+            }
+        }
+        role
+    }
+
+    fn column_of(&self, sort: &Sort) -> Column {
+        let named = |name: &str| {
+            self.term_sort(name)
+                .expect("the spec declares the format's sorts")
+        };
+        let term = |sort: &Sort| match sort {
+            Sort::Dependency => named("dependency"),
+            Sort::Group => named("group"),
+            Sort::Workspace => named("workspace"),
+            Sort::Word => TermSort::Word,
+            Sort::Union(_) | Sort::Value(_) => unreachable!("a union holds term sorts"),
+        };
+        match sort {
+            Sort::Union(union) => Column::Term(union.sorts().map(term).collect()),
+            Sort::Value(type_) => Column::Value(type_.clone()),
+            sort => Column::Term(vec![term(sort)]),
+        }
     }
 
     pub fn sort_name(&self, sort: TermSort) -> &str {
@@ -419,4 +612,59 @@ impl FactSpec {
             unreached,
         })
     }
+}
+
+fn named_type(
+    types: &Json,
+    name: &str,
+    place: &str,
+    resolving: &[&str],
+) -> Result<Type, TypeError> {
+    if resolving.contains(&name) {
+        return fail(place, &format!("names type {name} within itself"));
+    }
+    let Some(found) = types.get(name) else {
+        return fail(place, &format!("names no type {name}"));
+    };
+    let mut deeper = resolving.to_vec();
+    deeper.push(name);
+    let named = |inner: &str, at: &str| named_type(types, inner, at, &deeper);
+    Ok(Arc::new(ValueType::Named {
+        name: name.to_string(),
+        shared: false,
+        value: value_type(found, &named, name, true)?,
+    }))
+}
+
+/// A value type of the writer's form in the spec's: a `{type: ref, name, value?}` as
+/// `{ref: name}`, queueing the type it carries.
+fn plain_type(value: &Value, carried: &mut Vec<(String, Value)>) -> Value {
+    let Value::Object(members) = value else {
+        return value.clone();
+    };
+    if members.get("type").and_then(Value::as_str) == Some("ref")
+        && let Some(name) = members.get("name").and_then(Value::as_str)
+    {
+        if let Some(inner) = members.get("value") {
+            carried.push((name.to_string(), inner.clone()));
+        }
+        let mut plain = Map::new();
+        plain.insert("ref".into(), Value::String(name.into()));
+        return Value::Object(plain);
+    }
+    let mut plain = Map::with_capacity(members.len());
+    for (key, member) in members {
+        let member = match (key.as_str(), member) {
+            ("properties" | "alternatives", Value::Object(inner)) => Value::Object(
+                inner
+                    .iter()
+                    .map(|(name, inner)| (name.clone(), plain_type(inner, carried)))
+                    .collect(),
+            ),
+            ("items" | "values", _) => plain_type(member, carried),
+            _ => member.clone(),
+        };
+        plain.insert(key.clone(), member);
+    }
+    Value::Object(plain)
 }

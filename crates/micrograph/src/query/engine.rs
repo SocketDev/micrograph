@@ -1205,23 +1205,41 @@ impl Caveat {
     }
 }
 
+/// An argument's values: its literal, or the param's.
+pub(crate) fn arg_values(params: &Params, arg: &Arg) -> Done<Vec<String>> {
+    match arg {
+        Arg::Literal { value } => Ok(vec![value.clone()]),
+        Arg::Param { name } => match params.get(name) {
+            None => query_error(Rule::Param, format!("No value for ${name}")),
+            Some(ParamValue::One(value)) => Ok(vec![value.clone()]),
+            Some(ParamValue::Many(values)) => Ok(values.clone()),
+        },
+    }
+}
+
+/// Every param a plan names has a value, and none more values than `max`.
+pub(crate) fn check_params(params: &Params, names: &[String], max: f64) -> Done<()> {
+    for name in names {
+        match params.get(name) {
+            None => return query_error(Rule::Param, format!("No value for ${name}")),
+            Some(ParamValue::Many(values)) if values.len() as f64 > max => {
+                return query_error(
+                    Rule::Limit,
+                    format!(
+                        "${name} has more than {} values",
+                        crate::util::js::number(max)
+                    ),
+                );
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 impl Evaluation<'_> {
     fn evaluate(&mut self, node: &Node, plan: &Plan, limits: &Limits) -> Done<Value> {
-        for name in &plan.params {
-            match self.params.get(name) {
-                None => return query_error(Rule::Param, format!("No value for ${name}")),
-                Some(ParamValue::Many(values)) if values.len() as f64 > limits.max_param_values => {
-                    return query_error(
-                        Rule::Limit,
-                        format!(
-                            "${name} has more than {} values",
-                            crate::util::js::number(limits.max_param_values)
-                        ),
-                    );
-                }
-                _ => {}
-            }
-        }
+        check_params(self.params, &plan.params, limits.max_param_values)?;
         let mut scope = HashMap::default();
         match self.run(node, &mut scope)? {
             Value::Relation(_) => query_error(
@@ -1253,14 +1271,7 @@ impl Evaluation<'_> {
 
 impl Scope<'_> {
     fn values(&self, arg: &Arg) -> Done<Vec<String>> {
-        match arg {
-            Arg::Literal { value } => Ok(vec![value.clone()]),
-            Arg::Param { name } => match self.params.get(name) {
-                None => query_error(Rule::Param, format!("No value for ${name}")),
-                Some(ParamValue::One(value)) => Ok(vec![value.clone()]),
-                Some(ParamValue::Many(values)) => Ok(values.clone()),
-            },
-        }
+        arg_values(self.params, arg)
     }
 
     fn kind_index(engine: &Engine, kind: &str) -> Done<i32> {

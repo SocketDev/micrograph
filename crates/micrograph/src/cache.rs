@@ -3,7 +3,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hash};
 use std::ops::Deref;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
@@ -361,6 +361,38 @@ impl Ledger {
             victims.extend(dropping);
         }
         victims
+    }
+}
+
+/// Settles one cache at a time: a thread that finds another settling leaves it to settle
+/// once more, so neither waits.
+#[derive(Default)]
+pub struct Settler {
+    settling: Mutex<()>,
+    resettle: AtomicBool,
+}
+
+impl Settler {
+    pub fn settle(&self, mut once: impl FnMut()) {
+        self.resettle.store(true, Ordering::Release);
+        // Orders each flag access against the lock's: else a caller that finds
+        // it held and the holder that lets it go can both miss the flag.
+        fence(Ordering::SeqCst);
+        loop {
+            let settling = match self.settling.try_lock() {
+                Ok(settling) => settling,
+                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                Err(TryLockError::WouldBlock) => return,
+            };
+            while self.resettle.swap(false, Ordering::AcqRel) {
+                once();
+            }
+            drop(settling);
+            fence(Ordering::SeqCst);
+            if !self.resettle.load(Ordering::Acquire) {
+                return;
+            }
+        }
     }
 }
 

@@ -7,6 +7,7 @@ use crate::facts::column::{Packed, Packer};
 use crate::facts::model::ValueId;
 use crate::overlay::json::write_string;
 use crate::overlay::types::{ValueType, is_hex, property_at};
+use crate::util::bytes::{HeapBytes, table_bytes};
 use crate::util::js::{compare_code_units, number};
 use crate::util::seeded::HashMap;
 use crate::util::stack::deeper;
@@ -155,6 +156,32 @@ fn string_len(text: &str) -> usize {
 
 fn offset(len: usize) -> u32 {
     u32::try_from(len).expect("values within 2^32 words")
+}
+
+impl HeapBytes for Arena {
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Arena::Open(numbers) => numbers.heap_bytes(),
+            Arena::Packed(column) => column.heap_bytes(),
+        }
+    }
+}
+
+impl HeapBytes for Values {
+    fn heap_bytes(&self) -> usize {
+        self.kinds.heap_bytes()
+            + self.at.heap_bytes()
+            + self.words.heap_bytes()
+            + self.text_at.heap_bytes()
+            + self.texts.heap_bytes()
+            + self.names.heap_bytes()
+            + self.name_at.heap_bytes()
+            + self.shapes.heap_bytes()
+            + self.shape_at.heap_bytes()
+            + self.buffer.heap_bytes()
+            + self.copied.heap_bytes()
+            + table_bytes::<ValueId>(self.index.capacity())
+    }
 }
 
 impl Values {

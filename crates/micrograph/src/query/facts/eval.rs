@@ -3,16 +3,17 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashSet;
 
-use crate::query::engine::{ParamValue, Params};
+use crate::query::engine::{Params, arg_values};
 use crate::query::facts::engine::FactEngine;
 use crate::query::facts::join::matched;
 use crate::query::facts::paths;
 use crate::query::facts::plan::{Bound, PathsNode, PathsPlan, RowsNode, RowsPlan, VSort};
 use crate::query::facts::rows::{Rows, set_operation};
+use crate::query::facts::stream::Flagged;
 use crate::query::facts::walk::WalkLists;
 use crate::query::node::Arg;
 use crate::util::hybrid::HybridSet;
-use crate::work::{Done, Rule, Work, query_error};
+use crate::work::{Done, Rule, Ticket, Work, query_error};
 
 /// A `paths` with its operands evaluated.
 pub struct PathsValue {
@@ -34,61 +35,58 @@ pub struct Run<'e> {
     pub engine: &'e FactEngine,
     pub params: &'e Params,
     pub slots: RefCell<Vec<Option<Slot>>>,
-    // Node numbers whose lists the run read and that may hide more, and those that do.
-    caveat: RefCell<(FxHashSet<u32>, FxHashSet<u32>)>,
+    // Terms whose lists the run read and that may hide more, those that do, and their charge.
+    caveat: RefCell<(FxHashSet<Flag>, FxHashSet<Flag>, Ticket)>,
 }
 
+// Whether a term is a group, then its number.
+type Flag = (bool, u32);
+
 impl<'e> Run<'e> {
-    pub fn new(engine: &'e FactEngine, params: &'e Params, slots: usize) -> Run<'e> {
+    pub fn new(engine: &'e FactEngine, params: &'e Params, slots: usize, work: &Work) -> Run<'e> {
         Run {
             engine,
             params,
             slots: RefCell::new(vec![None; slots]),
-            caveat: RefCell::default(),
+            caveat: RefCell::new((FxHashSet::default(), FxHashSet::default(), work.ticket())),
         }
     }
 
     /// Adds a node of `lists`' walk to the caveat where it may hide more.
-    pub fn read(&self, lists: &WalkLists, position: i32) {
+    pub fn read(&self, lists: &WalkLists, position: i32) -> Done<()> {
         if !lists.unresolved(position) {
-            return;
+            return Ok(());
         }
         let node = match position < lists.nodes as i32 {
-            true => position as u32,
-            false => lists.source_term(position),
+            true => (false, lists.term(position)),
+            false => (true, lists.term(position) - self.engine.space.dependencies),
         };
-        let mut caveat = self.caveat.borrow_mut();
-        match lists.incomplete(position) {
-            true => caveat.1.insert(node),
-            false => caveat.0.insert(node),
+        let (unresolved, incomplete, held) = &mut *self.caveat.borrow_mut();
+        let set = match lists.incomplete(position) {
+            true => incomplete,
+            false => unresolved,
         };
+        held.room(set, 1)?;
+        set.insert(node);
+        Ok(())
     }
 
-    /// The unresolved nodes the run read, then the incomplete, each ascending.
-    pub fn caveat(&self) -> (Vec<u32>, Vec<u32>) {
+    /// The unresolved terms the run read, then the incomplete.
+    pub fn caveat(&self) -> (Flagged, Flagged) {
         let caveat = self.caveat.borrow();
-        let sorted = |set: &FxHashSet<u32>| {
-            let mut nodes: Vec<u32> = set.iter().copied().collect();
-            nodes.sort_unstable();
-            nodes
-        };
-        let incomplete = sorted(&caveat.1);
-        let unresolved = sorted(&caveat.0)
-            .into_iter()
-            .filter(|node| !caveat.1.contains(node))
-            .collect();
+        let incomplete = Flagged::of(caveat.1.iter().copied());
+        let unresolved = Flagged::of(
+            caveat
+                .0
+                .iter()
+                .copied()
+                .filter(|term| !caveat.1.contains(term)),
+        );
         (unresolved, incomplete)
     }
 
     pub fn values(&self, arg: &Arg) -> Done<Vec<String>> {
-        match arg {
-            Arg::Literal { value } => Ok(vec![value.clone()]),
-            Arg::Param { name } => match self.params.get(name) {
-                None => query_error(Rule::Param, format!("No value for ${name}")),
-                Some(ParamValue::One(value)) => Ok(vec![value.clone()]),
-                Some(ParamValue::Many(values)) => Ok(values.clone()),
-            },
-        }
+        arg_values(self.params, arg)
     }
 
     pub fn keep(&self, slot: usize, value: Slot) {

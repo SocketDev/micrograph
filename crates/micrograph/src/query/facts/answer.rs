@@ -1,78 +1,26 @@
-use serde_json::{Value as Json, json};
+use std::sync::Arc;
 
 use crate::facts::{Value, ValueId, Values};
+use crate::query::encode::Writer;
+use crate::query::facts::engine::FactEngine;
 use crate::query::facts::eval::{Run, Slot};
 use crate::query::facts::join::matched;
 use crate::query::facts::paths;
-use crate::query::facts::plan::{AnswerPlan, MatchPlan, Plan, RowsPlan, VSort};
+use crate::query::facts::plan::{MatchPlan, Plan, RowsPlan, VSort};
 use crate::query::facts::rows::Rows;
-use crate::query::facts::space::json_of;
+use crate::query::facts::stream::{self, Indexed, Items, RowItems};
 use crate::work::{Done, Work};
 
-/// A run's value and its caveat.
-pub struct Answer {
-    pub value: Json,
-    pub unresolved: Vec<u32>,
-    pub incomplete: Vec<u32>,
-}
-
-pub fn answer(run: &Run, plan: &Plan, work: &mut Work) -> Done<Answer> {
-    let value = match plan {
+/// A run's answer, held binary to be written as it streams.
+pub fn answer(run: &Run, plan: &Plan, work: &mut Work) -> Done<Box<dyn Items>> {
+    match plan {
         Plan::Rows(plan) => {
             let rows = run.rows(plan, work)?;
-            rows_json(run, &plan.sorts, &rows, work)?
+            Ok(Box::new(RowItems::new(rows, plan.sorts.clone())))
         }
-        Plan::Paths(_) => json!({"paths": true}),
-        Plan::Answer(plan) => answer_plan(run, plan, work)?,
-    };
-    let (unresolved, incomplete) = run.caveat();
-    Ok(Answer {
-        value,
-        unresolved,
-        incomplete,
-    })
-}
-
-pub fn answer_plan(run: &Run, plan: &AnswerPlan, work: &mut Work) -> Done<Json> {
-    match plan {
-        AnswerPlan::Let { slot, value, body } => {
-            run.bind(*slot, value, work)?;
-            answer_plan(run, body, work)
-        }
-        other => paths::answer(run, other, work),
+        Plan::Paths(_) => unreachable!("compile refuses paths as an answer"),
+        Plan::Answer(plan) => paths::answer(run, plan, work),
     }
-}
-
-/// One term: a word's index, a node's number, a workspace's graph and number, or a value.
-pub fn term_json(run: &Run, sort: &VSort, term: u32, out: &mut Vec<Json>) {
-    let space = &run.engine.space;
-    match sort {
-        VSort::Group => out.push(json!(term - space.dependencies)),
-        VSort::Workspace => {
-            let (graph, workspace) = space.workspace(term);
-            out.push(json!(graph));
-            out.push(json!(workspace));
-        }
-        VSort::Value(_) => out.push(json_of(run.engine.document.values().get(space.value(term)))),
-        _ => out.push(json!(term)),
-    }
-}
-
-pub fn row_json(run: &Run, sorts: &[VSort], row: &[u32]) -> Json {
-    let mut out = Vec::new();
-    for (sort, &term) in sorts.iter().zip(row) {
-        term_json(run, sort, term, &mut out);
-    }
-    Json::Array(out)
-}
-
-pub fn rows_json(run: &Run, sorts: &[VSort], rows: &Rows, work: &mut Work) -> Done<Json> {
-    let mut out = Vec::new();
-    rows.each(work, &mut |row| {
-        out.push(row_json(run, sorts, row));
-        Ok(())
-    })?;
-    Ok(Json::Array(out))
 }
 
 /// `countBy`: per key, the input rows the patterns give it for, then those they give none.
@@ -82,13 +30,13 @@ pub fn count_by(
     by: &[String],
     subjects: bool,
     work: &mut Work,
-) -> Done<Json> {
+) -> Done<Box<dyn Items>> {
     let space = &run.engine.space;
     let values = run.engine.document.values();
     let input = run.rows(input, work)?;
     run.keep(slot, Slot::Rows(input.clone()));
     let width = input.width;
-    let key_sort = &plan.vars[*plan.select.last().expect("a key")].sort;
+    let key_sort = plan.vars[*plan.select.last().expect("a key")].sort.clone();
     let rows = matched(run, plan, work)?;
     let mut held = work.ticket();
     // Each matched subject once, in row order, and per key the subjects' ordinals.
@@ -96,9 +44,9 @@ pub fn count_by(
     let mut keys: Vec<(u32, u32)> = Vec::new();
     let mut last_keyed: Option<u32> = None;
     rows.each(work, &mut |row| {
-        let key = match key_sort {
+        let key = match &key_sort {
             VSort::Value(_) => {
-                member(values, space.value(row[width]), by).map(|id| space.term(key_sort, 0, id))
+                member(values, space.value(row[width]), by).map(|id| space.term(&key_sort, 0, id))
             }
             _ if by.is_empty() => Some(row[width]),
             _ => None,
@@ -120,32 +68,19 @@ pub fn count_by(
         keys.push((key, last_keyed.expect("a subject")));
         Ok(())
     })?;
+    drop(rows);
     work.steps(keys.len())?;
     keys.sort_unstable();
     keys.dedup();
-    let input_sorts: Vec<VSort> = plan.vars[..width]
-        .iter()
-        .map(|var| var.sort.clone())
-        .collect();
-    let mut out = Vec::new();
-    for group in keys.chunk_by(|x, y| x.0 == y.0) {
-        let mut key = Vec::new();
-        term_json(run, key_sort, group[0].0, &mut key);
-        let mut item = json!({"count": group.len(), "key": key.pop().expect("one term")});
-        if subjects {
-            let listed: Vec<Json> = group
-                .iter()
-                .map(|&(_, at)| {
-                    let at = at as usize * width;
-                    row_json(run, &input_sorts, &keyed_subjects[at..at + width])
-                })
-                .collect();
-            item["subjects"] = Json::Array(listed);
-        }
-        out.push(item);
+    let mut groups: Vec<usize> = Vec::new();
+    let mut at = 0;
+    while at < keys.len() {
+        held.room(&mut groups, 1)?;
+        groups.push(at);
+        at += keys[at..].partition_point(|key| key.0 == keys[at].0);
     }
+    let mut unkeyed: Vec<u32> = Vec::new();
     let mut none = 0;
-    let mut listed = Vec::new();
     let mut next = 0;
     input.each(work, &mut |row| {
         while next * width < keyed_subjects.len()
@@ -158,19 +93,87 @@ pub fn count_by(
         if !keyed {
             none += 1;
             if subjects {
-                listed.push(row_json(run, &input_sorts, row));
+                held.room(&mut unkeyed, width)?;
+                unkeyed.extend_from_slice(row);
             }
         }
         Ok(())
     })?;
-    if none > 0 {
-        let mut item = json!({ "none": none });
-        if subjects {
-            item["subjects"] = Json::Array(listed);
+    let len = groups.len() + usize::from(none > 0);
+    let input_sorts: Vec<VSort> = plan.vars[..width]
+        .iter()
+        .map(|var| var.sort.clone())
+        .collect();
+    let counted = Counted {
+        key_sort,
+        input_sorts,
+        width,
+        keyed_subjects,
+        keys,
+        groups,
+        none,
+        unkeyed,
+        subjects,
+        _input: input,
+    };
+    Ok(Indexed::boxed("countBy", counted, len, write_counted, held))
+}
+
+struct Counted {
+    key_sort: VSort,
+    input_sorts: Vec<VSort>,
+    width: usize,
+    keyed_subjects: Vec<u32>,
+    keys: Vec<(u32, u32)>,
+    // Where each key's entries start in `keys`.
+    groups: Vec<usize>,
+    none: usize,
+    unkeyed: Vec<u32>,
+    subjects: bool,
+    _input: Arc<Rows>,
+}
+
+fn write_counted(found: &Counted, at: usize, writer: &mut Writer, engine: &FactEngine) -> Done<()> {
+    let width = found.width;
+    let subject =
+        |writer: &mut Writer, terms: &[u32]| stream::row(writer, engine, &found.input_sorts, terms);
+    let Some(&start) = found.groups.get(at) else {
+        writer.raw(r#"{"none":"#);
+        writer.number(found.none);
+        if found.subjects {
+            writer.raw(r#","subjects":["#);
+            for at in 0..found.none {
+                writer.element()?;
+                writer.comma(at);
+                subject(writer, &found.unkeyed[at * width..(at + 1) * width])?;
+            }
+            writer.raw("]");
         }
-        out.push(item);
+        writer.raw("}");
+        return Ok(());
+    };
+    let end = found
+        .groups
+        .get(at + 1)
+        .copied()
+        .unwrap_or(found.keys.len());
+    let group = &found.keys[start..end];
+    writer.raw(r#"{"count":"#);
+    writer.number(group.len());
+    writer.raw(r#","key":"#);
+    stream::single(writer, engine, &found.key_sort, group[0].0)?;
+    if found.subjects {
+        writer.raw(r#","subjects":["#);
+        for (at, &(_, ordinal)) in group.iter().enumerate() {
+            writer.element()?;
+            writer.comma(at);
+            let at = ordinal as usize * width;
+            subject(writer, &found.keyed_subjects[at..at + width])?;
+        }
+        writer.raw("]");
     }
-    Ok(Json::Array(out))
+    writer.raw("}");
+    Ok(())
 }
 
 /// The value `by`'s names reach in turn from `value`, if each names a member of an object.
