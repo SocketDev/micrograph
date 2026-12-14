@@ -494,6 +494,129 @@ fn texts(value: &Json) -> &str {
     value.as_str().expect("a string")
 }
 
+// The §1 predicates, first in every listing.
+const CORE: usize = 16;
+
+fn core_only(listing: &mut Listing) {
+    let core = |(predicate, _): &Fact| (*predicate as usize) < CORE;
+    listing.define.retain(core);
+    for (_, facts) in &mut listing.graphs {
+        facts.retain(core);
+    }
+}
+
+// The §1 facts a document's records state, read from its JSON alone.
+fn records_listing(document: &str, built_ins: &Registry) -> Listing {
+    let json: Json = serde_json::from_str(document).expect("JSON");
+    let block = |key: &str| json[key].as_array().map_or(&[][..], Vec::as_slice);
+    let indices = |value: &Json| -> Vec<usize> {
+        let index = |value: &Json| value.as_u64().expect("an index") as usize;
+        match value {
+            Json::Null => Vec::new(),
+            Json::Array(values) => values.iter().map(index).collect(),
+            one => vec![index(one)],
+        }
+    };
+    let (packages, members) = (block("k"), block("m"));
+    let mut sink = Listing::new(built_ins);
+    let predicate = |sink: &Listing, name: &str| sink.predicate(name).expect("a core predicate");
+    let word = |sink: &mut Listing, text: &Json| Of::Word(sink.word(texts(text)).expect("a word"));
+    let dependencies: Vec<BNode> = block("d")
+        .iter()
+        .map(|_| sink.dependency().expect("a node"))
+        .collect();
+    let groups: Vec<BNode> = block("g")
+        .iter()
+        .map(|_| sink.group().expect("a node"))
+        .collect();
+    let define = |sink: &mut Listing, name: &str, terms: &[Of<'_, u32>]| {
+        let predicate = predicate(sink, name);
+        sink.define(predicate, terms).expect("a fact");
+    };
+    let flags = [("u", "unresolved"), ("i", "incomplete")];
+    for (record, &node) in block("d").iter().zip(&dependencies) {
+        let of = Of::Node(node);
+        for at in indices(&record["p"]) {
+            let id = word(&mut sink, &packages[at]["i"]);
+            define(&mut sink, "package", &[of, id]);
+        }
+        for at in indices(&record["m"]) {
+            let key = word(&mut sink, &members[at]["k"]);
+            define(&mut sink, "module", &[of, key]);
+        }
+        for at in indices(&record["d"]) {
+            define(&mut sink, "dependsOn", &[of, Of::Node(dependencies[at])]);
+        }
+        for (key, flag) in flags {
+            if record[key] == Json::Bool(true) {
+                define(&mut sink, flag, &[of]);
+            }
+        }
+    }
+    for (record, &node) in block("g").iter().zip(&groups) {
+        let of = Of::Node(node);
+        if record.get("n").is_some() {
+            let name = word(&mut sink, &record["n"]);
+            define(&mut sink, "name", &[of, name]);
+        }
+        for at in indices(&record["d"]) {
+            define(&mut sink, "direct", &[of, Of::Node(dependencies[at])]);
+        }
+        for at in indices(&record["r"]) {
+            let replacement = &block("r")[at];
+            for from in indices(&replacement["f"]) {
+                for to in indices(&replacement["t"]) {
+                    let ends = [Of::Node(dependencies[from]), Of::Node(dependencies[to])];
+                    define(&mut sink, "replaced", &[of, ends[0], ends[1]]);
+                }
+            }
+        }
+        for (key, flag) in flags {
+            if record[key] == Json::Bool(true) {
+                define(&mut sink, flag, &[of]);
+            }
+        }
+    }
+    for producer in block("p") {
+        let graph = sink.graph();
+        let state = |sink: &mut Listing, name: &str, terms: &[Of<'_, u32>]| {
+            let predicate = predicate(sink, name);
+            sink.state(graph, predicate, terms).expect("a fact");
+        };
+        for (key, name) in [("t", "tool"), ("s", "source"), ("r", "run")] {
+            if producer.get(key).is_some() {
+                let text = word(&mut sink, &producer[key]);
+                state(&mut sink, name, &[text]);
+            }
+        }
+        for at in indices(&producer["w"]) {
+            let workspace = &block("w")[at];
+            let local = Of::Workspace(sink.workspace(graph));
+            for root in indices(&workspace["r"]) {
+                let key = word(&mut sink, &members[root]["k"]);
+                state(&mut sink, "root", &[local, key]);
+            }
+            for member in indices(&workspace["m"]) {
+                let member = &members[member];
+                let key = word(&mut sink, &member["k"]);
+                state(&mut sink, "member", &[local, key]);
+                for package in indices(&member["p"]) {
+                    let id = word(&mut sink, &packages[package]["i"]);
+                    state(&mut sink, "memberPackage", &[local, key, id]);
+                }
+                for group in indices(&member["d"]) {
+                    state(&mut sink, "group", &[local, key, Of::Node(groups[group])]);
+                }
+            }
+            for dependency in indices(&workspace["u"]) {
+                let dependency = Of::Node(dependencies[dependency]);
+                state(&mut sink, "unreached", &[local, dependency]);
+            }
+        }
+    }
+    sink
+}
+
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -688,6 +811,14 @@ fn check(name: &str, document: &str, registry: &Registry, failed: &mut Vec<Strin
     let expected = listing_of(&spec, &opened.records, &mut opened.loaded)
         .map_err(|refusal| failed.push(format!("{name} listed: {refusal}")))
         .ok();
+    if let Ok(mut stated) = listing_of(&spec, &opened.records, &mut opened.loaded) {
+        core_only(&mut stated);
+        let mut read = records_listing(document, &built_ins);
+        core_only(&mut read);
+        if let Some(difference) = differs(&stated, &read) {
+            failed.push(format!("{name} against its records: {difference}"));
+        }
+    }
     let runs = [
         (
             "built",
