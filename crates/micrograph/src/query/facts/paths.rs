@@ -347,7 +347,7 @@ struct Namer<'e> {
 impl<'e> Namer<'e> {
     fn new(engine: &'e FactEngine, work: &mut Work) -> Done<Namer<'e>> {
         let domain = domain(engine);
-        let Some(id) = engine.catalog.predicates[domain.package].id else {
+        let &[id] = engine.catalog.predicates[domain.package].ids.as_slice() else {
             return Ok(Namer {
                 starts: Arc::default(),
                 words: None,

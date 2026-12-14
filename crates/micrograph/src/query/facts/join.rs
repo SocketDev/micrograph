@@ -45,8 +45,12 @@ enum Access<'a> {
         reflexive: bool,
         below: u32,
         first: u32,
+        walks: Vec<Arc<WalkLists>>,
     },
 }
+
+// Walks whose lists a pattern reads, each with whether it reads their roots, not their steps.
+type Reads = Vec<(Arc<WalkLists>, bool)>;
 
 /// Where a level's candidates come from.
 enum Driver {
@@ -184,6 +188,7 @@ pub fn matched(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Rows> {
             _ => (0, 0),
         })
         .collect();
+    read_open_lists(run, plan, &rows, &join.accesses, &join.checks, work)?;
     let mut held = work.ticket();
     if !join.order.is_empty() {
         join.level(0, &mut held, work)?;
@@ -235,6 +240,7 @@ enum Spec {
         depth: Option<u32>,
         reflexive: bool,
         sort: VSort,
+        walks: Vec<Arc<WalkLists>>,
     },
 }
 
@@ -249,15 +255,15 @@ impl Spec {
             Some(at) => Table::Rows(&indexes[at].data, indexes[at].width),
             None => {
                 let known = &run.engine.catalog.predicates[predicate];
-                match known.id {
-                    Some(id) => {
+                match known.ids.as_slice() {
+                    &[id] => {
                         let facts = Facts::define(&run.engine.document, id);
                         let columns = (0..known.columns.len())
                             .map(|at| facts.column(at))
                             .collect();
                         Table::Columns(columns, facts.rows())
                     }
-                    None => Table::Rows(&[], known.columns.len()),
+                    _ => Table::Rows(&[], known.columns.len()),
                 }
             }
         };
@@ -294,6 +300,7 @@ impl Spec {
                 depth,
                 reflexive,
                 sort,
+                walks,
             } => Access::Closure {
                 table: table_of(forward, predicate),
                 back: Table::Rows(&indexes[back].data, indexes[back].width),
@@ -303,6 +310,7 @@ impl Spec {
                 reflexive,
                 below: run.engine.space.below(&sort),
                 first: run.engine.space.first(&sort),
+                walks,
             },
         }
     }
@@ -411,6 +419,12 @@ fn access_spec(
                 }
             };
             indexes.push(engine.index(*predicate, &[1, 0], &[], work)?);
+            let mut walks = Vec::new();
+            for (walk, known) in engine.catalog.walks.iter().enumerate() {
+                if known.step == *predicate && engine.flags_any(walk) {
+                    walks.push(engine.walk_lists(walk, work)?);
+                }
+            }
             Spec::Closure {
                 forward,
                 back: indexes.len() - 1,
@@ -420,6 +434,7 @@ fn access_spec(
                 depth: *depth,
                 reflexive: *reflexive,
                 sort: known.columns[0].clone(),
+                walks,
             }
         }
     })
@@ -697,6 +712,7 @@ impl Join<'_, '_> {
                 reflexive,
                 below,
                 first,
+                ..
             } => {
                 let (start, table) = match (var == *to, var == *from) {
                     (true, _) if self.level_of[*from] < self.level_of[*to] => (bound[*from], table),
@@ -998,4 +1014,217 @@ fn closure(
     }
     reached?;
     HybridSet::below(found, below, work)
+}
+
+/// Adds to the caveat the flagged terms whose lists the patterns read: a closure over a walk's
+/// step the steps of each node it steps from, a fact pattern over its roots or step the lists
+/// of the terms its first column binds.
+fn read_open_lists(
+    run: &Run,
+    plan: &MatchPlan,
+    rows: &[(usize, Arc<Rows>)],
+    accesses: &[Access],
+    checks: &[Vec<Check>],
+    work: &mut Work,
+) -> Done<()> {
+    let engine = run.engine;
+    let reads_first = |at: usize, var: usize| match &plan.atoms[at] {
+        Atom::Fact {
+            predicate, slots, ..
+        } => {
+            slots[0] == Some(var)
+                && engine
+                    .catalog
+                    .walks
+                    .iter()
+                    .any(|walk| walk.roots == *predicate || walk.step == *predicate)
+        }
+        _ => false,
+    };
+    // Sorted lists of the terms each other fact or rows pattern allows `var`; none where
+    // nothing else binds it.
+    let allowed = |var: usize, at: usize, work: &mut Work| -> Done<Vec<Allowed>> {
+        let mut lists = Vec::new();
+        for (other, atom) in plan.atoms.iter().enumerate() {
+            if other == at || reads_first(other, var) {
+                continue;
+            }
+            let (slots, rows_of) = match atom {
+                Atom::Fact { slots, .. } => (slots, None),
+                Atom::Rows { slots, .. } => (slots, rows.iter().find(|(at, _)| *at == other)),
+                _ => continue,
+            };
+            let Some(column) = slots.iter().position(|slot| *slot == Some(var)) else {
+                continue;
+            };
+            let column = column as u32;
+            let words = slots.iter().enumerate().find_map(|(at, slot)| {
+                let words = checks[(*slot)?].iter().find_map(|check| match check {
+                    Check::Words(words) => Some(words),
+                    _ => None,
+                })?;
+                Some((at as u32, words))
+            });
+            lists.push(match (atom, rows_of, words) {
+                (Atom::Fact { predicate, .. }, _, Some((word, words))) => {
+                    let index = engine.index(*predicate, &[word, column], &[], work)?;
+                    let table = Table::Rows(&index.data, 2);
+                    let mut held = work.ticket();
+                    let mut terms = Vec::new();
+                    for &word in words {
+                        let found = table.range(0, table.len(), 0, word);
+                        work.steps(found.len() + 1)?;
+                        held.room(&mut terms, found.len())?;
+                        terms.extend(found.map(|row| table.get(row, 1)));
+                    }
+                    terms.sort_unstable();
+                    terms.dedup();
+                    Allowed::Terms { terms, _held: held }
+                }
+                (Atom::Fact { predicate, .. }, _, None) => {
+                    Allowed::Index(engine.index(*predicate, &[column], &[], work)?)
+                }
+                (_, Some((_, rows)), _) => Allowed::Rows(project(rows, &[column], &[], work)?),
+                _ => continue,
+            });
+        }
+        Ok(lists)
+    };
+    let admits = |lists: &[Allowed], term: u32| {
+        lists
+            .iter()
+            .all(|list| list.terms().binary_search(&term).is_ok())
+    };
+    for (at, atom) in plan.atoms.iter().enumerate() {
+        match atom {
+            Atom::Fact { slots, .. } => {
+                let Some(reads) = caveat(run, atom, work)? else {
+                    continue;
+                };
+                let lists = match slots[0] {
+                    Some(var) => allowed(var, at, work)?,
+                    None => Vec::new(),
+                };
+                let mut held = work.ticket();
+                for (walk, position) in every_flagged(&reads, &mut held, work)? {
+                    let lists_of = &reads[walk].0;
+                    work.one()?;
+                    if admits(&lists, lists_of.term(position)) {
+                        run.read(lists_of, position)?;
+                    }
+                }
+            }
+            Atom::Closure { from, depth, .. } => {
+                let Access::Closure { table, walks, .. } = &accesses[at] else {
+                    unreachable!("a closure");
+                };
+                if walks.is_empty() {
+                    continue;
+                }
+                let lists = allowed(*from, at, work)?;
+                let reads: Reads = walks.iter().map(|lists| (lists.clone(), false)).collect();
+                let mut held = work.ticket();
+                let flagged = every_flagged(&reads, &mut held, work)?;
+                if flagged.is_empty() {
+                    continue;
+                }
+                let Some(smallest) = lists.iter().min_by_key(|list| list.terms().len()) else {
+                    for (walk, position) in flagged {
+                        run.read(&reads[walk].0, position)?;
+                    }
+                    continue;
+                };
+                let nodes = engine.space.dependencies as usize;
+                let mut visited = vec![0u64; nodes.div_ceil(64)];
+                held.add(visited.len() * size_of::<u64>())?;
+                work.steps(visited.len())?;
+                let mut frontier: Vec<u32> = Vec::new();
+                for &term in smallest.terms() {
+                    work.one()?;
+                    if (term as usize) < nodes && admits(&lists, term) {
+                        set_bit(&mut visited, term as usize);
+                        held.room(&mut frontier, 1)?;
+                        frontier.push(term);
+                    }
+                }
+                let mut steps = 0;
+                while !frontier.is_empty() {
+                    for &node in &frontier {
+                        for (lists, _) in &reads {
+                            run.read(lists, node as i32)?;
+                        }
+                    }
+                    steps += 1;
+                    if depth.is_some_and(|depth| steps >= depth) {
+                        break;
+                    }
+                    let mut next = Vec::new();
+                    let mut next_held = work.ticket();
+                    for &node in &frontier {
+                        let found = table.range(0, table.len(), 0, node);
+                        work.steps(found.len() + 1)?;
+                        for row in found {
+                            let child = table.get(row, 1);
+                            if (child as usize) < nodes && !has_bit(&visited, child as usize) {
+                                set_bit(&mut visited, child as usize);
+                                next_held.room(&mut next, 1)?;
+                                next.push(child);
+                            }
+                        }
+                    }
+                    frontier = next;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The terms, ascending, a pattern lets a variable take.
+enum Allowed {
+    Index(Arc<Index>),
+    Rows(Rows),
+    Terms { terms: Vec<u32>, _held: Ticket },
+}
+
+impl Allowed {
+    fn terms(&self) -> &[u32] {
+        match self {
+            Allowed::Index(index) => &index.data,
+            Allowed::Rows(rows) => &rows.data,
+            Allowed::Terms { terms, .. } => terms,
+        }
+    }
+}
+
+fn every_flagged(reads: &Reads, held: &mut Ticket, work: &mut Work) -> Done<Vec<(usize, i32)>> {
+    let mut found = Vec::new();
+    for (at, (lists, roots)) in reads.iter().enumerate() {
+        let (nodes, sources) = lists.flagged(held, work)?;
+        let positions = match roots {
+            true => sources,
+            false => nodes,
+        };
+        held.room(&mut found, positions.len())?;
+        found.extend(positions.into_iter().map(|position| (at, position)));
+    }
+    Ok(found)
+}
+
+/// The walks whose roots or steps a fact pattern reads, where any of their terms is flagged.
+fn caveat(run: &Run, atom: &Atom, work: &mut Work) -> Done<Option<Reads>> {
+    let Atom::Fact { predicate, .. } = atom else {
+        return Ok(None);
+    };
+    let engine = run.engine;
+    let mut reads = Vec::new();
+    for (walk, known) in engine.catalog.walks.iter().enumerate() {
+        for (read, roots) in [(known.roots, true), (known.step, false)] {
+            if read == *predicate && engine.flags_any(walk) {
+                reads.push((engine.walk_lists(walk, work)?, roots));
+            }
+        }
+    }
+    Ok((!reads.is_empty()).then_some(reads))
 }

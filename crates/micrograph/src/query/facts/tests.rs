@@ -3,10 +3,11 @@ use std::sync::Arc;
 use serde_json::{Value as Json, json};
 
 use crate::facts::predicates::{INCOMPLETE, UNRESOLVED};
-use crate::facts::{BNode, Builder, Document, Sort, Term};
+use crate::facts::{BNode, Builder, Document, Place, Predicate, Sort, Term};
 use crate::query::engine::{Failure, ParamValue, Params};
 use crate::query::facts::ast::Query;
 use crate::query::facts::engine::FactEngine;
+use crate::query::facts::plan::{VSort, declarations};
 use crate::query::facts::spec::FactSpec;
 use crate::query::facts::stream::Flagged;
 use crate::query::node::LIMITS;
@@ -204,8 +205,14 @@ fn example_of(open: bool, twice: bool) -> (Document, Vec<u32>) {
 }
 
 pub fn engine_of(document: Document) -> FactEngine {
-    let spec = Arc::new(FactSpec::compile(SPEC).expect("the spec"));
-    FactEngine::new(Arc::new(document), spec, None).expect("an engine")
+    FactEngine::new(Arc::new(document), FactSpec::micro_sbom(), None).expect("an engine")
+}
+
+fn engine_declaring(document: Document, declarations: Json) -> FactEngine {
+    let spec = FactSpec::micro_sbom()
+        .declaring(&declarations)
+        .expect("a spec");
+    FactEngine::new(Arc::new(document), Arc::new(spec), None).expect("an engine")
 }
 
 fn free() -> Meter {
@@ -408,10 +415,9 @@ fn refuses_what_does_not_compile() {
     assert!(second != SPEC && FactSpec::compile(&second).is_err());
     let retyped = SPEC.replacen(location, "{ \"type\": \"string\" }", 1);
     let spec = Arc::new(FactSpec::compile(&retyped).expect("a spec"));
-    assert!(matches!(
-        FactEngine::new(Arc::new(example()), spec, None),
-        Err(Fail::Query { rule, .. }) if rule.name() == "spec"
-    ));
+    let engine = FactEngine::new(Arc::new(example()), spec, None).expect("an engine");
+    let defined = json!({"op": "match", "patterns": [fact("definedAt", &[var("?w"), var("?k"), var("?v")])], "select": ["?w"]});
+    assert_eq!(ask(&engine, defined).expect("rows"), json!([]));
 }
 
 /// Every variable is bound by a stated fact, recursion is only the built-in closure, `except`
@@ -641,6 +647,85 @@ fn reports_the_open_lists_a_run_reads() {
             "unresolved": {"dependencies": unresolved.dependencies, "groups": unresolved.groups},
         })]
     );
+}
+
+#[test]
+fn closures_and_fact_patterns_read_open_lists() {
+    let (document, nodes) = example_of(true, false);
+    let dependencies = document.dependencies();
+    let engine = engine_of(document);
+    let caveat = |patterns: Json| {
+        let query = json!({"op": "match", "patterns": patterns, "select": ["?x"]});
+        let query = Query::parse(&query.to_string()).expect("a query");
+        let compiled = engine.compile(&query, LIMITS).expect("compiled");
+        let answer = engine
+            .run(&compiled, &Params::default(), &free(), &mut |_| {})
+            .expect("an answer");
+        (answer.unresolved, answer.incomplete)
+    };
+    let flagged = |dependencies: &[usize], groups: &[u32]| Flagged {
+        dependencies: dependencies.iter().map(|&staged| nodes[staged]).collect(),
+        groups: groups.to_vec(),
+    };
+    let closure = |from: &str, to: &str| json!({"closure": "dependsOn", "from": from, "to": to});
+
+    let below = |id: &str| json!([fact("package", &[var("?a"), word(id)]), closure("?a", "?x")]);
+    assert_eq!(
+        caveat(below(GUAVA)),
+        (flagged(&[0], &[]), flagged(&[2], &[]))
+    );
+    assert_eq!(
+        caveat(below(JIMFS)),
+        (Flagged::default(), Flagged::default())
+    );
+    let above = json!([
+        fact("package", &[var("?b"), word(FA1)]),
+        closure("?x", "?b")
+    ]);
+    assert_eq!(caveat(above), (flagged(&[0], &[]), flagged(&[2], &[])));
+    let between = json!([
+        fact("package", &[var("?a"), word(JIMFS)]),
+        fact("package", &[var("?x"), word(FA1)]),
+        closure("?a", "?x"),
+    ]);
+    assert_eq!(caveat(between), (Flagged::default(), Flagged::default()));
+
+    let children = |id: &str| {
+        json!([
+            fact("package", &[var("?a"), word(id)]),
+            fact("dependsOn", &[var("?a"), var("?x")])
+        ])
+    };
+    assert_eq!(
+        caveat(children(FA1)),
+        (flagged(&[0], &[]), Flagged::default())
+    );
+    assert_eq!(
+        caveat(children(GUAVA)),
+        (Flagged::default(), flagged(&[2], &[]))
+    );
+    assert_eq!(
+        caveat(children(JIMFS)),
+        (Flagged::default(), Flagged::default())
+    );
+    let parents = json!([
+        fact("dependsOn", &[var("?a"), var("?x")]),
+        fact("package", &[var("?x"), word(JIMFS)]),
+    ]);
+    assert_eq!(caveat(parents), (flagged(&[0], &[]), flagged(&[2], &[])));
+    let any = json!([fact("dependsOn", &[var("_"), var("?x")])]);
+    assert_eq!(caveat(any), (flagged(&[0], &[]), flagged(&[2], &[])));
+    let main = json!([
+        fact("name", &[var("?g"), word("main")]),
+        fact("direct", &[var("?g"), var("?x")]),
+    ]);
+    let g1 = nodes[dependencies as usize + 1] - dependencies;
+    assert_eq!(caveat(main), (flagged(&[], &[g1]), Flagged::default()));
+    let test = json!([
+        fact("name", &[var("?g"), word("test")]),
+        fact("direct", &[var("?g"), var("?x")]),
+    ]);
+    assert_eq!(caveat(test), (Flagged::default(), Flagged::default()));
 }
 
 #[test]
@@ -932,56 +1017,99 @@ fn labelled() -> Document {
 }
 
 #[test]
-fn reads_each_declaration_of_a_shared_name_apart() {
+fn binds_a_name_to_its_declarations_of_the_registry_signature() {
     let document = labelled();
     let label = |text: &str| document.words().find(text).expect("a word");
-    let (node_label, workspace_label) = (label("node label"), label("workspace label"));
-    let engine = engine_of(document);
-    let labels = |name: &str| {
+    let workspace_label = label("workspace label");
+    let labels = |engine: &FactEngine, name: &str| {
         ask(
-            &engine,
+            engine,
             json!({"op": "match", "patterns": [fact(name, &[var("?s"), var("?l")])], "select": ["?s", "?l"]}),
         )
     };
-    assert_eq!(labels("label#0").expect("rows"), json!([[0, node_label]]));
+    let refused = |answer: Done<Json>| matches!(answer, Err(Fail::Query { rule, .. }) if rule.name() == "predicate");
+    let declaring = |sort: &str| json!([["label", {"context": [sort, "word"]}]]);
+    let on_workspace = engine_declaring(labelled(), declaring("workspace"));
     assert_eq!(
-        labels("label#1").expect("rows"),
+        labels(&on_workspace, "label").expect("rows"),
         json!([[0, 0, workspace_label]])
     );
-    for name in ["label", "label#2"] {
-        assert!(matches!(
-            labels(name),
-            Err(Fail::Query { rule, .. }) if rule.name() == "predicate"
-        ));
-    }
-    let crossed = json!({
-        "op": "match",
-        "patterns": [fact("label#0", &[var("?s"), var("_")]), fact("label#1", &[var("?s"), var("_")])],
-        "select": ["?s"],
-    });
-    assert!(matches!(
-        ask(&engine, crossed),
-        Err(Fail::Query { rule, .. }) if rule.name() == "sort"
-    ));
+    assert!(refused(labels(&on_workspace, "label#1")));
+    assert!(refused(labels(&engine_of(labelled()), "label")));
+    let on_group = engine_declaring(labelled(), declaring("group"));
+    assert_eq!(labels(&on_group, "label").expect("rows"), json!([]));
 
-    let mut spec: Json = serde_json::from_str(SPEC).expect("the spec");
-    spec["state"].as_array_mut().expect("state").push(json!({
-        "name": "label",
-        "columns": ["workspace", "word"],
-        "roles": ["workspace", "label"],
-    }));
-    let spec = Arc::new(FactSpec::compile(&spec.to_string()).expect("a spec"));
-    let engine = FactEngine::new(Arc::new(labelled()), spec, None).expect("an engine");
-    let spec_label = ask(
+    let held = |sort: Sort| Predicate {
+        name: "label".into(),
+        columns: vec![sort, Sort::Word].into(),
+        place: Place::Graph,
+        built_in: false,
+    };
+    let held = [
+        held(Sort::Workspace),
+        held(Sort::Dependency),
+        held(Sort::Workspace),
+    ];
+    let registry = [VSort::Workspace, VSort::Word];
+    assert_eq!(declarations(&held, "label", false, &registry), vec![0, 2]);
+    assert!(declarations(&held, "label", true, &registry).is_empty());
+    assert!(declarations(&held, "note", false, &registry).is_empty());
+}
+
+#[test]
+fn declares_a_hosts_predicates_in_the_writers_form() {
+    let mut work = unmetered();
+    let mut builder = Builder::new(&mut work);
+    let place = json!({"type": "object", "properties": {"file": {"type": "string"}}});
+    let place_type = builder.declare_type("place", &place, &[]).expect("a type");
+    let placed = builder
+        .declare(
+            "test.placed",
+            &[Sort::Dependency],
+            Some(&json!({"ref": "place"})),
+            &[place_type],
+        )
+        .expect("a predicate");
+    let dependency = builder.dependency().expect("a node");
+    let package = builder.predicate("package").expect("a predicate");
+    let id = Term::Word(builder.word(FA1).expect("a word"));
+    builder
+        .define(package, &[Term::Node(dependency), id])
+        .expect("a fact");
+    let at = json!({"file": "pom.xml"});
+    builder
+        .graph()
+        .state(placed, &[Term::Node(dependency), Term::Value(&at)])
+        .expect("a fact");
+    let document = builder.finish(&mut work).expect("a document");
+    let declarations = json!([
+        ["place", {"value": place}],
+        ["test.placed", {"context": ["dependency"], "value": {"type": "ref", "name": "place"}}],
+    ]);
+    let engine = engine_declaring(document, declarations);
+    let rows = ask(
         &engine,
-        json!({"op": "match", "patterns": [fact("label", &[var("?w"), var("?l")])], "select": ["?w", "?l"]}),
+        json!({"op": "match", "patterns": [fact("test.placed", &[var("?d"), var("?v")])], "select": ["?d", "?v"]}),
     );
-    assert_eq!(spec_label.expect("rows"), json!([[0, 0, workspace_label]]));
-    let aliased = ask(
-        &engine,
-        json!({"op": "match", "patterns": [fact("label", &[var("?w"), var("?l")]), fact("label#1", &[var("?w"), var("?l")])], "select": ["?w", "?l"]}),
-    );
-    assert_eq!(aliased.expect("rows"), json!([[0, 0, workspace_label]]));
+    assert_eq!(rows.expect("rows"), json!([[0, {"file": "pom.xml"}]]));
+
+    let spec = FactSpec::micro_sbom();
+    let refused = |declarations: Json| {
+        matches!(
+            spec.declaring(&declarations),
+            Err(Fail::Query { rule, .. }) if rule.name() == "spec"
+        )
+    };
+    let note = json!({"context": ["dependency"], "value": {"type": "string"}});
+    assert!(refused(json!([["package", note]])));
+    assert!(refused(json!([["note", note], ["note", note]])));
+    assert!(refused(json!([["note", {"context": ["nowhere"]}]])));
+    assert!(refused(json!([["note", {}]])));
+    let carried = |value: Json| json!({"type": "ref", "name": "t", "value": value});
+    assert!(refused(json!([
+        ["one", {"context": ["dependency"], "value": carried(json!({"type": "string"}))}],
+        ["two", {"context": ["dependency"], "value": carried(json!({"type": "natural"}))}],
+    ])));
 }
 
 fn ids(texts: &[&str]) -> Params {
@@ -1138,7 +1266,10 @@ fn holds_a_chunk_of_an_answer_however_long() {
             .state(note, &[Term::Node(dependency), Term::Value(&text)])
             .expect("a fact");
     }
-    let engine = engine_of(builder.finish(&mut work).expect("a document"));
+    let engine = engine_declaring(
+        builder.finish(&mut work).expect("a document"),
+        json!([["note", {"context": ["dependency"], "value": {"type": "string"}}]]),
+    );
     let query = json!({
         "op": "match",
         "patterns": [fact("note", &[var("?d"), var("?v")])],
@@ -1361,7 +1492,14 @@ fn answers_covered_facts_as_the_facts_they_stand_for() {
             expanded(&document, "test.use"),
             expanded(&document, "test.at"),
         ];
-        let engine = engine_of(document);
+        let string = json!({"type": "string"});
+        let engine = engine_declaring(
+            document,
+            json!([
+                ["test.use", {"context": ["workspace", "word", "group", "dependency"], "value": string}],
+                ["test.at", {"context": ["workspace", "word", "dependency"], "value": string}],
+            ]),
+        );
         let found = [
             ["?w", "?k", "?g", "?d", "?v"].as_slice(),
             ["?w", "?k", "?d", "?v"].as_slice(),

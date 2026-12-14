@@ -232,14 +232,19 @@ impl FactEngine {
         })
     }
 
+    /// Whether a term of the walk may be flagged: marked, or named by a flag predicate.
+    pub fn flags_any(&self, walk: usize) -> bool {
+        !self.marks.is_empty()
+            || self.catalog.walks[walk]
+                .flags
+                .iter()
+                .any(|&(at, _)| index::facts(&self.document, &self.catalog.predicates[at]) > 0)
+    }
+
     pub fn walk_lists(&self, walk: usize, work: &mut Work) -> Done<Arc<WalkLists>> {
         self.walks.get(work, &walk, |_, work| {
             let known = &self.catalog.walks[walk];
-            let id = |at: usize| {
-                self.catalog.predicates[at]
-                    .id
-                    .expect("the catalog refuses walks over predicates the document lacks")
-            };
+            let id = |at: usize| self.catalog.predicates[at].ids[0];
             let sorts = match known.from {
                 VSort::Group => WalkSorts {
                     nodes: self.space.dependencies,
@@ -257,8 +262,12 @@ impl FactEngine {
             let flags: Vec<(u32, bool)> = known
                 .flags
                 .iter()
-                .filter(|(at, _)| self.catalog.predicates[*at].id.is_some())
-                .map(|&(at, incomplete)| (id(at), incomplete))
+                .flat_map(|&(at, incomplete)| {
+                    self.catalog.predicates[at]
+                        .ids
+                        .iter()
+                        .map(move |&id| (id, incomplete))
+                })
                 .collect();
             let mut lists = WalkLists::new(
                 &self.document,

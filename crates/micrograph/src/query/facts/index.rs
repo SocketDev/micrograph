@@ -80,6 +80,7 @@ impl Table<'_> {
 /// A relation of `define` read in its own order, with every column: the document's.
 pub fn natural(known: &Known, layout: &[u32], equal: &[(u32, u32)]) -> bool {
     known.define
+        && known.ids.len() <= 1
         && equal.is_empty()
         && !known
             .columns
@@ -98,15 +99,21 @@ pub fn is_identity(layout: &[u32], width: usize) -> bool {
 }
 
 fn relations<'d>(document: &'d Document, known: &Known) -> Vec<(usize, Facts<'d>)> {
-    let Some(id) = known.id else {
-        return Vec::new();
-    };
     match known.define {
-        true => vec![(0, Facts::define(document, id))],
+        true => known
+            .ids
+            .iter()
+            .map(|&id| (0, Facts::define(document, id)))
+            .collect(),
         false => document
             .graphs()
             .enumerate()
-            .filter_map(|(graph, stated)| Facts::stated(stated, id).map(|facts| (graph, facts)))
+            .flat_map(|(graph, stated)| {
+                known
+                    .ids
+                    .iter()
+                    .filter_map(move |&id| Facts::stated(stated, id).map(|facts| (graph, facts)))
+            })
             .collect(),
     }
 }

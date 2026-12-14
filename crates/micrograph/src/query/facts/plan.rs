@@ -79,11 +79,11 @@ fn of_sort(sort: &Sort) -> Option<VSort> {
     })
 }
 
-/// A predicate a query may name: the spec's, or one the document declares.
+/// A predicate a query may name: one the spec declares.
 pub struct Known {
     pub name: String,
-    /// Its relations in the document; none where the document holds no fact of it.
-    pub id: Option<PredicateId>,
+    /// The document's declarations of its name and signature, whose facts are its.
+    pub ids: Vec<PredicateId>,
     pub columns: Vec<VSort>,
     pub define: bool,
 }
@@ -148,6 +148,23 @@ fn spec_sort(spec: &FactSpec, column: &Column) -> Done<VSort> {
     }
 }
 
+pub(super) fn declarations(
+    held: &[Predicate],
+    name: &str,
+    define: bool,
+    columns: &[VSort],
+) -> Vec<PredicateId> {
+    held.iter()
+        .enumerate()
+        .filter(|(_, held)| {
+            *held.name == *name
+                && (held.place == crate::facts::Place::Define) == define
+                && fits(held, columns)
+        })
+        .map(|(id, _)| id as PredicateId)
+        .collect()
+}
+
 fn fits(held: &Predicate, stated: &[VSort]) -> bool {
     held.columns.len() == stated.len()
         && held
@@ -156,8 +173,9 @@ fn fits(held: &Predicate, stated: &[VSort]) -> bool {
             .map(of_sort)
             .zip(stated)
             .all(|(held, stated)| match (&held, stated) {
-                (VSort::Value(held), VSort::Value(stated)) => same_type(held, stated),
-                _ => held.same(stated),
+                (Some(VSort::Value(held)), VSort::Value(stated)) => same_type(held, stated),
+                (Some(held), _) => held.same(stated),
+                (None, _) => false,
             })
 }
 
@@ -165,96 +183,24 @@ impl Catalog {
     pub fn new(spec: Arc<FactSpec>, document: &Document) -> Done<Catalog> {
         let mut predicates = Vec::new();
         let mut by_name = FxHashMap::default();
-        let mut by_id: FxHashMap<PredicateId, usize> = FxHashMap::default();
         for predicate in &spec.predicates {
-            let stated: Vec<VSort> = predicate
+            let columns: Vec<VSort> = predicate
                 .columns
                 .iter()
                 .map(|column| spec_sort(&spec, column))
                 .collect::<Done<_>>()?;
-            let named: Vec<(usize, &Predicate)> = document
-                .predicates()
-                .iter()
-                .enumerate()
-                .filter(|(_, held)| *held.name == predicate.name)
-                .collect();
-            let held = named
-                .iter()
-                .find(|(_, held)| held.built_in || fits(held, &stated))
-                .or(named.first());
-            let (id, columns) = match held.copied() {
-                Some((id, held)) => {
-                    if (held.place == crate::facts::Place::Define) != predicate.define {
-                        return query_error(
-                            Rule::Spec,
-                            format!(
-                                "The document states {} where the spec does not",
-                                predicate.name
-                            ),
-                        );
-                    }
-                    if !fits(held, &stated) {
-                        return query_error(
-                            Rule::Spec,
-                            format!(
-                                "The document's {} has other columns than the spec's",
-                                predicate.name
-                            ),
-                        );
-                    }
-                    (
-                        Some(id as PredicateId),
-                        held.columns.iter().map(of_sort).collect(),
-                    )
-                }
-                None => (None, stated),
-            };
-            if let Some(id) = id {
-                by_id.insert(id, predicates.len());
-            }
+            let ids = declarations(
+                document.predicates(),
+                &predicate.name,
+                predicate.define,
+                &columns,
+            );
             by_name.insert(predicate.name.clone(), predicates.len());
             predicates.push(Known {
                 name: predicate.name.clone(),
-                id,
+                ids,
                 columns,
                 define: predicate.define,
-            });
-        }
-        let mut declared: FxHashMap<&str, (usize, usize)> = FxHashMap::default();
-        for predicate in document.predicates().iter().filter(|held| !held.built_in) {
-            declared.entry(&predicate.name).or_default().0 += 1;
-        }
-        for (id, predicate) in document.predicates().iter().enumerate() {
-            let name = &*predicate.name;
-            let key = match declared.get_mut(name) {
-                Some((count, place)) if !predicate.built_in && *count > 1 => {
-                    *place += 1;
-                    format!("{name}#{}", *place - 1)
-                }
-                _ => name.to_string(),
-            };
-            if by_name.contains_key(&key) {
-                continue;
-            }
-            let id = id as PredicateId;
-            if let Some(&at) = by_id.get(&id) {
-                by_name.insert(key, at);
-                continue;
-            }
-            let Some(columns) = predicate
-                .columns
-                .iter()
-                .map(of_sort)
-                .collect::<Option<Vec<VSort>>>()
-            else {
-                continue;
-            };
-            by_name.insert(key.clone(), predicates.len());
-            predicates.push(Known {
-                name: key,
-                id: Some(id),
-                columns,
-                define: predicate.place == crate::facts::Place::Define,
             });
         }
         let mut walks = Vec::new();
@@ -277,11 +223,11 @@ impl Catalog {
                 .chain(walk.replace.map(|replace| (replace, true)));
             for (predicate, define) in read {
                 let known = &predicates[at(predicate)];
-                if known.id.is_none() || known.define != define {
+                if known.ids.len() != 1 || known.define != define {
                     return query_error(
                         Rule::Spec,
                         format!(
-                            "Walk {} reads {}, which the document does not state {}",
+                            "Walk {} reads {}, which the document does not declare once {}",
                             walk.name,
                             known.name,
                             if define {
@@ -306,6 +252,17 @@ impl Catalog {
                 flags,
             });
         }
+        if let Some(domain) = &spec.domain
+            && predicates[domain.package].ids.len() > 1
+        {
+            return query_error(
+                Rule::Spec,
+                format!(
+                    "The domain's package predicate {} has several declarations",
+                    predicates[domain.package].name
+                ),
+            );
+        }
         Ok(Catalog {
             spec,
             predicates,
@@ -319,20 +276,10 @@ impl Catalog {
     }
 
     fn named(&self, name: &str) -> Done<usize> {
-        if let Some(at) = self.predicate(name) {
-            return Ok(at);
+        match self.predicate(name) {
+            Some(at) => Ok(at),
+            None => query_error(Rule::Predicate, format!("No predicate {name}")),
         }
-        let several = (0..)
-            .take_while(|at| self.predicate(&format!("{name}#{at}")).is_some())
-            .count();
-        let message = match several {
-            0 => format!("No predicate {name}"),
-            _ => format!(
-                "No predicate {name}: the document declares {several} of that name, {name}#0 to {name}#{}",
-                several - 1
-            ),
-        };
-        query_error(Rule::Predicate, message)
     }
 
     pub fn walk(&self, name: &str) -> Option<usize> {

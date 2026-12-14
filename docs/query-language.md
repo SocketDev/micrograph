@@ -1,6 +1,6 @@
 # micrograph query language
 
-One query language over the facts of a micrograph. A query is a JSON tree (§2), compiled against a spec (§1) and the document's declarations, then run over one document. MicroSBOM (`docs/micro-sbom.md`, cited as RS) is the worked example.
+One query language over the facts of a micrograph. A query is a JSON tree (§2), compiled against a spec (§1), then run over one document. MicroSBOM (`docs/micro-sbom.md`, cited as RS) is the worked example.
 
 ## 0. Foundations
 
@@ -25,8 +25,8 @@ One query language over the facts of a micrograph. A query is a JSON tree (§2),
 
 - **Terms** (RS): words, dependencies and groups, numbered document-wide; workspaces, local to their graph; graphs; values.
 - **Facts:** a predicate's tuples. An identifying predicate's facts (`define`) are the document's; a stated predicate's are a graph's.
-- **Spec:** `sorts`; named value `types`; `define` and `state` predicates, each with `columns` (a sort, a union of sorts, or a value type) and optional `roles`; `walks`; `domain`. Refused (`spec`) where the document holds a spec predicate with other columns, or in the other place.
-- **Predicate names:** a spec predicate by its name. A host's declaration by its name, or `name#i` where the document declares several of that name, `i` its place among them in declaration order, from 0; `name` alone then names none, unless the spec declares it. A predicate the document does not hold has no facts.
+- **Spec:** `sorts`; named value `types`; `define` and `state` predicates, each with `columns` (a sort, a union of sorts, or a value type) and optional `roles`; `walks`; `domain`. A host adds its own predicates, each stated per graph; a name the spec holds, or one given twice, is refused (`spec`).
+- **Predicate names:** a query names a spec predicate by its name. It reads every declaration of that name the document holds with the spec's signature (RS §8) and place, their facts' union; none such has no facts. A walk, and the domain's `package`, read exactly one.
 - **Walk** `W`: `from` (a sort, group or workspace), `roots` (a predicate `(from, dependency)`, identifying when `from` is group, else stated), `step` (identifying, `(dependency, dependency)`), and optionally `replace` (identifying, `(from, dependency, dependency)`), `unresolved` and `incomplete` (predicates of one column of dependencies or groups).
 - **Reading** of a source `s`: start at each `r` with `roots(s, r)`, not replaced. A node `n` has an edge, for each `step(n, m)`, to each `t` with `replace(s, m, t)`, or to `m` where `s` replaces `m` by none. A replacement's target is not replaced again.
   - Edges are a set: two steps that `s`'s replacements send to one node are one edge.
@@ -89,11 +89,12 @@ Bool     ::= true | false
 
 ## 3. Compilation
 
-Compilation gives each variable a sort and each node its columns, and refuses what the spec and the document's declarations rule out. Only params and budgets fail a run.
+Compilation gives each variable a sort and each node its columns, and refuses what the spec rules out. Only params and budgets fail a run.
 
 - **Columns:** a `match` names its columns by `select`; `terms` its one column `?<sort>`; `graphs` `?graph`; `sources` the input's partition (§4.3), or `?source`; `dependents` and `dependencies` `?package`; `introducedBy` the domain `sources` predicate's roles, then `?dependency`. A set operation takes its left operand's.
 - **Sorts:** a variable takes the sort of each slot it fills. A union column (dependency or group) met with one sort is that sort.
 - **Safe and stratified:** every variable fills a pattern's slot; recursion is only a walk or closure pattern over a predicate, never a sub-query; a `let` cannot refer to itself; no query creates a term.
+  - A reflexive closure binds every term of its sort, each one the document holds because a fact names it.
 
 **Refused at compile**, with the error's rule:
 
@@ -106,7 +107,7 @@ Compilation gives each variable a sort and each node its columns, and refuses wh
   - `paths` `sources` whose last column is not of the walk's `from`; `targets` or `within` not one column of dependencies; `packages` not one column of words; `variants` `workspaces` not one column of the domain `sources` predicate's first sort;
   - `countBy` whose `key` is neither a value nor a word, or a word with `by`; an `explain` attach that binds `?dependency` to other than a dependency, or whose sources name a `?dependency`;
   - rows, paths or an answer where another goes; a query that is paths.
-- **C3 `predicate`:** a pattern naming a predicate neither the spec nor the document declares; `explain` attaching a name twice.
+- **C3 `predicate`:** a pattern naming a predicate the spec does not declare; `explain` attaching a name twice.
 - **C4 `value`:** an `eq` or `in` value that is not a JSON value, such as a non-finite number; a `cmp` number that is not finite.
 - **C5 `ref`:** a `ref` no enclosing `let` binds. An inner `let` shadows an outer one.
 - **C6 `limit`:** a `Pos` that is not a whole number ≥ 1; nesting deeper, or more nodes, than the host's limits. Patterns, tests and `Pred`s are nodes, and a `countBy`'s `by` its `field`s over `exists` (C7).
@@ -319,7 +320,8 @@ Terms of a sort ascend by their numbers, values by canonical JSON in code-unit o
   - A walk pattern, `paths` and its selectors, `why`, `explain`, `dropped` and `introducedBy` read their sources' readings; `paths` and `why` under `within` read only the steps of nodes in `⟦W⟧`.
   - `introducedBy` reads from every source, and `dependencies` from every source of its walks; `dependents`, which asks what reaches a node, adds every flagged term of its walks.
   - `reaches` gives each source's caveat, and `dropped` each item's. Hidden steps cut both ways in `dropped`: one from a state of `K` may keep a dependency it lists, and one below `D` may reach a dependency it leaves out.
-  - Fact and closure patterns add nothing.
+  - A closure over a walk's `step` reads the steps of each node it steps from: each node it reaches short of `depth` from the terms the other fact and rows patterns, with their word slots, allow `from`, or every flagged dependency where none binds `from`, as `dependents` does.
+  - A fact pattern over a walk's `roots` or `step` reads the lists of the terms its first column binds: each flagged term the other fact and rows patterns, with their word slots, allow it, or every one where that column is `_` or none binds it.
 - **Problems.** The run's caveat is its `problems`, kept on failure too: `incomplete` the incomplete terms it read, `unresolved` the rest, each as dependencies and groups, a list left out when empty and a problem when both are. `reaches` and `dropped` split each item's caveat the same way.
 
 ## 8. Budgets
