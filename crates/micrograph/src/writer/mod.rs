@@ -10,9 +10,12 @@ use std::time::Instant;
 
 use crate::cache::Ledger;
 use crate::facts::predicates::{DECLARED_AT, RUN, SOURCE, TOOL};
-use crate::facts::{Builder, Document, Place, Predicate, PredicateId, Sort, Term, omitted};
+use crate::facts::{
+    Builder, Document, Place, Predicate, PredicateId, Sort, Term, column_json, omitted,
+};
 use crate::memory::{Drawn, Memory};
-use crate::overlay::types::ValueType;
+use crate::overlay::ordered::Json;
+use crate::overlay::types::{Type, Unwritten, ValueType, same_type};
 use crate::util::bytes::{HeapBytes, shared_bytes};
 use crate::util::i_json::i_json_text;
 use crate::work::{Done, Fail, Meter, Work, error};
@@ -607,6 +610,84 @@ impl Built {
         self.document
             .write_without(&unwritten, out, &mut drawing("A fact write", &self.memory))
     }
+
+    /// Its host's declarations in the writer's form, `[name, entry]` pairs:
+    /// its predicates in order, then the named types they name.
+    pub fn declarations(&self) -> Done<String> {
+        let mut room = MOST_DECLARED_TYPES;
+        let mut pairs = Vec::new();
+        let mut named: Vec<(String, Type)> = Vec::new();
+        let declared = self.document.predicates().iter();
+        for predicate in declared.filter(|predicate| !predicate.built_in) {
+            let mut context = Vec::new();
+            let mut values = Vec::new();
+            for sort in &predicate.columns {
+                let (json, names) = match sort {
+                    Sort::Value(value) => value
+                        .writer_json(&mut room)
+                        .or_else(|why| unwritable(why, &predicate.name))?,
+                    term => column_json(term).expect("a term sort"),
+                };
+                match sort {
+                    Sort::Value(_) => values.push(json),
+                    _ => context.push(json),
+                }
+                named.extend(names);
+            }
+            let mut entry = vec![("context".to_string(), Json::Array(context))];
+            match <[Json; 1]>::try_from(values) {
+                Ok([value]) => entry.push(("value".to_string(), value)),
+                Err(values) if values.is_empty() => {}
+                Err(values) => entry.push(("values".to_string(), Json::Array(values))),
+            }
+            if self
+                .unwritten
+                .iter()
+                .any(|left| same_predicate(left, predicate))
+            {
+                entry.push(("written".to_string(), Json::Bool(false)));
+            }
+            pairs.push(declaration(&predicate.name, entry));
+        }
+        let mut types: Vec<(String, Type)> = Vec::new();
+        let mut at = 0;
+        while let Some((name, named_type)) = named.get(at).cloned() {
+            at += 1;
+            if let Some((_, known)) = types.iter().find(|(known, _)| *known == name) {
+                if same_type(known, &named_type) {
+                    continue;
+                }
+                return error(format!("The document declares two types named {name}"));
+            }
+            let ValueType::Named { value, .. } = &*named_type else {
+                unreachable!("a named type");
+            };
+            let (json, names) = value
+                .writer_json(&mut room)
+                .or_else(|why| unwritable(why, &name))?;
+            named.extend(names);
+            types.push((name.clone(), named_type));
+            pairs.push(declaration(&name, vec![("value".to_string(), json)]));
+        }
+        Ok(Json::Array(pairs).text())
+    }
+}
+
+// A ref holds its type, so types that name one type twice over write it out
+// exponentially often.
+const MOST_DECLARED_TYPES: usize = 1 << 16;
+
+fn unwritable<T>(why: Unwritten, name: &str) -> Done<T> {
+    match why {
+        Unwritten::NoRoom => error(format!(
+            "The declarations hold more than {MOST_DECLARED_TYPES} types written out"
+        )),
+        Unwritten::TwoOfOneName => error(format!("{name} names two types of one name")),
+    }
+}
+
+fn declaration(name: &str, entry: Vec<(String, Json)>) -> Json {
+    Json::Array(vec![Json::String(name.to_string()), Json::Object(entry)])
 }
 
 fn same_predicate(x: &Predicate, y: &Predicate) -> bool {
