@@ -10,6 +10,9 @@ use crate::facts::model::Document;
 use crate::work::{Done, Work, error};
 
 pub(crate) use layout::identity;
+pub(crate) use layout::{DeclarationKeys, numbered};
+pub(crate) use read::declare;
+pub(crate) use write::Declarations;
 
 pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
     read::read(bytes, work)

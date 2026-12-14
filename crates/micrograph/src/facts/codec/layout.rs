@@ -8,6 +8,22 @@ const DEFINE_KEYS: [&str; 8] = ["p", "m", "d", "n", "i", "r", "u", "c"];
 const GRAPH_KEYS: [&str; 8] = ["t", "s", "n", "m", "r", "p", "g", "e"];
 pub const CONTEXTS: &str = "#";
 
+pub struct DeclarationKeys {
+    pub block: &'static str,
+    pub name: &'static str,
+    pub columns: &'static str,
+    pub value: &'static str,
+    pub uses: &'static str,
+}
+
+pub const DECLARATION_KEYS: DeclarationKeys = DeclarationKeys {
+    block: "e",
+    name: "n",
+    columns: "c",
+    value: "v",
+    uses: "u",
+};
+
 /// The built-ins' keys, then the declared predicates': a spec predicate's
 /// letter, a built-in's name, a declared predicate's name or, where a
 /// built-in or another declared predicate has the name or it is a letter,
@@ -36,7 +52,7 @@ fn is_letter(name: &str) -> bool {
     DEFINE_KEYS.contains(&name) || GRAPH_KEYS.contains(&name)
 }
 
-fn numbered<'n>(
+pub(crate) fn numbered<'n>(
     names: &'n [&'n str],
     always: impl Fn(&str) -> bool + 'n,
 ) -> impl Iterator<Item = String> + 'n {

@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 
 use crate::facts::codec::columns::{Writing, scalar_code};
 use crate::facts::codec::layout::{
-    CONTEXTS, column_json, context, has_value, is_reference, is_table_kind, is_unit, keys,
-    named_tables, same_context, table_key, type_name,
+    CONTEXTS, DECLARATION_KEYS, DeclarationKeys, column_json, context, has_value, is_reference,
+    is_table_kind, is_unit, keys, named_tables, same_context, table_key, type_name,
 };
 use crate::facts::codec::numbers::{Nat, numbers_json, tuples_to_numbers};
 
@@ -40,14 +40,7 @@ struct Planned {
 }
 
 pub fn text(document: &Document) -> Done<String> {
-    let used: Vec<bool> = (0..document.predicates.len())
-        .map(|predicate| {
-            document.predicates[predicate].built_in
-                || document.define[predicate].len > 0
-                || document.stated_in_graphs(predicate as PredicateId)
-        })
-        .collect();
-    let declarations = Declarations::of(document, &used)?;
+    let declarations = Declarations::of(document, &DECLARATION_KEYS)?;
     let built_ins: Vec<Predicate> = document
         .predicates
         .iter()
@@ -723,14 +716,21 @@ fn inline_shorter(values: &Values, value_type: &Type, column: &[ValueId]) -> boo
     inline.len() < table.len()
 }
 
-struct Declarations {
-    json: Vec<Json>,
-    predicates: Vec<PredicateId>,
+pub(crate) struct Declarations {
+    pub json: Vec<Json>,
+    pub predicates: Vec<PredicateId>,
     types: Vec<Type>,
 }
 
 impl Declarations {
-    fn of(document: &Document, used: &[bool]) -> Done<Declarations> {
+    pub fn of(document: &Document, keys: &DeclarationKeys) -> Done<Declarations> {
+        let used: Vec<bool> = (0..document.predicates.len())
+            .map(|predicate| {
+                document.predicates[predicate].built_in
+                    || document.define[predicate].len > 0
+                    || document.stated_in_graphs(predicate as PredicateId)
+            })
+            .collect();
         enum Entry {
             Type(Type),
             Predicate(PredicateId),
@@ -757,8 +757,11 @@ impl Declarations {
                 }
             }
             let json = Json::Object(vec![
-                ("c".to_string(), Json::Array(columns)),
-                ("n".to_string(), Json::String(declared.name.to_string())),
+                (keys.columns.to_string(), Json::Array(columns)),
+                (
+                    keys.name.to_string(),
+                    Json::String(declared.name.to_string()),
+                ),
             ]);
             entries.push((Entry::Predicate(predicate as PredicateId), json, uses));
         }
@@ -776,8 +779,8 @@ impl Declarations {
             let uses: Vec<Type> = used_types.into_iter().map(|(_, used)| used).collect();
             pending.extend(uses.iter().cloned());
             let json = Json::Object(vec![
-                ("n".to_string(), Json::String(name.clone())),
-                ("v".to_string(), json),
+                (keys.name.to_string(), Json::String(name.clone())),
+                (keys.value.to_string(), json),
             ]);
             entries.push((Entry::Type(named), json, uses));
         }
@@ -809,7 +812,7 @@ impl Declarations {
                     && !indices.is_empty()
                 {
                     members.push((
-                        "u".to_string(),
+                        keys.uses.to_string(),
                         Json::Array(indices.iter().map(|&at| Json::Number(at as f64)).collect()),
                     ));
                 }

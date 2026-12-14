@@ -4,7 +4,8 @@ use crate::facts::build::Builder;
 use crate::facts::codec::columns::index;
 use crate::facts::codec::columns::{Reading, scalar_id};
 use crate::facts::codec::layout::{
-    CONTEXTS, context, is_table_kind, is_unit, keys, named_tables, table_key, term_sort,
+    CONTEXTS, DECLARATION_KEYS, DeclarationKeys, context, is_table_kind, is_unit, keys,
+    named_tables, table_key, term_sort,
 };
 use crate::facts::codec::numbers::{Nat, numbers_to_tuples, read_numbers};
 use crate::facts::model::{
@@ -64,7 +65,12 @@ pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
             .map_or_else(|| error("A pooled string is no string"), Ok)?,
         Some(_) => return error("Strings are no array"),
     };
-    let declared = declare(&mut builder, members.get("e"), &mut skipped)?;
+    let declared = declare(
+        &mut builder,
+        members.get("e"),
+        &DECLARATION_KEYS,
+        &mut skipped,
+    )?;
     let built_ins: Vec<Predicate> = builder
         .predicates()
         .iter()
@@ -211,14 +217,15 @@ pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
     Ok(document)
 }
 
-struct Declared {
-    predicates: Vec<(String, Option<PredicateId>)>,
+pub(crate) struct Declared {
+    pub predicates: Vec<(String, Option<PredicateId>)>,
     types: Vec<(String, Option<Type>)>,
 }
 
-fn declare(
+pub(crate) fn declare(
     builder: &mut Builder,
     declarations: Option<&J>,
+    keys: &DeclarationKeys,
     skipped: &mut Vec<Skipped>,
 ) -> Done<Declared> {
     let Some(declarations) = declarations else {
@@ -242,10 +249,10 @@ fn declare(
             let J::Object(members) = declaration else {
                 return error(format!("Declaration {at} is no object"));
             };
-            let Some(name) = members.get("n").and_then(J::as_str) else {
+            let Some(name) = members.get(keys.name).and_then(J::as_str) else {
                 return error(format!("Declaration {at} has no name"));
             };
-            let uses: Vec<usize> = match members.get("u") {
+            let uses: Vec<usize> = match members.get(keys.uses) {
                 None => Vec::new(),
                 Some(J::Array(uses)) => uses
                     .iter()
@@ -265,20 +272,20 @@ fn declare(
             }
             let Some(used): Option<Vec<TypeId>> = uses.iter().map(|&used| types[used]).collect()
             else {
-                if members.contains_key("c") {
+                if members.contains_key(keys.columns) {
                     predicates[at] = Some((name.to_string(), None));
                 }
                 skipped.push(Skipped {
-                    at: format!("e.{at}").into(),
+                    at: format!("{}.{at}", keys.block).into(),
                 });
                 done[at] = true;
                 progressed = true;
                 continue;
             };
-            if let Some(value) = members.get("v") {
+            if let Some(value) = members.get(keys.value) {
                 let id = builder.declare_type(name, value, &used)?;
                 types[at] = Some(id);
-            } else if let Some(columns) = members.get("c") {
+            } else if let Some(columns) = members.get(keys.columns) {
                 let J::Array(columns) = columns else {
                     return error(format!("Declaration {at}'s columns are no array"));
                 };
@@ -301,12 +308,12 @@ fn declare(
                 } else {
                     predicates[at] = Some((name.to_string(), None));
                     skipped.push(Skipped {
-                        at: format!("e.{at}").into(),
+                        at: format!("{}.{at}", keys.block).into(),
                     });
                 }
             } else {
                 skipped.push(Skipped {
-                    at: format!("e.{at}").into(),
+                    at: format!("{}.{at}", keys.block).into(),
                 });
             }
             done[at] = true;
@@ -324,8 +331,8 @@ fn declare(
         types: Vec::new(),
     };
     for (at, declaration) in declarations.iter().enumerate() {
-        if let Some(name) = declaration.get("n").and_then(J::as_str)
-            && declaration.get("v").is_some()
+        if let Some(name) = declaration.get(keys.name).and_then(J::as_str)
+            && declaration.get(keys.value).is_some()
         {
             declared.types.push((
                 name.to_string(),

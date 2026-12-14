@@ -5,6 +5,7 @@ mod codec;
 mod column;
 mod compose;
 mod cover;
+pub mod macrograph;
 mod model;
 pub mod predicates;
 #[cfg(test)]
