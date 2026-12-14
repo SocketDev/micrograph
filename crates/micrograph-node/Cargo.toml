@@ -19,3 +19,7 @@ serde_json = "1"
 
 [build-dependencies]
 napi-build = "2"
+
+# Tests link without Node; the addon keeps linking against Node's symbols.
+[dev-dependencies]
+napi = { version = "3", default-features = false, features = ["dyn-symbols"] }
