@@ -9,6 +9,7 @@ import {
 
 import type { MicroSBOMDeclarations, MicroSBOMSubjectFor } from '@socketsecurity/micrograph/fact-builder'
 import type {
+  FactClosureOptions,
   FactDeclared,
   FactDeclaredValue,
   FactSlot,
@@ -34,6 +35,16 @@ export const DECLARATIONS = {
 
 /** A `match`'s patterns over MicroSBOM's predicates and these. */
 export class Scope extends MicroSBOMScope {
+  override get closure() {
+    return {
+      ...super.closure,
+      example: {
+        uses: (from?: FactSlot<'dependency'>, to?: FactSlot<'dependency'>, options: FactClosureOptions = {}): readonly [FactVar<'dependency'>, FactVar<'dependency'>] =>
+          this.closed('example.uses', [this.term<'dependency'>(from), this.term<'dependency'>(to)] as const, options),
+      },
+    }
+  }
+
   readonly example = {
     /** `example.scope(workspace, word, group, dependency, value)`, stated. */
     scope: <E4 = FactDeclared<typeof DECLARATIONS, 'example.scope', 0>>(workspace?: FactSlot<'workspace'>, word?: FactWordSlot, group?: FactSlot<'group'>, dependency?: FactSlot<'dependency'>, value?: FactValueSlot<FactDeclared<typeof DECLARATIONS, 'example.scope', 0>, E4>): readonly [FactVar<'workspace'>, FactVar<'word'>, FactVar<'group'>, FactVar<'dependency'>, FactVar<FactValue<FactDeclared<typeof DECLARATIONS, 'example.scope', 0>>>] & { readonly graph: FactVar<'graph'> } =>
