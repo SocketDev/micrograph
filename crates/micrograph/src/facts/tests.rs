@@ -953,7 +953,6 @@ fn stated(records: &Records, order: &[usize]) -> Document {
     builder.finish(&mut unmetered()).unwrap()
 }
 
-/// Classes of dependencies by package, refined by their children's classes until stable.
 fn alike_classes(records: &Records) -> Vec<usize> {
     let packages: BTreeSet<&str> = records.dependencies.iter().map(|(name, _)| *name).collect();
     let mut keys: Vec<(usize, BTreeSet<usize>)> = records
@@ -997,7 +996,6 @@ fn text_of(document: &Document) -> Vec<u8> {
     text
 }
 
-/// Loads `records` in two orders and adds the document to itself: one document, alike nodes one.
 fn loads_merging_alike(records: &Records, random: &mut Random) -> Document {
     let count = records.dependencies.len();
     let mut order: Vec<usize> = (0..count).collect();

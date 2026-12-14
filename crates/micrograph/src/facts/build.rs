@@ -773,7 +773,6 @@ fn rank_dependencies(count: u32, define: &[Vec<u32>], word_order: &[u32]) -> Vec
     rank_by_first(&nodes, firsts.into_iter())
 }
 
-/// Each node's items, in the order given or, with `sets`, sorted without repeats.
 struct Grouped {
     starts: Vec<u32>,
     items: Vec<u32>,
