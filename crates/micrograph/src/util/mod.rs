@@ -1,4 +1,5 @@
 pub mod bytes;
+pub mod framed;
 pub mod hybrid;
 pub mod i_json;
 pub mod id_sets;
@@ -10,6 +11,7 @@ pub mod narrow;
 pub mod order;
 pub mod packed;
 pub mod pieces;
+pub mod ranked;
 pub mod refine;
 pub mod seeded;
 pub mod stack;

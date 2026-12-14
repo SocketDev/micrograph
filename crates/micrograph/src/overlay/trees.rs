@@ -6,13 +6,162 @@ use crate::overlay::error::{Budget, Read, Refusal};
 use crate::overlay::forms::last_at_most;
 use crate::overlay::subject_graph::Graph;
 use crate::spec::{Level, PathTrie, Spec, Subject, UnionPart, Walk};
-use crate::util::bytes::{HeapBytes, arc_slice_bytes, flat, table_bytes, table_bytes_for};
+use crate::util::bytes::{
+    HeapBytes, arc_slice_bytes, flat, shared_bytes, table_bytes, table_bytes_for,
+};
+use crate::util::framed::{FRAME, Framed};
 use crate::util::list_index::ListIndex;
-use crate::util::packed::Packed;
+use crate::util::ranked::Ranked;
 use crate::work::{Meter, Work, error};
 
 type List = Arc<[i32]>;
 type Index = HashMap<i32, u32>;
+// Lists read one after another, each with where it starts.
+type Parts = Box<[(Framed, usize)]>;
+
+/// The nodes a level lists under a prefix.
+pub enum Listed {
+    Plain(List),
+    Framed(Framed),
+    Union(Union),
+}
+
+/// A union's parts read one after another, and which of their nodes it
+/// lists: each where it first occurs.
+pub struct Union {
+    parts: Parts,
+    joined: Arc<Joined>,
+}
+
+// A union as kept: the walks of its parts, and which of their nodes it
+// lists, so it takes a bit for each node its parts list.
+struct Joined {
+    walks: Box<[(u32, i32)]>,
+    firsts: Ranked,
+}
+
+impl HeapBytes for Joined {
+    fn heap_bytes(&self) -> usize {
+        self.walks.heap_bytes() + self.firsts.heap_bytes()
+    }
+}
+
+impl Union {
+    fn part_of(&self, at: usize) -> usize {
+        self.parts.partition_point(|&(_, start)| start <= at) - 1
+    }
+
+    fn ends_before(&self, part: usize, at: usize) -> bool {
+        self.parts
+            .get(part)
+            .is_some_and(|(list, start)| start + list.len() <= at)
+    }
+
+    // The nodes its parts list, each where it occurs in every part.
+    fn bits(&self) -> usize {
+        self.parts
+            .last()
+            .map_or(0, |(list, start)| start + list.len())
+    }
+
+    fn node_at(&self, part: usize, at: usize) -> Option<i32> {
+        let (list, start) = self.parts.get(part)?;
+        list.get(at - start)
+    }
+}
+
+impl Listed {
+    pub fn len(&self) -> usize {
+        match self {
+            Listed::Plain(list) => list.len(),
+            Listed::Framed(list) => list.len(),
+            Listed::Union(union) => union.joined.firsts.ones(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn iter(&self) -> Box<dyn Iterator<Item = i32> + '_> {
+        match self {
+            Listed::Plain(list) => Box::new(list.iter().copied()),
+            Listed::Framed(list) => Box::new(list.iter()),
+            Listed::Union(union) => Box::new(
+                union
+                    .parts
+                    .iter()
+                    .flat_map(|(list, _)| list.iter())
+                    .zip(0..)
+                    .filter(|&(_, at)| union.joined.firsts.is_set(at))
+                    .map(|(node, _)| node),
+            ),
+        }
+    }
+
+    pub fn each(&self, mut visit: impl FnMut(i32)) {
+        match self {
+            Listed::Plain(list) => list.iter().for_each(|&node| visit(node)),
+            Listed::Framed(list) => list.each(visit),
+            Listed::Union(union) => {
+                let (firsts, mut at) = (&union.joined.firsts, 0);
+                for (list, _) in &union.parts {
+                    list.each(|node| {
+                        if firsts.is_set(at) {
+                            visit(node);
+                        }
+                        at += 1;
+                    });
+                }
+            }
+        }
+    }
+
+    /// Where `node` is; a list holds each node at most once.
+    pub fn position(&self, node: i32) -> Option<usize> {
+        match self {
+            Listed::Plain(list) => list.iter().position(|&each| each == node),
+            Listed::Framed(list) => list.position(node),
+            Listed::Union(union) => union.parts.iter().find_map(|(list, start)| {
+                Some(union.joined.firsts.rank(start + list.position(node)?))
+            }),
+        }
+    }
+}
+
+/// Reads a list by position, rising positions at the cost of a step each.
+pub struct Reader {
+    listed: Listed,
+    // A union's position last read, where it is in its parts, and its part.
+    last: Option<(usize, usize, usize)>,
+}
+
+impl Reader {
+    pub fn new(listed: Listed) -> Reader {
+        Reader { listed, last: None }
+    }
+
+    pub fn get(&mut self, at: usize) -> Option<i32> {
+        let union = match &self.listed {
+            Listed::Plain(list) => return list.get(at).copied(),
+            Listed::Framed(list) => return list.get(at),
+            Listed::Union(union) => union,
+        };
+        let firsts = &union.joined.firsts;
+        let (bit, mut part) = match self.last {
+            Some((read, bit, part)) if read <= at => (firsts.forward(bit, read, at)?, part),
+            _ => {
+                let bit = firsts.select(at)?;
+                (bit, union.part_of(bit))
+            }
+        };
+        if union.ends_before(part, bit) {
+            part = union.part_of(bit);
+        }
+        self.last = Some((at, bit, part));
+        union.node_at(part, bit)
+    }
+}
 
 /// Where `Trees::path_in` is under a scope of a subject kind: each level's
 /// list and sums while the nodes above it stay.
@@ -21,7 +170,14 @@ pub struct PathsAt<'a> {
     depth: usize,
     scope: usize,
     path: Vec<i32>,
-    lists: Vec<(List, Option<Arc<[f64]>>)>,
+    lists: Vec<Step>,
+}
+
+// A level's list and sums under the path, and the position last read in it.
+struct Step {
+    list: Reader,
+    sums: Option<Arc<[f64]>>,
+    at: Option<usize>,
 }
 
 impl PathsAt<'_> {
@@ -125,135 +281,133 @@ struct SumsKey {
     parent: i32,
 }
 
-/// The share of a document's bytes the derived lists it keeps for lookups
-/// take, and the least they take.
-pub const LOOKUP_SHARE: usize = 2;
 pub const LOOKUP_FLOOR: usize = 16 << 20;
 
-struct Held {
-    list: Packed,
-    looked: Looked,
-    read: u64,
+// More than sums take, so the derived lists passes read again stay kept.
+fn lists_share(document: usize) -> usize {
+    (document / 5 * 3).max(LOOKUP_FLOOR)
 }
 
-// One scan answers a first lookup; a second builds an index, each node and
-// where it is, by node.
-enum Looked {
-    Never,
-    Scanned,
-    Indexed(Box<[(i32, u32)]>),
+fn sums_share(document: usize) -> usize {
+    (document / 2).max(LOOKUP_FLOOR)
 }
 
-impl Held {
+#[derive(Clone)]
+enum Kept {
+    Framed(Framed),
+    Union(Arc<Joined>),
+}
+
+impl Kept {
     fn bytes(&self) -> usize {
-        self.list.bytes()
-            + match &self.looked {
-                Looked::Indexed(index) => index.heap_bytes(),
-                Looked::Never | Looked::Scanned => 0,
-            }
+        match self {
+            Kept::Framed(list) => list.heap_bytes(),
+            Kept::Union(joined) => shared_bytes(joined),
+        }
     }
 }
 
-// Derived lists by when they were last read. Within a pass every list stays,
-// so each is read once; outside one, the least lately read are dropped
-// past `limit`.
+enum Entry {
+    Walk((u32, i32)),
+    Other(Derived),
+    Index(Derived),
+}
+
+type ByNode = Box<[(i32, u32)]>;
+
+// Scanning a shorter list, or one looked up fewer times, costs too little
+// to pay for an index.
+const LONG: usize = 8 * FRAME;
+const SCANS: u32 = 8;
+
+// Derived lists by when they were last read, walks apart under smaller
+// keys. Within a pass every list stays, so each is read once; outside one,
+// the least lately read are dropped past `limit`.
 #[derive(Default)]
 struct Lists {
-    held: HashMap<Derived, Held>,
-    // The lists last read, unpacked, so reading one again costs no unpacking.
-    front: Vec<(Derived, List)>,
+    walks: HashMap<(u32, i32), (Framed, u64)>,
+    others: HashMap<Derived, (Kept, u64)>,
+    // Where each node is in a long list, by node, once often looked up.
+    indexes: HashMap<Derived, (ByNode, u64)>,
+    scans: HashMap<Derived, u32>,
     clock: u64,
     bytes: usize,
     limit: Option<usize>,
 }
 
-const FRONT: usize = 4;
-
 impl Lists {
     fn bytes(&self) -> usize {
-        self.held_bytes()
-            + self.front.capacity() * size_of::<(Derived, List)>()
-            + self
-                .front
-                .iter()
-                .map(|(_, list)| arc_slice_bytes(list))
-                .sum::<usize>()
-    }
-
-    // The front is apart: it holds a few lists, however large, unpacked.
-    fn held_bytes(&self) -> usize {
-        self.bytes + table_bytes::<(Derived, Held)>(self.held.capacity())
-    }
-
-    fn bring(&mut self, key: Derived, list: List) {
-        self.front.retain(|(each, _)| *each != key);
-        self.front.truncate(FRONT - 1);
-        self.front.insert(0, (key, list));
-    }
-
-    fn read(&mut self, key: &Derived) -> Option<&mut Held> {
-        let held = self.held.get_mut(key)?;
-        self.clock += 1;
-        held.read = self.clock;
-        Some(held)
-    }
-
-    fn get(&mut self, key: &Derived) -> Option<List> {
-        let list = match &self.read(key)?.list {
-            Packed::Plain(list) => return Some(list.clone()),
-            Packed::Steps(_) => match self.front.iter().find(|(each, _)| each == key) {
-                Some((_, list)) => list.clone(),
-                None => self.held[key].list.iter().collect::<Vec<i32>>().into(),
-            },
-        };
-        self.bring(*key, list.clone());
-        Some(list)
-    }
-
-    fn put(&mut self, key: Derived, list: &List) {
-        self.clock += 1;
-        let held = Held {
-            list: Packed::shared(list),
-            looked: Looked::Never,
-            read: self.clock,
-        };
-        if matches!(held.list, Packed::Steps(_)) {
-            self.bring(key, list.clone());
-        } else {
-            self.front.retain(|(each, _)| *each != key);
-        }
-        self.bytes += held.bytes();
-        if let Some(old) = self.held.insert(key, held) {
-            self.bytes -= old.bytes();
-        }
-        self.trim();
+        self.bytes
+            + table_bytes::<((u32, i32), (Framed, u64))>(self.walks.capacity())
+            + table_bytes::<(Derived, (Kept, u64))>(self.others.capacity())
+            + table_bytes::<(Derived, (ByNode, u64))>(self.indexes.capacity())
+            + table_bytes::<(Derived, u32)>(self.scans.capacity())
     }
 
     fn position(&mut self, key: &Derived, node: i32) -> Option<Option<usize>> {
-        let held = self.read(key)?;
-        let at = |index: &[(i32, u32)]| {
-            index
-                .binary_search_by_key(&node, |&(each, _)| each)
-                .ok()
-                .map(|found| index[found].1 as usize)
+        self.clock += 1;
+        let (index, read) = self.indexes.get_mut(key)?;
+        *read = self.clock;
+        let found = index.binary_search_by_key(&node, |&(each, _)| each).ok();
+        Some(found.map(|found| index[found].1 as usize))
+    }
+
+    fn looked(&mut self, key: Derived, list: &Listed) {
+        let scanned = match list {
+            Listed::Union(union) => union.bits(),
+            _ => list.len(),
         };
-        match &held.looked {
-            Looked::Indexed(index) => return Some(at(index)),
-            Looked::Never => {
-                held.looked = Looked::Scanned;
-                return Some(held.list.iter().position(|each| each == node));
-            }
-            Looked::Scanned => {}
+        if scanned < LONG {
+            return;
         }
-        let mut index: Vec<(i32, u32)> = held.list.iter().zip(0u32..).collect();
+        let scans = self.scans.entry(key).or_default();
+        *scans += 1;
+        if *scans < SCANS {
+            return;
+        }
+        self.scans.remove(&key);
+        let mut index = Vec::with_capacity(list.len());
+        index.extend(list.iter().zip(0u32..));
         index.sort_unstable();
-        let found = at(&index);
-        let index: Box<[(i32, u32)]> = index.into();
-        let grown = index.heap_bytes();
-        held.looked = Looked::Indexed(index);
-        self.bytes += grown;
+        let index: ByNode = index.into();
+        self.clock += 1;
+        self.bytes += index.heap_bytes();
+        if let Some((old, _)) = self.indexes.insert(key, (index, self.clock)) {
+            self.bytes -= old.heap_bytes();
+        }
         self.trim();
-        Some(found)
+    }
+
+    fn walk(&mut self, key: (u32, i32)) -> Option<Framed> {
+        self.clock += 1;
+        let (list, read) = self.walks.get_mut(&key)?;
+        *read = self.clock;
+        Some(list.clone())
+    }
+
+    fn put_walk(&mut self, key: (u32, i32), list: Framed) {
+        self.clock += 1;
+        self.bytes += list.heap_bytes();
+        if let Some((old, _)) = self.walks.insert(key, (list, self.clock)) {
+            self.bytes -= old.heap_bytes();
+        }
+        self.trim();
+    }
+
+    fn get(&mut self, key: &Derived) -> Option<Kept> {
+        self.clock += 1;
+        let (kept, read) = self.others.get_mut(key)?;
+        *read = self.clock;
+        Some(kept.clone())
+    }
+
+    fn put(&mut self, key: Derived, kept: Kept) {
+        self.clock += 1;
+        self.bytes += kept.bytes();
+        if let Some((old, _)) = self.others.insert(key, (kept, self.clock)) {
+            self.bytes -= old.bytes();
+        }
+        self.trim();
     }
 
     // Drops the least lately read down to three quarters of the limit at
@@ -261,20 +415,45 @@ impl Lists {
     // whatever its size.
     fn trim(&mut self) {
         let Some(limit) = self.limit else { return };
-        if self.held_bytes() <= limit {
+        if self.bytes() <= limit {
             return;
         }
         let keep = limit / 4 * 3;
-        for key in least_read(self.held.iter().map(|(key, held)| (held.read, *key))) {
-            if self.bytes + table_bytes_for::<(Derived, Held)>(self.held.len()) <= keep {
+        let walks = self
+            .walks
+            .iter()
+            .map(|(key, (_, read))| (*read, Entry::Walk(*key)));
+        let others = self
+            .others
+            .iter()
+            .map(|(key, (_, read))| (*read, Entry::Other(*key)));
+        let indexes = self
+            .indexes
+            .iter()
+            .map(|(key, (_, read))| (*read, Entry::Index(*key)));
+        self.scans = HashMap::default();
+        for entry in least_read(walks.chain(others).chain(indexes)) {
+            let tables = table_bytes_for::<((u32, i32), (Framed, u64))>(self.walks.len())
+                + table_bytes_for::<(Derived, (Kept, u64))>(self.others.len())
+                + table_bytes_for::<(Derived, (ByNode, u64))>(self.indexes.len());
+            if self.bytes + tables <= keep {
                 break;
             }
-            if let Some(held) = self.held.remove(&key) {
-                self.bytes -= held.bytes();
-                self.front.retain(|(each, _)| *each != key);
-            }
+            self.bytes -= match entry {
+                Entry::Walk(key) => self
+                    .walks
+                    .remove(&key)
+                    .map_or(0, |(list, _)| list.heap_bytes()),
+                Entry::Other(key) => self.others.remove(&key).map_or(0, |(kept, _)| kept.bytes()),
+                Entry::Index(key) => self
+                    .indexes
+                    .remove(&key)
+                    .map_or(0, |(index, _)| index.heap_bytes()),
+            };
         }
-        self.held.shrink_to_fit();
+        self.walks.shrink_to_fit();
+        self.others.shrink_to_fit();
+        self.indexes.shrink_to_fit();
     }
 }
 
@@ -337,7 +516,7 @@ impl RecentSums {
 /// the indexes and prefix sums of the other lists it read. It keeps the
 /// derived lists it reads until `settle`, then only those lately read, within
 /// a share of the document, but all of them again within a `pass`; prefix
-/// sums the document does not bound stay within that share throughout.
+/// sums the document does not bound stay within a share throughout.
 pub struct Trees {
     spec: Arc<Spec>,
     pub graph: Graph,
@@ -347,8 +526,8 @@ pub struct Trees {
     counts: HashMap<Derived, f64>,
     sums: HashMap<SumsKey, Arc<[f64]>>,
     recent: RecentSums,
-    // What `lists` outside a pass, and `recent` always, may each take.
-    budget: usize,
+    // What `recent` may take.
+    sums_budget: usize,
     lists: Lists,
     parts: ListIndex,
     asked: Vec<i32>,
@@ -359,7 +538,7 @@ pub struct Trees {
 impl Trees {
     pub fn new(spec: Arc<Spec>, graph: Graph, meter: TreeMeter) -> Trees {
         let size = graph.size();
-        let budget = (graph.records.heap_bytes() / LOOKUP_SHARE).max(LOOKUP_FLOOR);
+        let records = graph.records.heap_bytes();
         Trees {
             spec,
             graph,
@@ -369,7 +548,7 @@ impl Trees {
             counts: HashMap::default(),
             sums: HashMap::default(),
             recent: RecentSums::default(),
-            budget,
+            sums_budget: sums_share(records),
             lists: Lists::default(),
             parts: ListIndex::default(),
             asked: Vec::new(),
@@ -408,14 +587,14 @@ impl Trees {
         self.marks.clear();
         self.marks.marked = Vec::new();
         self.size_to(document);
-        self.lists.limit = Some(self.budget);
+        self.lists.limit = Some(lists_share(document));
         self.lists.trim();
     }
 
     /// Sizes what lookups keep to a share of the `document`'s bytes.
     pub fn size_to(&mut self, document: usize) {
-        self.budget = (document / LOOKUP_SHARE).max(LOOKUP_FLOOR);
-        self.recent.trim(self.budget);
+        self.sums_budget = sums_share(document);
+        self.recent.trim(self.sums_budget);
     }
 
     /// Keeps every derived list `read` reads until it ends, so a pass over
@@ -476,9 +655,9 @@ impl Trees {
         let depth = self.depth(kind)?;
         let mut path = Vec::with_capacity(depth);
         let mut count = 0.0;
-        let mut stack: Vec<(List, usize)> = vec![(self.list(kind, 0, &path)?, 0)];
+        let mut stack: Vec<(Reader, usize)> = vec![(Reader::new(self.list(kind, 0, &path)?), 0)];
         while let Some((list, next)) = stack.last_mut() {
-            let Some(&node) = list.get(*next) else {
+            let Some(node) = list.get(*next) else {
                 stack.pop();
                 path.pop();
                 continue;
@@ -492,7 +671,7 @@ impl Trees {
                 visit(&path)?;
             } else {
                 let below = self.list(kind, level + 1, &path)?;
-                stack.push((below, 0));
+                stack.push((Reader::new(below), 0));
             }
         }
         Ok(count)
@@ -540,15 +719,25 @@ impl Trees {
                 } else {
                     None
                 };
-                paths.lists.push((list, sums));
+                paths.lists.push(Step {
+                    list: Reader::new(list),
+                    sums,
+                    at: None,
+                });
             }
-            let (list, sums) = &paths.lists[k];
+            let step = &mut paths.lists[k];
             let mut at = Some(left as usize);
-            if let Some(sums) = sums {
-                at = last_at_most(sums, left);
+            if let Some(sums) = &step.sums {
+                at = match step.at {
+                    Some(last) if sums[last] <= left && left < sums[last + 1] => Some(last),
+                    _ => last_at_most(sums, left),
+                };
                 left -= at.map_or(0.0, |at| sums[at]);
             }
-            let Some(&node) = at.and_then(|at| list.get(at)) else {
+            if at.is_some() && at == step.at {
+                continue;
+            }
+            let Some(node) = at.and_then(|at| step.list.get(at)) else {
                 let scope: Vec<String> = paths.path[..paths.scope]
                     .iter()
                     .map(i32::to_string)
@@ -558,6 +747,7 @@ impl Trees {
                     scope.join(",")
                 ))?);
             };
+            step.at = at;
             if paths.path.get(level) != Some(&node) {
                 paths.path.truncate(level);
                 paths.path.push(node);
@@ -568,7 +758,7 @@ impl Trees {
     }
 
     /// The nodes the level after a counted `prefix` lists under it.
-    pub fn children(&mut self, kind: &str, prefix: &[i32]) -> Read<Arc<[i32]>> {
+    pub fn children(&mut self, kind: &str, prefix: &[i32]) -> Read<Listed> {
         self.list(kind, prefix.len(), prefix)
     }
 
@@ -633,7 +823,7 @@ impl Trees {
         sums.push(0.0);
         let mut below = prefix[..level].to_vec();
         below.push(0);
-        for &node in list.iter() {
+        for node in list.iter() {
             below[level] = node;
             let total = self.total(kind, level + 1, &below)?;
             sums.push(sum(*sums.last().unwrap_or(&0.0), total));
@@ -643,7 +833,7 @@ impl Trees {
             true => {
                 self.sums.insert(key, sums.clone());
             }
-            false => self.recent.put(key, sums.clone(), self.budget),
+            false => self.recent.put(key, sums.clone(), self.sums_budget),
         }
         Ok(sums)
     }
@@ -684,10 +874,9 @@ impl Trees {
                 if let Some(found) = self.lists.position(&derived, node) {
                     return Ok(found);
                 }
-                let Some((_, list)) = self.derived_list(kind, level, prefix)? else {
-                    unreachable!("other levels derive their lists");
-                };
-                return Ok(list.iter().position(|&each| each == node));
+                let list = self.list_of(kind, level, prefix, derived)?;
+                self.lists.looked(derived, &list);
+                return Ok(list.position(node));
             }
         };
         Ok(found.map(|at| at as usize))
@@ -771,7 +960,7 @@ impl Trees {
         })
     }
 
-    fn list(&mut self, kind: &str, level: usize, prefix: &[i32]) -> Read<List> {
+    fn list(&mut self, kind: &str, level: usize, prefix: &[i32]) -> Read<Listed> {
         if let Some((_, list)) = self.derived_list(kind, level, prefix)? {
             return Ok(list);
         }
@@ -783,14 +972,14 @@ impl Trees {
             return Ok(error(format!("{kind} has no level {level}"))?);
         };
         let node = Self::above(prefix, level, 1);
-        Ok(match at {
+        Ok(Listed::Plain(match at {
             Level::Block { kind } => {
                 let kind = *kind;
                 self.block(kind)
             }
             Level::Slot { slot, .. } => self.graph.targets(node, *slot)?.into(),
             _ => unreachable!("derived lists are read above"),
-        })
+        }))
     }
 
     // The list a derived level gives under `prefix`, and its key; none for a
@@ -800,23 +989,43 @@ impl Trees {
         kind: &str,
         level: usize,
         prefix: &[i32],
-    ) -> Read<Option<(Derived, List)>> {
-        let spec = self.spec.clone();
-        let Some(subject) = spec.subject(kind) else {
-            return Ok(error(format!("No subject kind {kind}"))?);
-        };
-        let Some(at) = subject.levels.get(level) else {
-            return Ok(error(format!("{kind} has no level {level}"))?);
-        };
+    ) -> Read<Option<(Derived, Listed)>> {
         let Some(derived) = self.derived(kind, level, prefix)? else {
             return Ok(None);
         };
-        if let Some(list) = self.lists.get(&derived) {
-            return Ok(Some((derived, list)));
+        Ok(Some((derived, self.list_of(kind, level, prefix, derived)?)))
+    }
+
+    // The list `derived`, the level's key under `prefix`, names.
+    fn list_of(
+        &mut self,
+        kind: &str,
+        level: usize,
+        prefix: &[i32],
+        derived: Derived,
+    ) -> Read<Listed> {
+        if let Derived::Walk { walk, from } = derived {
+            if let Some(list) = self.lists.walk((walk, from)) {
+                return Ok(Listed::Framed(list));
+            }
+            let list = self.walk_of(from, walk as usize)?;
+            self.counts.insert(derived, list.len() as f64);
+            return Ok(Listed::Framed(list));
         }
+        if let Some(kept) = self.lists.get(&derived) {
+            let list = self.listed(kept)?;
+            self.kept_after_parts(derived, &list);
+            return Ok(list);
+        }
+        let spec = self.spec.clone();
+        let Some(at) = spec
+            .subject(kind)
+            .and_then(|subject| subject.levels.get(level))
+        else {
+            return Ok(error(format!("{kind} has no level {level}"))?);
+        };
         let node = Self::above(prefix, level, 1);
-        let list: List = match at {
-            Level::Walk { walk, .. } => self.walk_of(node, walk_at(&spec, walk)?)?,
+        let (kept, list) = match at {
             Level::Union { parts, .. } => {
                 self.union(&spec, parts, Self::above(prefix, level, 2), node)?
             }
@@ -826,22 +1035,65 @@ impl Trees {
                 collect,
                 reached,
                 kind,
-            } => self.reach(roots, *step, collect, *reached, *kind, node)?,
-            Level::Block { .. } | Level::Slot { .. } => unreachable!("not derived"),
+            } => {
+                let found = self.reach(roots, *step, collect, *reached, *kind, node)?;
+                let list = Framed::new(&found);
+                (Kept::Framed(list.clone()), Listed::Framed(list))
+            }
+            Level::Walk { .. } | Level::Block { .. } | Level::Slot { .. } => {
+                unreachable!("read above or not derived")
+            }
         };
         self.counts.insert(derived, list.len() as f64);
-        if !matches!(at, Level::Walk { .. }) {
-            self.lists.put(derived, &list);
-        }
-        Ok(Some((derived, list)))
+        self.lists.put(derived, kept);
+        self.kept_after_parts(derived, &list);
+        Ok(list)
     }
 
-    fn walk_of(&mut self, node: i32, walk_at: usize) -> Read<List> {
-        let key = Derived::Walk {
-            walk: walk_at as u32,
-            from: node,
-        };
-        if let Some(list) = self.lists.get(&key) {
+    // A union is read before its parts, so trimming after them can drop it:
+    // it is kept again, newest, or whole where its parts cannot be kept.
+    fn kept_after_parts(&mut self, derived: Derived, list: &Listed) {
+        let Listed::Union(union) = list else { return };
+        let parts: usize = union.parts.iter().map(|(list, _)| list.heap_bytes()).sum();
+        if self.lists.limit.is_some_and(|limit| parts > limit / 4 * 3) {
+            let mut nodes = Vec::with_capacity(list.len());
+            list.each(|node| nodes.push(node));
+            self.lists.put(derived, Kept::Framed(Framed::new(&nodes)));
+        } else if self.lists.get(&derived).is_none() {
+            self.lists.put(derived, Kept::Union(union.joined.clone()));
+        }
+    }
+
+    // A kept list as it reads, a union's parts walked again where dropped.
+    fn listed(&mut self, kept: Kept) -> Read<Listed> {
+        Ok(match kept {
+            Kept::Framed(list) => Listed::Framed(list),
+            Kept::Union(joined) => {
+                let parts = self.joined(&joined.walks)?;
+                Listed::Union(Union { parts, joined })
+            }
+        })
+    }
+
+    // Each walk `(walk, from)` lists, and where it starts read one after another.
+    // Trims once all are read, so reading one drops none of the others.
+    fn joined(&mut self, walks: &[(u32, i32)]) -> Read<Parts> {
+        self.pass(|trees| {
+            let mut parts = Vec::with_capacity(walks.len());
+            let mut start = 0;
+            for &(walk, from) in walks {
+                let list = trees.walk_of(from, walk as usize)?;
+                let len = list.len();
+                parts.push((list, start));
+                start += len;
+            }
+            Ok(parts.into())
+        })
+    }
+
+    fn walk_of(&mut self, node: i32, walk_at: usize) -> Read<Framed> {
+        let key = (walk_at as u32, node);
+        if let Some(list) = self.lists.walk(key) {
             return Ok(list);
         }
         let spec = self.spec.clone();
@@ -853,37 +1105,51 @@ impl Trees {
         };
         let listed = self.walk(&roots, replaced.as_deref(), walk);
         self.graph.forget_rewrites();
-        let listed = listed?;
-        self.lists.put(key, &listed);
-        Ok(listed)
+        let list = Framed::new(&listed?);
+        self.lists.put_walk(key, list.clone());
+        Ok(list)
     }
 
-    fn union(&mut self, spec: &Spec, parts: &[UnionPart], above: i32, node: i32) -> Read<List> {
-        let mut lists = Vec::new();
+    fn union(
+        &mut self,
+        spec: &Spec,
+        parts: &[UnionPart],
+        above: i32,
+        node: i32,
+    ) -> Read<(Kept, Listed)> {
+        let mut walks = Vec::new();
         for part in parts {
             match part {
                 UnionPart::Each { each, walk } => {
-                    let walk = walk_at(spec, walk)?;
-                    for each in self.graph.targets(node, *each)?.to_vec() {
-                        lists.push(self.walk_of(each, walk)?);
+                    let walk = walk_at(spec, walk)? as u32;
+                    for &each in self.graph.targets(node, *each)? {
+                        walks.push((walk, each));
                     }
                 }
-                UnionPart::Level { walk } => {
-                    lists.push(self.walk_of(above, walk_at(spec, walk)?)?);
-                }
+                UnionPart::Level { walk } => walks.push((walk_at(spec, walk)? as u32, above)),
             }
+        }
+        let parts = self.joined(&walks)?;
+        for (list, _) in &parts {
+            self.meter.charge(list.len() as f64)?;
         }
         self.marks.clear();
-        let mut union = Vec::new();
-        for list in &lists {
-            self.meter.charge(list.len() as f64)?;
-            for &dependency in list.iter() {
-                if self.marks.mark(dependency) {
-                    union.push(dependency);
-                }
-            }
-        }
-        Ok(union.into())
+        let marks = &mut self.marks;
+        let firsts = Ranked::new(
+            parts
+                .iter()
+                .flat_map(|(list, _)| list.iter())
+                .map(|dependency| marks.mark(dependency)),
+        );
+        let joined = Arc::new(Joined {
+            walks: walks.into(),
+            firsts,
+        });
+        let union = Union {
+            parts,
+            joined: joined.clone(),
+        };
+        Ok((Kept::Union(joined), Listed::Union(union)))
     }
 
     fn walk(
@@ -891,7 +1157,7 @@ impl Trees {
         roots: &[i32],
         replaced: Option<&HashMap<i32, i32>>,
         walk: &Walk,
-    ) -> Read<List> {
+    ) -> Read<Vec<i32>> {
         let Trees {
             graph,
             meter,
@@ -924,7 +1190,7 @@ impl Trees {
                 }
             }
         }
-        Ok(listed.into())
+        Ok(listed)
     }
 
     fn each_leaf(
@@ -955,7 +1221,7 @@ impl Trees {
         reached: usize,
         kind: i32,
         from: i32,
-    ) -> Read<List> {
+    ) -> Read<Vec<i32>> {
         self.marks.clear();
         let mut found: HashSet<i32> = HashSet::default();
         let mut pending = Vec::new();
@@ -992,7 +1258,7 @@ impl Trees {
         }
         let mut found: Vec<i32> = found.into_iter().collect();
         found.sort_unstable();
-        Ok(found.into())
+        Ok(found)
     }
 }
 
@@ -1043,41 +1309,70 @@ mod tests {
 
     #[test]
     fn drops_the_lists_least_lately_read_first() {
-        let list: List = (0..10_000).collect();
+        let list: Vec<i32> = (0..10_000).map(|at| at * 7_919 % 10_007).collect();
         let mut kept = lists(None);
-        kept.put(walk(0), &list);
-        kept.put(walk(1), &list);
-        let two = kept.bytes + table_bytes_for::<(Derived, Held)>(2);
+        kept.put_walk((0, 0), Framed::new(&list));
+        kept.put(walk(1), Kept::Framed(Framed::new(&list)));
+        let two = kept.bytes();
         kept.limit = Some(two.div_ceil(3) * 4);
-        assert!(kept.get(&walk(0)).is_some());
-        kept.put(walk(2), &list);
-        assert!(!kept.held.contains_key(&walk(1)));
-        assert!(kept.held.contains_key(&walk(0)) && kept.held.contains_key(&walk(2)));
-        assert!(kept.front.iter().all(|(key, _)| *key != walk(1)));
-        assert_eq!(kept.get(&walk(2)).as_deref(), Some(&*list));
-    }
-
-    #[test]
-    fn finds_a_node_by_a_scan_then_by_an_index() {
-        let mut kept = lists(None);
-        kept.put(walk(0), &List::from([5, 3, 9]));
-        assert_eq!(kept.position(&walk(0), 9), Some(Some(2)));
-        assert!(matches!(kept.held[&walk(0)].looked, Looked::Scanned));
-        let scanned = kept.bytes();
-        assert_eq!(kept.position(&walk(0), 3), Some(Some(1)));
-        assert!(kept.bytes() > scanned);
-        assert_eq!(kept.position(&walk(0), 4), Some(None));
-        assert_eq!(kept.position(&walk(1), 3), None);
+        assert!(kept.walk((0, 0)).is_some());
+        kept.put_walk((0, 2), Framed::new(&list));
+        assert!(kept.get(&walk(1)).is_none());
+        assert!(kept.walk((0, 0)).is_some());
+        let Some(read) = kept.walk((0, 2)) else {
+            panic!("a walk");
+        };
+        assert_eq!(read.iter().collect::<Vec<_>>(), list);
     }
 
     #[test]
     fn keeps_the_list_last_read_past_the_limit() {
-        let list: List = (0..10).collect();
+        let list: Vec<i32> = (0..10).collect();
         let mut kept = lists(Some(1));
-        kept.put(walk(0), &list);
-        kept.put(walk(1), &list);
-        assert!(kept.get(&walk(0)).is_none());
-        assert!(kept.get(&walk(1)).is_some());
+        kept.put_walk((0, 0), Framed::new(&list));
+        kept.put_walk((0, 1), Framed::new(&list));
+        assert!(kept.walk((0, 0)).is_none());
+        assert!(kept.walk((0, 1)).is_some());
+    }
+
+    #[test]
+    fn reads_a_union_from_its_parts() {
+        let parts: [&[i32]; 5] = [&[], &[5, 3, 9], &[], &[3, 7, 5, 1], &[1, 8]];
+        let mut marked = Vec::new();
+        let firsts = Ranked::new(parts.iter().flat_map(|part| part.iter()).map(|&node| {
+            let first = !marked.contains(&node);
+            marked.push(node);
+            first
+        }));
+        let mut start = 0;
+        let union = Listed::Union(Union {
+            parts: parts
+                .iter()
+                .map(|part| {
+                    start += part.len();
+                    (Framed::new(part), start - part.len())
+                })
+                .collect(),
+            joined: Arc::new(Joined {
+                walks: Box::default(),
+                firsts,
+            }),
+        });
+        let listed = [5, 3, 9, 7, 1, 8];
+        assert_eq!(union.len(), listed.len());
+        assert_eq!(union.iter().collect::<Vec<_>>(), listed);
+        let mut each = Vec::new();
+        union.each(|node| each.push(node));
+        assert_eq!(each, listed);
+        for (at, &node) in listed.iter().enumerate() {
+            assert_eq!(union.position(node), Some(at));
+        }
+        assert_eq!(union.position(4), None);
+        let mut reader = Reader::new(union);
+        for at in [0, 2, 3, 5, 1, 4] {
+            assert_eq!(reader.get(at), Some(listed[at]));
+        }
+        assert_eq!(reader.get(listed.len()), None);
     }
 
     const SPEC: &str = include_str!("../../../../src/format/micro-sbom-spec.json");
@@ -1127,6 +1422,9 @@ mod tests {
             .expect("subjects");
         assert!(!paths.is_empty());
         let mut at = trees.paths_at(kind).expect("a kind");
+        for _ in 0..2 {
+            assert!(trees.path_in(&mut at, paths.len() as f64).is_err());
+        }
         for (position, path) in paths.iter().enumerate() {
             let found = trees.path_in(&mut at, position as f64).expect("a path");
             assert_eq!(found, path.as_slice());
@@ -1145,7 +1443,8 @@ mod tests {
     fn counts_below_derived_levels_within_the_budget() {
         for budget in [LOOKUP_FLOOR, 1] {
             let mut trees = deeper();
-            trees.budget = budget;
+            trees.sums_budget = budget;
+            trees.lists.limit = Some(budget);
             for kind in ["deepUse", "deepDependency", "use", "memberDependency"] {
                 agrees(&mut trees, kind);
             }
@@ -1158,12 +1457,90 @@ mod tests {
     }
 
     #[test]
-    fn keeps_every_list_within_a_pass() {
-        let list: List = (0..1000).collect();
+    fn indexes_a_long_list_often_looked_up() {
+        let list: Vec<i32> = (0..LONG as i32).map(|at| at * 7_919 % 10_007).collect();
+        let listed = Listed::Framed(Framed::new(&list));
         let mut kept = lists(None);
-        for node in 0..100 {
-            kept.put(walk(node), &list);
+        for _ in 0..SCANS {
+            assert!(kept.position(&walk(0), list[5]).is_none());
+            kept.looked(walk(0), &listed);
         }
-        assert_eq!(kept.held.len(), 100);
+        for (at, &node) in list.iter().enumerate() {
+            assert_eq!(kept.position(&walk(0), node), Some(Some(at)));
+        }
+        assert_eq!(kept.position(&walk(0), -1), Some(None));
+        kept.limit = Some(1);
+        kept.trim();
+        assert!(kept.position(&walk(0), list[5]).is_some());
+        kept.put_walk((0, 1), Framed::new(&list));
+        assert!(kept.position(&walk(0), list[5]).is_none());
+    }
+
+    #[test]
+    fn keeps_every_list_within_a_pass() {
+        let mut trees = deeper();
+        trees.lists.limit = Some(1);
+        for fails in [false, true] {
+            let read: Read<()> = trees.pass(|trees| {
+                trees.for_each("deepDependency", &mut |_| Ok(()))?;
+                assert!(trees.lists.limit.is_none());
+                assert!(trees.lists.walks.len() + trees.lists.others.len() > 1);
+                match fails {
+                    true => Ok(error("stops".to_string())?),
+                    false => Ok(()),
+                }
+            });
+            assert_eq!(read.is_err(), fails);
+            assert_eq!(trees.lists.limit, Some(1));
+            assert!(trees.lists.walks.len() + trees.lists.others.len() <= 1);
+        }
+    }
+
+    #[test]
+    fn keeps_a_union_whole_past_the_limit() {
+        let mut trees = deeper();
+        trees.lists.limit = Some(1);
+        let mut member = Vec::new();
+        trees
+            .for_each("memberDependency", &mut |path| {
+                member = path[..3].to_vec();
+                Ok(())
+            })
+            .expect("subjects");
+        let nodes = |trees: &mut Trees| {
+            let mut nodes = Vec::new();
+            let listed = trees.children("memberDependency", &member).expect("a list");
+            listed.each(|node| nodes.push(node));
+            nodes
+        };
+        let first = nodes(&mut trees);
+        let used = trees.meter.used;
+        assert!(!first.is_empty());
+        assert_eq!(nodes(&mut trees), first);
+        assert_eq!(trees.meter.used, used);
+    }
+
+    // Lists older than a union, and the union, are past the limit once its
+    // parts are read again; its parts alone are not.
+    #[test]
+    fn keeps_a_union_read_again_over_the_limit() {
+        let mut trees = deeper();
+        let mut member = Vec::new();
+        trees
+            .for_each("memberDependency", &mut |path| {
+                member = path[..3].to_vec();
+                Ok(())
+            })
+            .expect("subjects");
+        trees.lists = Lists::default();
+        trees.children("memberDependency", &member).expect("a list");
+        let kept = trees.lists.bytes();
+        let older: Vec<i32> = (0..10_000).collect();
+        trees.lists.put_walk((u32::MAX, -1), Framed::new(&older));
+        trees.lists.limit = Some((kept - 4) / 3 * 4);
+        trees.children("memberDependency", &member).expect("a list");
+        let used = trees.meter.used;
+        trees.children("memberDependency", &member).expect("a list");
+        assert_eq!(trees.meter.used, used);
     }
 }
