@@ -54,7 +54,7 @@ pub fn cut(
         encoded,
         removed,
         elsewhere,
-        old_listed: FxHashMap::default(),
+        old_listed: (0, FxHashMap::default()),
         old_unread: None,
         dropped: 0,
         ambiguous: 0,
@@ -386,8 +386,9 @@ struct Rewrite<'a, 'd> {
     encoded: Encoded,
     removed: Vec<bool>,
     elsewhere: Elsewhere,
-    // Per member and group (none for all its groups), what it read before the cut.
-    old_listed: FxHashMap<(WordId, Option<NodeId>), FxHashSet<NodeId>>,
+    // What one member, per group (none for all its groups), read before the
+    // cut: facts come sorted by member, so one member's are held at a time.
+    old_listed: (WordId, FxHashMap<Option<NodeId>, FxHashSet<NodeId>>),
     old_unread: Option<FxHashSet<NodeId>>,
     dropped: usize,
     ambiguous: usize,
@@ -459,15 +460,18 @@ impl<'d> Rewrite<'_, 'd> {
                 return Ok(true);
             }
         }
-        if !self.old_listed.contains_key(&(key, group)) {
+        if self.old_listed.0 != key {
+            self.old_listed = (key, FxHashMap::default());
+        }
+        if !self.old_listed.1.contains_key(&group) {
             let groups: Vec<NodeId> = match group {
                 Some(group) => vec![group],
                 None => self.facts.groups(key).to_vec(),
             };
             let found = listed(self.defined, &mut Contexts::new(), &groups, &[], work)?;
-            self.old_listed.insert((key, group), found);
+            self.old_listed.1.insert(group, found);
         }
-        Ok(self.old_listed[&(key, group)].contains(&old))
+        Ok(self.old_listed.1[&group].contains(&old))
     }
 
     // A node outside the cut workspace's context: itself while it lives,
