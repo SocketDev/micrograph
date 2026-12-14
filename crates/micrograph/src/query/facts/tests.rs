@@ -839,3 +839,135 @@ fn reads_each_declaration_of_a_shared_name_apart() {
     );
     assert_eq!(aliased.expect("rows"), json!([[0, 0, workspace_label]]));
 }
+
+fn ids(texts: &[&str]) -> Params {
+    let texts = texts.iter().map(|text| text.to_string()).collect();
+    Params::from_iter([("ids".to_string(), ParamValue::Many(texts))])
+}
+
+fn param_word(param: &str) -> Json {
+    json!({"word": {"arg": "param", "name": param}})
+}
+
+fn bound_word(param: &str, name: &str) -> Json {
+    let mut slot = param_word(param);
+    slot["var"] = json!(name);
+    slot
+}
+
+#[test]
+fn binds_the_word_a_word_slot_matches() {
+    let (document, nodes) = example_numbered();
+    let found = |text: &str| document.words().find(text).expect("a word");
+    let (fa1, guava) = (found(FA1), found(GUAVA));
+    let engine = engine_of(document);
+    let one = json!({
+        "op": "match",
+        "patterns": [fact("package", &[var("?d"), bound_word("ids", "?x")])],
+        "select": ["?d", "?x"],
+    });
+    let twice = json!({
+        "op": "match",
+        "patterns": [
+            fact("package", &[var("?d"), var("?x")]),
+            fact("package", &[var("?d"), param_word("ids")]),
+        ],
+        "select": ["?d", "?x"],
+    });
+    let params = ids(&[GUAVA, "pkg:maven/org.example/absent@1.0", FA1]);
+    let mut expected = [(nodes[0], fa1), (nodes[2], guava), (nodes[3], guava)];
+    expected.sort_unstable();
+    let expected: Vec<Json> = expected.iter().map(|&(d, x)| json!([d, x])).collect();
+    let answer = ask_with(&engine, one.clone(), &params, &free()).expect("rows");
+    assert_eq!(answer, Json::Array(expected));
+    assert_eq!(
+        ask_with(&engine, twice, &params, &free()).expect("rows"),
+        answer
+    );
+    assert_eq!(
+        ask_with(&engine, one, &ids(&["absent"]), &free()).expect("rows"),
+        json!([])
+    );
+    let joined = json!({
+        "op": "match",
+        "patterns": [
+            fact("package", &[var("?d"), bound_word("ids", "?x")]),
+            fact("package", &[var("?e"), var("?x")]),
+        ],
+        "select": ["?e"],
+    });
+    let mut guavas = [nodes[2], nodes[3]];
+    guavas.sort_unstable();
+    assert_eq!(
+        ask_with(&engine, joined, &ids(&[GUAVA]), &free()).expect("rows"),
+        json!([[guavas[0]], [guavas[1]]])
+    );
+    let unnamed = json!({
+        "op": "match",
+        "patterns": [fact("package", &[var("?d"), bound_word("ids", "x")])],
+        "select": ["?d"],
+    });
+    assert!(matches!(
+        ask_with(&engine, unnamed, &ids(&[GUAVA]), &free()),
+        Err(Fail::Query { rule, .. }) if rule.name() == "sort"
+    ));
+}
+
+#[test]
+fn drives_a_bound_word_slot_from_its_words() {
+    let mut work = unmetered();
+    let mut builder = Builder::new(&mut work);
+    let package = builder.predicate("package").expect("a predicate");
+    let texts: Vec<String> = (0..1 << 12).map(|at| format!("pkg:npm/p{at}@1")).collect();
+    for text in &texts {
+        let dependency = builder.dependency().expect("a node");
+        let id = Term::Word(builder.word(text).expect("a word"));
+        builder
+            .define(package, &[Term::Node(dependency), id])
+            .expect("a fact");
+    }
+    let engine = engine_of(builder.finish(&mut work).expect("a document"));
+    let query = json!({
+        "op": "match",
+        "patterns": [fact("package", &[var("?d"), bound_word("ids", "?x")])],
+        "select": ["?d", "?x"],
+    });
+    let params = ids(&[&texts[7], &texts[300], "pkg:npm/absent@1"]);
+    let rows = ask_with(&engine, query.clone(), &params, &free()).expect("rows");
+    assert_eq!(rows.as_array().map(Vec::len), Some(2));
+    let scan = json!({
+        "op": "match",
+        "patterns": [fact("package", &[var("?d"), var("?x")])],
+        "tests": [{"var": "?x", "test": {"pred": "in", "values": [&texts[7], &texts[300]]}}],
+        "select": ["?d", "?x"],
+    });
+    assert_eq!(
+        ask_with(&engine, scan, &params, &free()).expect("rows"),
+        rows
+    );
+    let least = |query: &Json| {
+        let (mut low, mut high) = (0.0, f64::from(1 << 24));
+        while high - low > 1.0 {
+            let budget = ((low + high) / 2.0_f64).floor();
+            let meter = Meter { budget, ..free() };
+            match ask_with(&engine, query.clone(), &params, &meter) {
+                Ok(_) => high = budget,
+                Err(Fail::Budget { .. }) => low = budget,
+                Err(other) => panic!("not a budget: {other:?}"),
+            }
+        }
+        high
+    };
+    let none = json!({
+        "op": "match",
+        "patterns": [fact("root", &[var("_"), var("?y")])],
+        "select": ["?y"],
+    });
+    // Builds the same index and steps through no word.
+    let indexed = json!({
+        "op": "match",
+        "patterns": [fact("package", &[var("?d"), var("?x")]), {"rows": none, "terms": ["?x"]}],
+        "select": ["?d", "?x"],
+    });
+    assert!(least(&query) - least(&indexed) < texts.len() as f64 / 2.0);
+}

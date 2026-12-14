@@ -1266,63 +1266,56 @@ impl Compiler<'_> {
     fn var(&mut self, slot: &Slot, sort: &VSort, plan: &mut MatchPlan) -> Done<Option<usize>> {
         match slot {
             Slot::Name(name) if name == "_" => Ok(None),
-            Slot::Name(name) if name.starts_with('?') => {
-                match plan.vars.iter().position(|var| &var.name == name) {
-                    Some(at) => {
-                        let Some(met) = plan.vars[at].sort.meet(sort) else {
-                            return sort_error(format!(
-                                "{name} is bound to a {} and a {}",
-                                plan.vars[at].sort.name(),
-                                sort.name()
-                            ));
-                        };
-                        if let (VSort::Value(held), VSort::Value(more)) =
-                            (&plan.vars[at].sort, sort)
-                            && !same_type(held, more)
-                        {
-                            self.other_value_types.push((at, more.clone()));
-                        }
-                        plan.vars[at].sort = met;
-                        Ok(Some(at))
-                    }
-                    None => {
-                        plan.vars.push(Var {
-                            name: name.clone(),
-                            sort: sort.clone(),
-                        });
-                        Ok(Some(plan.vars.len() - 1))
-                    }
-                }
-            }
+            Slot::Name(name) if name.starts_with('?') => self.variable(name, sort, plan).map(Some),
             Slot::Name(name) => sort_error(format!("{name} is neither a variable nor _")),
             Slot::Word(word) => {
                 if !matches!(sort, VSort::Word) {
                     return sort_error(format!("A word stands where a {} goes", sort.name()));
                 }
                 self.arg(&word.word);
-                plan.vars.push(Var {
-                    name: String::new(),
-                    sort: VSort::Word,
-                });
-                let at = plan.vars.len() - 1;
+                let at = match &word.var {
+                    Some(name) if name.starts_with('?') => self.variable(name, sort, plan)?,
+                    Some(name) => {
+                        return sort_error(format!("A word slot binds a ?variable, not {name}"));
+                    }
+                    None => fresh(plan, sort),
+                };
                 plan.tests.push((at, TestPlan::Words(word.word.clone())));
                 Ok(Some(at))
             }
         }
     }
 
+    fn variable(&mut self, name: &str, sort: &VSort, plan: &mut MatchPlan) -> Done<usize> {
+        let Some(at) = plan.vars.iter().position(|var| var.name == name) else {
+            plan.vars.push(Var {
+                name: name.to_string(),
+                sort: sort.clone(),
+            });
+            return Ok(plan.vars.len() - 1);
+        };
+        let Some(met) = plan.vars[at].sort.meet(sort) else {
+            return sort_error(format!(
+                "{name} is bound to a {} and a {}",
+                plan.vars[at].sort.name(),
+                sort.name()
+            ));
+        };
+        if let (VSort::Value(held), VSort::Value(more)) = (&plan.vars[at].sort, sort)
+            && !same_type(held, more)
+        {
+            self.other_value_types.push((at, more.clone()));
+        }
+        plan.vars[at].sort = met;
+        Ok(at)
+    }
+
     // `_` where a walk, closure or rows pattern needs a term: one no other slot names.
     fn named_var(&mut self, slot: &Slot, sort: &VSort, plan: &mut MatchPlan) -> Done<usize> {
-        match self.var(slot, sort, plan)? {
-            Some(at) => Ok(at),
-            None => {
-                plan.vars.push(Var {
-                    name: String::new(),
-                    sort: sort.clone(),
-                });
-                Ok(plan.vars.len() - 1)
-            }
-        }
+        Ok(match self.var(slot, sort, plan)? {
+            Some(at) => at,
+            None => fresh(plan, sort),
+        })
     }
 
     fn pattern(&mut self, pattern: &Pattern, plan: &mut MatchPlan, depth: usize) -> Done<()> {
@@ -1420,6 +1413,14 @@ impl Compiler<'_> {
     }
 }
 
+fn fresh(plan: &mut MatchPlan, sort: &VSort) -> usize {
+    plan.vars.push(Var {
+        name: String::new(),
+        sort: sort.clone(),
+    });
+    plan.vars.len() - 1
+}
+
 // Anonymous slots are variables too, named so no `?` name finds them.
 fn bound(plan: &MatchPlan, name: &str) -> Option<usize> {
     match name.starts_with('?') {
@@ -1445,7 +1446,10 @@ fn input_ref(input: &RowsPlan, slot: usize) -> RowsPlan {
 }
 
 fn patterns_use(patterns: &[Pattern], name: &str) -> bool {
-    let slot_is = |slot: &Slot| matches!(slot, Slot::Name(written) if written == name);
+    let slot_is = |slot: &Slot| match slot {
+        Slot::Name(written) => written == name,
+        Slot::Word(word) => word.var.as_deref() == Some(name),
+    };
     patterns.iter().any(|pattern| match pattern {
         Pattern::Fact(fact) => fact.terms.iter().any(slot_is),
         Pattern::Walk(walk) => slot_is(&walk.source) || slot_is(&walk.node),
