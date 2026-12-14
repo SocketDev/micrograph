@@ -30,6 +30,10 @@
       "types": "./dist/cyclonedx/cyclonedx-export.d.ts",
       "default": "./dist/cyclonedx/cyclonedx-export.js"
     },
+    "./cyclonedx-facts": {
+      "types": "./dist/cyclonedx/cyclonedx-facts.d.ts",
+      "default": "./dist/cyclonedx/cyclonedx-facts.js"
+    },
     "./cyclonedx-overlays": {
       "types": "./dist/cyclonedx/cyclonedx-overlays.d.ts",
       "default": "./dist/cyclonedx/cyclonedx-overlays.js"

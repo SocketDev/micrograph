@@ -259,22 +259,20 @@ So composition is associative, commutative and idempotent.
 
 ## 7. Projections
 
-> This section predates the fact model (§1).
+An assembler reads a workspace's facts and owns its format's joins and calculations. Each workspace of a graph is projected by these rules, and the exporters (§8) write its projection.
 
-An assembler reads the graph from its producers and owns its format's joins and calculations. `projectSBOMs` (`src/projection/sbom-projection.ts`) projects each workspace by these rules, and the package's exporters (§8) write its projection.
-
-- **Records.** A flat SBOM of a workspace has one record per package and per member that is no package: its members, and what its groups' trees (§5) and its `unreached` reach. A member that is a package is its package's record.
-- **Dependencies.** A record's dependencies are the union over the workspace's readings of it: a member's groups' `direct`, and each reached dependency's `dependsOn`, by package or member. Groups, replacements and exact edges collapse into the union.
-- **Completeness.** Each reading of a record, and each group of a member, adds what it lists to the union, and its flags (§1) to the record's completeness:
+- **Records.** A flat SBOM of a workspace has one record per package and per member that is no package: the members its facts name, and what its groups' trees (§5) and its `unreached` reach. A member that is a package, by `memberPackage`, is that package's record, one for each such fact. A module dependency is the record of its key's member in the workspace.
+- **Root.** The workspace's root records are those of the members its `root` facts name.
+- **Dependencies.** A record's dependencies are the union over the workspace's readings of it: a member's groups' `direct`, and each reached dependency's `dependsOn`, read through its group's replacements (§1), by package or member. Groups, replacements and exact edges collapse into the union.
+- **Completeness.** Each reading of a record, and each group of a member, adds what it lists to the union, and its flags (§1) to the record's completeness; one stating `incomplete` is unresolved too, as more that exist may exist:
   - complete, with no unresolved reading or group;
   - incomplete, when an incomplete one lists all of the union: more than it lists exist, and none of the union can be them;
   - otherwise unknown. More than an incomplete reading lists exist, but another reading may list them.
-- **Groups.** Whether a dependency is direct follows from the groups' `direct`. Whether it is for development, or anything else a host states of groups, follows from that host's overlays, never from a group's name.
-- **Producers.** What several producers state of one package stays apart, as producer-package subjects (§8); the assembler joins them by its format's rules.
-- **Files.** A record lists the `file` of its member's `definedAt` and of its dependencies' `writtenAt`.
+- **Groups.** Whether a dependency is direct follows from the groups' `direct`. Whether it is for development, or anything else a host states of groups, follows from that host's predicates, never from a group's name.
+- **Producers.** What several graphs state of one package stays apart, each in its own graph's `(package: word, …)` facts (§8); the assembler joins them by its format's rules.
+- **Files.** A record lists the `file` of its member's `definedAt`, and of each `writtenAt` fact on a dependency that is the record, where the fact's member's groups or the workspace's `unreached` reach that dependency.
 - **One record per package**, not per dependency: a flat graph cannot carry a group's replacement without a copy of every dependency above it.
-- **Refused:** a module dependency on a member outside its workspace (W3b), as `MicroSBOMRecordError`.
-- **Cost.** The trees are walked under `treeBudget` or `meter`, as loading does (§8); past it, `GraphBudgetError`.
+- **Cost.** The trees are walked within the budgets the host gives; past them, the projection fails.
 
 ## 8. Declared predicates
 
@@ -334,7 +332,7 @@ The overlays Socket's tools exchange, in their own registry (`SOCKET_OVERLAYS`, 
 
 ### CycloneDX overlays
 
-> This section predates the fact model (§1).
+> This section predates the fact model (§1), but for Export.
 
 What a CycloneDX JSON BOM states beyond the core, in a registry of its own (`CYCLONEDX_OVERLAYS`, `src/cyclonedx/cyclonedx-overlays.ts`). `addCycloneDX` reads a BOM of CycloneDX 1.5, 1.6 or 1.7 as one producer; `writeCycloneDX` writes that producer back; `exportCycloneDX` writes any producer. MicroSBOM's core does not depend on them.
 
@@ -363,25 +361,26 @@ What a CycloneDX JSON BOM states beyond the core, in a registry of its own (`CYC
 
 #### Export
 
-`exportCycloneDX` writes a producer `addCycloneDX` read as `writeCycloneDX` does. Any other producer gives one CycloneDX 1.6 BOM per workspace, its projection (§7). 1.7 changes only the wording of what it writes. Wording quoted is the 1.6 JSON schema's (`bom-1.6.schema.json`, CycloneDX specification tag 1.6.2).
+A graph of facts gives one CycloneDX 1.6 BOM per workspace, its projection (§7). 1.7 changes only the wording of what it writes. Wording quoted is the 1.6 JSON schema's (`bom-1.6.schema.json`, CycloneDX specification tag 1.6.2).
 
 | MicroSBOM | CycloneDX | Schema |
 |---|---|---|
 | workspace | one BOM | `metadata.component`: "The component that the BOM describes" |
-| root member | `metadata.component` | |
-| root member keyed `''`, with no package, listing none, its dependencies unknown (§7), and that no record lists | no `metadata.component` | as `addCycloneDX` reads a BOM without one |
-| other member, package | a component in `components` | |
-| package `id`; member's package's `id`, or its key | `bom-ref` | as `addCycloneDX` reads it |
-| host's `package` or `member` function | the component's other members; `type` and `name` required | "required": ["type", "name"] |
+| the workspace's one root record (§7) | `metadata.component` | |
+| no root record, or several | no `metadata.component` | |
+| root member keyed `''`, with no package, listing none, its dependencies unknown (§7), and that no record lists | no component | as `addCycloneDX` reads a BOM without `metadata.component` |
+| other record | a component in `components` | |
+| package word; member's key | `bom-ref` | as `addCycloneDX` reads it |
+| host's `package` or `member` function, given the graph, the workspace and the word | the component's other members; `type` and `name` required | "required": ["type", "name"] |
 | a record's dependencies (§7) | its `dependencies` entry's `dependsOn` | |
 | a record whose readings are all unresolved and list none | no entry | "Components or services that are not represented in the dependency graph may have unknown dependencies." |
 | complete, unknown, incomplete dependencies (§7) | `compositions` of `aggregate` `complete`, `unknown`, `incomplete`, by ref in `dependencies` | "No further relationships … are known to exist"; "may be complete or incomplete"; "Additional relationships exist"; "It is recommended to leverage compositions to indicate unknown dependency graphs." |
-| `producer` | `metadata.tools.components`, one per claim, `type` `application` | "The tool(s) used in the creation, enrichment, and validation of the BOM"; "classify as application if no more specific appropriate classification is available or cannot be determined" |
+| `generatedBy` | `metadata.tools.components`, one per fact, `type` `application` | "The tool(s) used in the creation, enrichment, and validation of the BOM"; "classify as application if no more specific appropriate classification is available or cannot be determined" |
 | a record's files (§7) | the component's `evidence.occurrences`, `location` | "The location or path to where the component was found." |
 
-- **Lost:** groups and their names; which reading of a package a dependency lists; a member's claims but the first (§8 Claims); replacements and exact edges; non-root members' membership; a member's key where it has a package; producer `tool`, `source` and `run`; `environment`; `declarations`, which say where a dependency is declared or constrained, not where the component is; a `Location`'s region, in a unit only the producer states, and its `text`; host overlays, but through the host's functions.
+- **Lost:** groups and their names; which reading of a package a dependency lists; replacements and exact edges; non-root members' membership; a member's key where it has a package; which members are roots where the workspace has no root record or several; `tool`, `source` and `run`; `environment`; `declaredAt`, which says where a dependency is declared or constrained, not where the component is; a `location`'s region, in a unit only the producer states, and its `text`; other predicates and other graphs' facts, but through the host's functions.
 - **Scope** is written only by the host's functions. Without one, "'required' scope SHOULD be assumed by the consumer".
-- **Refused,** by a `CycloneDXError`: `invalidRef`, an id or key that is empty or starts with `urn:cdx:` (a bom-ref has "minLength": 1 and "SHOULD not start with the BOM-Link intro 'urn:cdx:'"); `duplicateBomRef`, a member's key that is a package's `id` in its workspace.
+- **Refused,** by a `CycloneDXError`: `invalidRef`, a package word or key that is empty or starts with `urn:cdx:` (a bom-ref has "minLength": 1 and "SHOULD not start with the BOM-Link intro 'urn:cdx:'"); `duplicateBomRef`, a member's key that is a package's word in its workspace; `readBom`, a graph stating `cyclonedx.bom`, read from a BOM, whose other `cyclonedx` facts its projection would drop.
 - **Read back.** `addCycloneDX` reads the BOM as its root member, one package per component, and a dependency per component with its entry's `dependsOn` and the completeness its composition states.
 
 ### SPDX overlays

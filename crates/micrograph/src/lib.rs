@@ -1,6 +1,7 @@
 pub mod bridge;
 mod build;
 mod cache;
+pub mod cyclonedx;
 pub mod facts;
 mod graph;
 mod lockfile;

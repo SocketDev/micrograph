@@ -8,23 +8,24 @@ use crate::workspace::{
     Completeness, Cut, FormBreak, Projection, RecordOf, cut, lockfile_form_breaks, project,
 };
 
-// One graph of one workspace, built fact by fact.
-struct Facts {
+// One graph, built fact by fact.
+pub(crate) struct Facts {
     builder: Builder,
     work: Work,
-    stated: Vec<(u32, &'static str, Vec<Stated>)>,
-    workspace: u32,
+    // A fact's workspace; none for the graph's own facts.
+    stated: Vec<(Option<u32>, &'static str, Vec<Stated>)>,
+    pub workspace: u32,
 }
 
 #[derive(Clone)]
-enum Stated {
+pub(crate) enum Stated {
     Word(&'static str),
     Node(BNode),
     Value(Value),
 }
 
 impl Facts {
-    fn new() -> Facts {
+    pub(crate) fn new() -> Facts {
         let mut work = unmetered();
         Facts {
             builder: Builder::new(&mut work),
@@ -34,44 +35,49 @@ impl Facts {
         }
     }
 
-    fn predicate(&self, name: &str) -> PredicateId {
+    pub(crate) fn predicate(&self, name: &str) -> PredicateId {
         self.builder.predicate(name).expect("a built-in")
     }
 
-    fn word(&mut self, text: &str) -> BWord {
+    pub(crate) fn word(&mut self, text: &str) -> BWord {
         self.builder.word(text).expect("a word")
     }
 
-    fn define(&mut self, name: &str, terms: &[Term]) {
+    pub(crate) fn define(&mut self, name: &str, terms: &[Term]) {
         let predicate = self.predicate(name);
         self.builder.define(predicate, terms).expect("defined");
     }
 
-    fn package(&mut self, id: &str) -> BNode {
+    pub(crate) fn package(&mut self, id: &str) -> BNode {
         let node = self.builder.dependency().expect("a dependency");
         let word = self.word(id);
         self.define("package", &[Term::Node(node), Term::Word(word)]);
         node
     }
 
-    fn module(&mut self, key: &str) -> BNode {
+    pub(crate) fn module(&mut self, key: &str) -> BNode {
         let node = self.builder.dependency().expect("a dependency");
         let word = self.word(key);
         self.define("module", &[Term::Node(node), Term::Word(word)]);
         node
     }
 
-    fn on(&mut self, parent: BNode, children: &[BNode]) {
+    pub(crate) fn on(&mut self, parent: BNode, children: &[BNode]) {
         for &child in children {
             self.define("dependsOn", &[Term::Node(parent), Term::Node(child)]);
         }
     }
 
-    fn flag(&mut self, node: BNode, flag: &str) {
+    pub(crate) fn flag(&mut self, node: BNode, flag: &str) {
         self.define(flag, &[Term::Node(node)]);
     }
 
-    fn group(&mut self, name: &str, direct: &[BNode], replaced: &[(BNode, BNode)]) -> BNode {
+    pub(crate) fn group(
+        &mut self,
+        name: &str,
+        direct: &[BNode],
+        replaced: &[(BNode, BNode)],
+    ) -> BNode {
         let group = self.builder.group().expect("a group");
         let word = self.word(name);
         self.define("name", &[Term::Node(group), Term::Word(word)]);
@@ -88,19 +94,24 @@ impl Facts {
     }
 
     // A fact of the current workspace: its terms after the workspace.
-    fn state(&mut self, name: &'static str, terms: &[Stated]) {
-        self.stated.push((self.workspace, name, terms.to_vec()));
+    pub(crate) fn state(&mut self, name: &'static str, terms: &[Stated]) {
+        self.stated
+            .push((Some(self.workspace), name, terms.to_vec()));
     }
 
-    fn member(&mut self, key: &'static str, groups: &[BNode]) {
+    pub(crate) fn state_graph(&mut self, name: &'static str, terms: &[Stated]) {
+        self.stated.push((None, name, terms.to_vec()));
+    }
+
+    pub(crate) fn member(&mut self, key: &'static str, groups: &[BNode]) {
         self.state("member", &[Stated::Word(key)]);
         for &group in groups {
             self.state("group", &[Stated::Word(key), Stated::Node(group)]);
         }
     }
 
-    fn finish(mut self) -> Document {
-        let stated: Vec<(u32, PredicateId, Vec<Stated>)> = self
+    pub(crate) fn finish(mut self) -> Document {
+        let stated: Vec<(Option<u32>, PredicateId, Vec<Stated>)> = self
             .stated
             .iter()
             .map(|(workspace, name, terms)| (*workspace, self.predicate(name), terms.clone()))
@@ -118,7 +129,7 @@ impl Facts {
         let mut graph = self.builder.graph();
         let workspaces = stated
             .iter()
-            .map(|(workspace, _, _)| *workspace + 1)
+            .filter_map(|(workspace, _, _)| workspace.map(|workspace| workspace + 1))
             .max()
             .unwrap_or(1);
         for _ in 0..workspaces {
@@ -129,7 +140,7 @@ impl Facts {
             .expect("stated");
         let mut words = words.into_iter();
         for (workspace, predicate, terms) in &stated {
-            let mut all = vec![Term::Workspace(*workspace)];
+            let mut all: Vec<Term> = workspace.map(Term::Workspace).into_iter().collect();
             for term in terms {
                 all.push(match term {
                     Stated::Word(_) => Term::Word(words.next().expect("made")),

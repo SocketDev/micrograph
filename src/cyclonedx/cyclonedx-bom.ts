@@ -27,6 +27,7 @@ export type CycloneDXRule =
   | 'unknownRef'
   | 'signedOrder'
   | 'notRead'
+  | 'readBom'
   | 'unwritable'
 
 export class CycloneDXError extends Error {

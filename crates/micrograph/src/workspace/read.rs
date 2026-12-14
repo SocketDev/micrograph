@@ -358,6 +358,11 @@ impl<'g> WorkspaceFacts<'g> {
         keys
     }
 
+    /// The keys its `root` facts name, sorted.
+    pub fn roots(&self) -> &'g [WordId] {
+        self.graph.root.column_within(&[self.workspace])
+    }
+
     /// Sorted, with no repeats.
     pub fn groups(&self, key: WordId) -> &'g [NodeId] {
         self.graph.group.column_within(&[self.workspace, key])

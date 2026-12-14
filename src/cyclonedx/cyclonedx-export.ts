@@ -1,31 +1,15 @@
 import { projectSBOM, projectSBOMs } from '../projection/sbom-projection.js'
 import { compareCodeUnits } from '../util/canonical-json.js'
 import { COMPLETENESS_ORDER, CYCLONEDX_BOM_LINK, CycloneDXError, cycloneDXJson } from './cyclonedx-bom.js'
-import { CYCLONEDX_COMPONENT_MEMBERS } from './cyclonedx-overlays.js'
+import { CYCLONEDX_EXPORT_VERSION, cycloneDXComponentMembers } from './cyclonedx-facts.js'
 import { writeCycloneDX } from './cyclonedx-write.js'
 
 import type { MicroSBOMLoadOptions, MicroSBOMOverlays } from '../overlay/overlay.js'
 import type { MicroSBOMOverlayValues } from '../overlay/overlay-registry.js'
 import type { SBOMCompleteness, SBOMProjection } from '../projection/sbom-projection.js'
-import type { JsonValue } from '../util/canonical-json.js'
 import type { CycloneDXComponent, CycloneDXEntries, CycloneDXJsonObject } from './cyclonedx-bom.js'
-import type {
-  CycloneDXComponentMember,
-  CycloneDXComponentType,
-  CycloneDXOverlayValues,
-} from './cyclonedx-overlays.js'
-
-export const CYCLONEDX_EXPORT_VERSION = '1.6'
-
-type FieldMember = Exclude<CycloneDXComponentMember, 'evidence'>
-
-/** A component's members the host states; the exporter writes `evidence`. */
-export type CycloneDXComponentFields = {
-  readonly type: CycloneDXComponentType
-  readonly name: string
-} & {
-  readonly [Member in Exclude<FieldMember, 'type' | 'name'>]?: CycloneDXOverlayValues[`cyclonedx.${Member}`]
-}
+import type { CycloneDXComponentFields } from './cyclonedx-facts.js'
+import type { CycloneDXOverlayValues } from './cyclonedx-overlays.js'
 
 // Nodes; the BOM is the workspace subject `[producer, workspace]`.
 export type CycloneDXExported = { readonly node: number; readonly producer: number; readonly workspace: number }
@@ -37,10 +21,6 @@ export type CycloneDXComponentsOf = {
 }
 
 export type CycloneDXExportOptions = MicroSBOMLoadOptions & CycloneDXComponentsOf
-
-const FIELD_MEMBERS = CYCLONEDX_COMPONENT_MEMBERS.filter(
-  (member): member is FieldMember => member !== 'evidence',
-)
 
 /**
  * One BOM per workspace of `producer`: the BOM `addCycloneDX` read, or the
@@ -122,7 +102,7 @@ function cycloneDXOf<P, Values extends MicroSBOMOverlayValues>(
       store.kindOf(node) === 'package'
         ? options.package({ id: ref, node, producer, workspace })
         : options.member({ key: ref, node, producer, workspace })
-    components.push({ bomRef: ref, members: membersOf(fields, files), parent: undefined })
+    components.push({ bomRef: ref, members: cycloneDXComponentMembers(fields, files), parent: undefined })
     if (dependsOn) {
       dependencies.set(ref, { dependsOn: Array.from(dependsOn, refOf) })
     }
@@ -152,23 +132,4 @@ function cycloneDXOf<P, Values extends MicroSBOMOverlayValues>(
     components,
     dependencies,
   })
-}
-
-function membersOf(
-  fields: CycloneDXComponentFields,
-  files: ReadonlySet<string>,
-): Map<CycloneDXComponentMember, JsonValue> {
-  const members = new Map<CycloneDXComponentMember, JsonValue>()
-  for (const member of FIELD_MEMBERS) {
-    const value = fields[member]
-    if (value !== undefined) {
-      members.set(member, value)
-    }
-  }
-  if (files.size) {
-    members.set('evidence', {
-      occurrences: [...files].sort(compareCodeUnits).map(location => ({ location })),
-    })
-  }
-  return members
 }

@@ -243,6 +243,18 @@ export type NativeFactDocument = {
 
 export type NativeFormBreak = { graph: number; workspace: number; detail: string }
 
+export type NativeCycloneDXComponent = { bomRef: string; package: boolean; dependsOn?: string[] | null; files: string[] }
+
+// A workspace's CycloneDX BOM but what the host states of its components.
+export type NativeCycloneDXBom = {
+  graph: number
+  workspace: number
+  root?: string | null
+  components: NativeCycloneDXComponent[]
+  compositions: { aggregate: string; dependencies: string[] }[]
+  tools: { name: string; version?: string | null }[]
+}
+
 export type NativeFactText = {
   next(): Promise<Uint8Array | null>
   close(): void
@@ -525,6 +537,8 @@ export type GraphQueryNative = {
   composeFactDocuments(documents: NativeFactDocument[]): Promise<NativeFactDocument>
   // `options`: `{ budget?, timeLimitMs?, memoryLimit? }`' JSON text.
   factFormBreaks(document: NativeFactDocument, options: string): Promise<NativeFormBreak[]>
+  // As `factFormBreaks` takes `options`. Throws `record:<rule>` for a BOM it refuses.
+  factCycloneDX(document: NativeFactDocument, graph: number, options: string): Promise<NativeCycloneDXBom[]>
   // `predicates`: a client's declarations as `[name, entry]` pairs' JSON text, or else the
   // document's; `marks`: a query of one column of dependencies the host could not resolve.
   factEngineOf(document: NativeFactDocument, predicates: string | undefined, marks?: string): Promise<NativeFactEngine>

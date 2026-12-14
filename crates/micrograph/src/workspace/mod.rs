@@ -3,7 +3,7 @@ mod form;
 mod project;
 mod read;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod trees;
 
 pub use cut::{Cut, cut};

@@ -41,6 +41,8 @@ pub struct Projection<'d> {
     pub workspace: WorkspaceId,
     /// By `of`.
     pub records: Vec<Record<'d>>,
+    /// The records of its `root` members, sorted.
+    pub roots: Vec<RecordOf>,
 }
 
 /// §7's projection of each workspace of `graph`.
@@ -225,6 +227,12 @@ fn project_workspace_in<'d>(
         member_records: FxHashMap::default(),
         records: BTreeMap::new(),
     };
+    let mut roots: Vec<RecordOf> = Vec::new();
+    for &key in at.facts.roots() {
+        roots.extend_from_slice(at.member_records(key));
+    }
+    roots.sort_unstable();
+    roots.dedup();
     let mut contexts = Contexts::new();
     // Each reading once: a dependency under one set of replacements.
     let mut read: FxHashSet<(usize, NodeId)> = FxHashSet::default();
@@ -290,6 +298,7 @@ fn project_workspace_in<'d>(
     Ok(Projection {
         graph,
         workspace,
+        roots,
         records: at
             .records
             .into_iter()
