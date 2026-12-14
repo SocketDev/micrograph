@@ -1337,3 +1337,33 @@ fn answers_covered_facts_as_the_facts_they_stand_for() {
     }
     assert_eq!(universes.len(), 2, "{universes:?}");
 }
+
+/// The examples of `docs/query-language.md` §10, each with its answer.
+#[test]
+fn answers_the_documented_examples() {
+    let doc = include_str!("../../../../../docs/query-language.md");
+    let section = &doc[doc.find("## 10. Example").expect("an example section")..];
+    let block = section
+        .split("```json\n")
+        .nth(1)
+        .and_then(|rest| rest.split("```").next())
+        .expect("a JSON block");
+    let cases: Vec<Json> = serde_json::from_str(block).expect("the examples");
+    let engine = engine_of(example());
+    for case in cases {
+        let mut params = Params::default();
+        if let Some(given) = case["params"].as_object() {
+            for (name, values) in given {
+                let values = values
+                    .as_array()
+                    .expect("a list")
+                    .iter()
+                    .map(|value| value.as_str().expect("a string").to_string())
+                    .collect();
+                params.insert(name.clone(), ParamValue::Many(values));
+            }
+        }
+        let answer = ask_with(&engine, case["query"].clone(), &params, &free()).expect("an answer");
+        assert_eq!(answer, case["answer"], "{}", case["query"]);
+    }
+}

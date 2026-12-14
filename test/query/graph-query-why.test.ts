@@ -6,7 +6,7 @@ import { ATLAS, atlas } from '../helpers/test-atlas-docs.js'
 import { chainedPaths, expandedPaths, referencePaths, referenceWhy } from '../helpers/test-paths-reference.js'
 import { queryEngine, refusal, valueOf } from '../helpers/test-query.js'
 import { dependencyLayers, randomModules } from '../helpers/test-utils.js'
-import { FAILUREACCESS, dependenciesOf, example, exampleDoc } from '../helpers/test-domain.js'
+import { FAILUREACCESS, FAILUREACCESS_WHY, dependenciesOf, example, exampleDoc } from '../helpers/test-domain.js'
 import { fieldsAt, groupWalk, withUnresolved } from '../helpers/test-walk-reference.js'
 import { RECORD_EXAMPLE } from '../helpers/test-record-example.js'
 
@@ -69,7 +69,7 @@ describe('why', () => {
     const engine = queryEngine(MICRO_SBOM_SPEC, doc)
     const packages = Q.nodes('package', 'id', FAILUREACCESS)
     const why = await valueOf(engine, Q.why(packages, 3, { total: true, bySource: true }), 'why')
-    expect(why.value.listings).toEqual(JSON.parse(example('query-language.md')))
+    expect(why.value.listings).toEqual(FAILUREACCESS_WHY)
   })
 
   it('reports the flagged groups it reads, apart by whether more exist', async () => {

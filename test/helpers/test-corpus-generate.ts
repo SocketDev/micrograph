@@ -9,7 +9,7 @@ import { ATLAS, FAR_STEPS, WIDE_STEPS, atlas } from './test-atlas-docs.js'
 import { CORPUS_REGISTRIES, CORPUS_REGISTRY_DIR, CORPUS_SPECS, corpusSpec, documentLines } from './test-corpus.js'
 import { lockfileDocument } from './test-corpus-documents.js'
 import { lockfileCorpusFiles } from './test-corpus-lockfile.js'
-import { FAILUREACCESS, example, exampleDoc } from './test-domain.js'
+import { FAILUREACCESS, FAILUREACCESS_WHY, example, exampleDoc } from './test-domain.js'
 import { type Generated, formatFiles } from './test-corpus-format.js'
 import { chainedPaths, referenceComponents, referenceDominators, referencePaths } from './test-paths-reference.js'
 import { corpusCount, referenceAnswer } from './test-query-reference.js'
@@ -627,7 +627,7 @@ function operatorCases(cases: Cases, first: string, second = first): void {
   })
 }
 
-// Query language §10 and RS §10, as the docs state them.
+// RS §10's example.
 function exampleCases(cases: Cases): void {
   const failureaccess = named(FAILUREACCESS)
   const older = named('pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar')
@@ -635,7 +635,7 @@ function exampleCases(cases: Cases): void {
     ok: true,
     value: {
       sort: 'why',
-      listings: JSON.parse(example('query-language.md')),
+      listings: FAILUREACCESS_WHY,
     },
     problems: [],
   })
