@@ -7,13 +7,14 @@ use crate::query::facts::paths;
 use crate::query::facts::plan::{MatchPlan, Plan, RowsPlan, VSort};
 use crate::query::facts::rows::Rows;
 use crate::query::facts::space::json_of;
-use crate::work::{Done, Work};
+use crate::work::{Done, Ticket, Work};
 
 /// A run's value and its caveat.
 pub struct Answer {
     pub value: Json,
     pub unresolved: Vec<u32>,
     pub incomplete: Vec<u32>,
+    _held: Ticket,
 }
 
 pub fn answer(run: &Run, plan: &Plan, work: &mut Work) -> Done<Answer> {
@@ -26,11 +27,30 @@ pub fn answer(run: &Run, plan: &Plan, work: &mut Work) -> Done<Answer> {
         Plan::Answer(plan) => paths::answer(run, plan, work)?,
     };
     let (unresolved, incomplete) = run.caveat();
+    let bytes = json_bytes(&value) + (unresolved.len() + incomplete.len()) * size_of::<u32>();
     Ok(Answer {
         value,
         unresolved,
         incomplete,
+        _held: work.take(bytes)?,
     })
+}
+
+// What a JSON tree holds on the heap, near enough to count an answer against the memory limit.
+fn json_bytes(json: &Json) -> usize {
+    match json {
+        Json::String(text) => text.capacity(),
+        Json::Array(items) => {
+            items.capacity() * size_of::<Json>() + items.iter().map(json_bytes).sum::<usize>()
+        }
+        Json::Object(members) => members
+            .iter()
+            .map(|(key, value)| {
+                key.capacity() + size_of::<Json>() + 3 * size_of::<usize>() + json_bytes(value)
+            })
+            .sum(),
+        _ => 0,
+    }
 }
 
 /// One term: a word's index, a node's number, a workspace's graph and number, or a value.

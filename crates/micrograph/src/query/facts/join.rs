@@ -12,7 +12,7 @@ use crate::query::facts::walk::WalkLists;
 use crate::query::predicate::{Order, Resolved};
 use crate::util::hybrid::HybridSet;
 use crate::util::lists::{has_bit, set_bit};
-use crate::work::{Done, Work};
+use crate::work::{Done, Ticket, Work};
 
 /// A test of one variable's terms, each term tested once a run.
 enum Check {
@@ -68,12 +68,14 @@ struct Join<'a, 'r> {
     accesses: Vec<Access<'r>>,
     checks: Vec<Vec<Check>>,
     bound: Vec<u32>,
-    ranges: Vec<(usize, usize, usize)>,
+    ranges: Vec<(usize, usize)>,
     last_selected: usize,
     tail: bool,
     out: Vec<u32>,
     tails: Vec<HybridSet>,
     sets: FxHashMap<(usize, u32), HybridSet>,
+    visited: Vec<u64>,
+    kept: Ticket,
 }
 
 /// Rows of the variables `plan` selects, for every binding of its variables that its
@@ -109,7 +111,7 @@ pub fn matched(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Rows> {
             _held: work.ticket(),
         });
     }
-    let checks = checks(run, plan, work)?;
+    let (checks, _checking) = checks(run, plan, work)?;
     let order = order(run, plan, &rows, &checks);
     let mut level_of = vec![usize::MAX; plan.vars.len()];
     for (level, &var) in order.iter().enumerate() {
@@ -165,14 +167,16 @@ pub fn matched(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Rows> {
         out: Vec::new(),
         tails: Vec::new(),
         sets: FxHashMap::default(),
+        visited: Vec::new(),
+        kept: work.ticket(),
         order,
     };
     join.ranges = join
         .accesses
         .iter()
         .map(|access| match access {
-            Access::Table { table, .. } => (0, table.len(), 0),
-            _ => (0, 0, 0),
+            Access::Table { table, .. } => (0, table.len()),
+            _ => (0, 0),
         })
         .collect();
     let mut held = work.ticket();
@@ -183,7 +187,7 @@ pub fn matched(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Rows> {
     let Join { mut out, tails, .. } = join;
     if tail {
         debug_assert_eq!(out.len(), tails.len() * (width - 1));
-        let (data, tails) = sort_tails(width, out, tails, work)?;
+        let (data, tails) = sort_tails(width, out, tails, &mut held, work)?;
         return Ok(Rows {
             width,
             data,
@@ -445,7 +449,8 @@ fn project(rows: &Rows, columns: &[u32], equal: &[(u32, u32)], work: &mut Work) 
     })
 }
 
-fn checks(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Vec<Vec<Check>>> {
+fn checks(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<(Vec<Vec<Check>>, Ticket)> {
+    let mut held = work.ticket();
     let mut checks: Vec<Vec<Check>> = (0..plan.vars.len()).map(|_| Vec::new()).collect();
     for (var, test) in &plan.tests {
         let check = match test {
@@ -454,6 +459,7 @@ fn checks(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Vec<Vec<Check>>>
                 for text in run.values(arg)? {
                     work.one()?;
                     if let Some(word) = run.engine.document.words().find(&text) {
+                        held.room(&mut found, 1)?;
                         found.push(word);
                     }
                 }
@@ -466,6 +472,7 @@ fn checks(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Vec<Vec<Check>>>
                 let word = matches!(plan.vars[*var].sort, VSort::Word);
                 let below = run.engine.space.below(&plan.vars[*var].sort) as usize;
                 work.steps(below / 32 + 1)?;
+                held.add(below.div_ceil(64) * 2 * size_of::<u64>())?;
                 Check::Pred {
                     test,
                     word,
@@ -476,7 +483,7 @@ fn checks(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Vec<Vec<Check>>>
         };
         checks[*var].push(check);
     }
-    Ok(checks)
+    Ok((checks, held))
 }
 
 /// The order variables are bound in: tested and small first, each next to those bound,
@@ -593,14 +600,11 @@ impl Join<'_, '_> {
                     let at = term as usize;
                     if !has_bit(known, at) {
                         set_bit(known, at);
-                        let held = match word {
-                            true => holds_text(test, engine.document.words().get(term), work)?,
-                            false => holds_value(
-                                test,
-                                engine.document.values().get(engine.space.value(term)),
-                                work,
-                            )?,
+                        let value = match word {
+                            true => Value::Text(engine.document.words().get(term)),
+                            false => engine.document.values().get(engine.space.value(term)),
                         };
+                        let held = self::holds(test, Some(value), work)?;
                         if held {
                             set_bit(holds, at);
                         }
@@ -637,7 +641,14 @@ impl Join<'_, '_> {
             let set = match self.sets.get(&(atom, term)) {
                 Some(set) => set.clone(),
                 None => {
-                    let set = closure(table, term, *depth, *reflexive, *below, *first, work)?;
+                    let reach = Reach {
+                        depth: *depth,
+                        reflexive: *reflexive,
+                        below: *below,
+                        first: *first,
+                    };
+                    let set = closure(table, term, reach, &mut self.visited, &mut self.kept, work)?;
+                    self.kept.room(&mut self.sets, 1)?;
                     self.sets.insert((atom, term), set.clone());
                     set
                 }
@@ -665,14 +676,15 @@ impl Join<'_, '_> {
                 let set = match lists.source_position(term) {
                     Some(position) => {
                         let reading = self.run.engine.reading(*walk, lists, position, work)?;
-                        self.run.read(lists, position);
+                        self.run.read(lists, position)?;
                         for &node in &reading.flagged {
-                            self.run.read(lists, node);
+                            self.run.read(lists, node)?;
                         }
                         reading.set.clone()
                     }
                     None => HybridSet::below([], lists.nodes, work)?,
                 };
+                self.kept.room(&mut self.sets, 1)?;
                 self.sets.insert((atom, term), set.clone());
                 Some(set)
             }
@@ -694,7 +706,14 @@ impl Join<'_, '_> {
                 if let Some(set) = self.sets.get(&(atom, start)) {
                     return Ok(Some(set.clone()));
                 }
-                let set = closure(table, start, *depth, *reflexive, *below, *first, work)?;
+                let reach = Reach {
+                    depth: *depth,
+                    reflexive: *reflexive,
+                    below: *below,
+                    first: *first,
+                };
+                let set = closure(table, start, reach, &mut self.visited, &mut self.kept, work)?;
+                self.kept.room(&mut self.sets, 1)?;
                 self.sets.insert((atom, start), set.clone());
                 Some(set)
             }
@@ -702,12 +721,7 @@ impl Join<'_, '_> {
         })
     }
 
-    fn level(
-        &mut self,
-        level: usize,
-        held: &mut crate::work::Ticket,
-        work: &mut Work,
-    ) -> Done<bool> {
+    fn level(&mut self, level: usize, held: &mut Ticket, work: &mut Work) -> Done<bool> {
         if level == self.order.len() {
             return Ok(true);
         }
@@ -759,11 +773,11 @@ impl Join<'_, '_> {
             if !join.check(var, term, work)? || !join.onto_itself(var, term, work)? {
                 return Ok(false);
             }
-            let saved: Vec<(usize, usize, usize)> =
+            let saved: Vec<(usize, usize)> =
                 tables.iter().map(|&(atom, _)| join.ranges[atom]).collect();
             let mut empty = false;
             for &(atom, column) in &tables {
-                let (from, to, _) = join.ranges[atom];
+                let (from, to) = join.ranges[atom];
                 let Access::Table { table, .. } = &join.accesses[atom] else {
                     unreachable!("a table");
                 };
@@ -773,7 +787,7 @@ impl Join<'_, '_> {
                     empty = true;
                     break;
                 }
-                join.ranges[atom] = (low, high, column + 1);
+                join.ranges[atom] = (low, high);
             }
             let mut kept = false;
             if !empty {
@@ -863,7 +877,7 @@ impl Join<'_, '_> {
             }
         };
         for &(atom, column) in tables {
-            let (from, to, _) = self.ranges[atom];
+            let (from, to) = self.ranges[atom];
             offer(
                 to - from,
                 Driver::Range {
@@ -904,57 +918,76 @@ impl Join<'_, '_> {
     }
 }
 
-/// The terms reached from `start` by 1 to `depth` rows of `table` (0 to `depth` with
-/// `reflexive`), each visited once.
-fn closure(
-    table: &Table,
-    start: u32,
+#[derive(Clone, Copy)]
+struct Reach {
     depth: Option<u32>,
     reflexive: bool,
     below: u32,
     first: u32,
+}
+
+/// The terms reached from `start` by 1 to `depth` rows of `table` (0 to `depth` with
+/// `reflexive`), each visited once; `visited` is clear before and after.
+fn closure(
+    table: &Table,
+    start: u32,
+    reach: Reach,
+    visited: &mut Vec<u64>,
+    kept: &mut Ticket,
     work: &mut Work,
 ) -> Done<HybridSet> {
-    let span = below.saturating_sub(first) as usize;
-    let mut seen = vec![0u64; span.div_ceil(64)];
+    let Reach {
+        depth,
+        reflexive,
+        below,
+        first,
+    } = reach;
+    let words = (below.saturating_sub(first) as usize).div_ceil(64);
+    if visited.len() < words {
+        work.steps(words - visited.len())?;
+        kept.room(visited, words - visited.len())?;
+        visited.resize(words, 0);
+    }
+    let mut held = work.ticket();
     let mut found: Vec<u32> = Vec::new();
     let mut frontier = vec![start];
     let mut steps = 0;
     if reflexive && start >= first && start < below {
-        set_bit(&mut seen, (start - first) as usize);
+        set_bit(visited, (start - first) as usize);
         found.push(start);
     }
-    while !frontier.is_empty() && depth.is_none_or(|depth| steps < depth) {
-        steps += 1;
-        let mut next = Vec::new();
-        for &node in &frontier {
-            let rows = table.range(0, table.len(), 0, node);
-            let (low, high) = (rows.start, rows.end);
-            work.steps(high - low + 1)?;
-            for row in low..high {
-                let child = table.get(row, 1);
-                if child < first || child >= below {
-                    continue;
-                }
-                let at = (child - first) as usize;
-                if !has_bit(&seen, at) {
-                    set_bit(&mut seen, at);
-                    found.push(child);
-                    next.push(child);
+    let reached = (|| -> Done<()> {
+        while !frontier.is_empty() && depth.is_none_or(|depth| steps < depth) {
+            steps += 1;
+            let mut next = Vec::new();
+            for &node in &frontier {
+                let rows = table.range(0, table.len(), 0, node);
+                work.steps(rows.len() + 1)?;
+                for row in rows {
+                    let child = table.get(row, 1);
+                    if child < first || child >= below {
+                        continue;
+                    }
+                    let at = (child - first) as usize;
+                    if !has_bit(visited, at) {
+                        set_bit(visited, at);
+                        held.room(&mut found, 1)?;
+                        found.push(child);
+                        held.room(&mut next, 1)?;
+                        next.push(child);
+                    }
                 }
             }
+            frontier = next;
         }
-        frontier = next;
+        Ok(())
+    })();
+    for &term in &found {
+        let at = (term - first) as usize;
+        visited[at / 64] &= !(1 << (at % 64));
     }
+    reached?;
     HybridSet::below(found, below, work)
-}
-
-pub fn holds_text(test: &Resolved, text: &str, work: &mut Work) -> Done<bool> {
-    holds(test, Some(Value::Text(text)), work)
-}
-
-pub fn holds_value(test: &Resolved, value: Value<'_>, work: &mut Work) -> Done<bool> {
-    holds(test, Some(value), work)
 }
 
 fn equal(value: &Value<'_>, json: &serde_json::Value) -> bool {

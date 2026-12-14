@@ -160,7 +160,7 @@ impl Walked {
         targets: &[i32],
         within: Option<&HybridSet>,
         work: &mut Work,
-    ) -> Done<(Arc<Relation>, Ticket)> {
+    ) -> Done<Relation> {
         let bounds = Bounds {
             within: None,
             through: within,
@@ -177,11 +177,12 @@ impl Walked {
         };
         unresolved.extend(sources);
         unresolved.sort_unstable();
-        let relation = Relation::build(Arc::new(reading), targets, &unresolved, work)?;
+        let mut relation = Relation::build(Arc::new(reading), targets, &unresolved, work)?;
+        relation.hold(holding);
         for position in relation.caveat() {
-            run.read(&self.lists, position);
+            run.read(&self.lists, position)?;
         }
-        Ok((Arc::new(relation), holding))
+        Ok(relation)
     }
 }
 
@@ -207,12 +208,9 @@ fn count_json(count: &Count) -> Json {
     }
 }
 
-fn nodes_of(rows: &Rows, work: &mut Work) -> Done<Vec<i32>> {
-    Ok(rows
-        .column(0, work)?
-        .into_iter()
-        .map(|node| node as i32)
-        .collect())
+fn nodes_of(rows: &Rows, work: &mut Work) -> Done<(Vec<i32>, Ticket)> {
+    let (nodes, held) = rows.column(0, work)?;
+    Ok((nodes.into_iter().map(|node| node as i32).collect(), held))
 }
 
 fn through(run: &Run, within: Option<&Rows>, work: &mut Work) -> Done<Option<HybridSet>> {
@@ -234,7 +232,8 @@ fn listers(
     let mut listers: Listers = FxHashMap::default();
     let mut named = Vec::new();
     let mut targets = Vec::new();
-    for word in packages.column(0, work)? {
+    let (words, _held) = packages.column(0, work)?;
+    for word in words {
         let rows = table.range(0, table.len(), 0, word);
         work.steps(rows.len() + 1)?;
         if rows.is_empty() {
@@ -284,9 +283,9 @@ fn node_list(walked: &Walked, positions: &[i32]) -> Vec<u32> {
 
 pub fn sources(run: &Run, paths: &PathsValue, work: &mut Work) -> Done<Rows> {
     let walked = Walked::new(run, paths.walk, &paths.sources, &paths.partition, work)?;
-    let targets = nodes_of(&paths.targets, work)?;
+    let (targets, _held) = nodes_of(&paths.targets, work)?;
     let within = through(run, paths.within.as_deref(), work)?;
-    let (relation, _holding) = walked.relation(run, &targets, within.as_ref(), work)?;
+    let relation = walked.relation(run, &targets, within.as_ref(), work)?;
     let width = paths.partition.len().max(1);
     let mut held = work.ticket();
     let mut data = Vec::new();
@@ -333,10 +332,10 @@ pub fn reach(
             let mut held = work.ticket();
             let (nodes, sources) = walked.model.flagged(&mut held, work)?;
             for position in nodes.into_iter().chain(sources) {
-                run.read(&lists, position);
+                run.read(&lists, position)?;
             }
         }
-        let (relation, _holding) = walked.relation(run, &targets, None, work)?;
+        let relation = walked.relation(run, &targets, None, work)?;
         let depth = depth.map(f64::from);
         let (near, _held) = match dependents {
             true => relation.within(depth, through.as_ref(), work)?,
@@ -398,8 +397,7 @@ fn introductions(
     let lists = engine.walk_lists(domain.walk, work)?;
     let every = every_source(&lists, work)?;
     let walked = Walked::new(run, domain.walk, &every, &[], work)?;
-    let (relation, _holding) = walked.relation(run, &targets, None, work)?;
-    let relation = Arc::try_unwrap(relation).ok().expect("one holder");
+    let relation = walked.relation(run, &targets, None, work)?;
     Ok((walked, relation, listers, named))
 }
 
@@ -484,9 +482,9 @@ pub fn answer(run: &Run, plan: &AnswerPlan, work: &mut Work) -> Done<Json> {
 
 fn select(run: &Run, selector: &Selector, paths: &PathsValue, work: &mut Work) -> Done<Json> {
     let walked = Walked::new(run, paths.walk, &paths.sources, &paths.partition, work)?;
-    let targets = nodes_of(&paths.targets, work)?;
+    let (targets, _held) = nodes_of(&paths.targets, work)?;
     let within = through(run, paths.within.as_deref(), work)?;
-    let (relation, _holding) = walked.relation(run, &targets, within.as_ref(), work)?;
+    let relation = Arc::new(walked.relation(run, &targets, within.as_ref(), work)?);
     let source = |position: i32| walked.source(run, position);
     let items: Vec<Json> = match selector {
         Selector::Count => relation
@@ -652,8 +650,7 @@ fn packaged(
     let walked = Walked::new(run, domain(run).walk, &sources, partition, work)?;
     let (listers, named, targets) = listers(run, &packages, work)?;
     let through = through(run, within.as_deref(), work)?;
-    let (relation, _holding) = walked.relation(run, &targets, through.as_ref(), work)?;
-    let relation = Arc::try_unwrap(relation).ok().expect("one holder");
+    let relation = walked.relation(run, &targets, through.as_ref(), work)?;
     Ok(Packaged {
         walked,
         relation,
@@ -748,7 +745,7 @@ fn variants(run: &Run, workspaces: Option<&RowsPlan>, work: &mut Work) -> Done<J
     let terms = known.terms();
     let index = engine.index(sources, &[0, (terms - 1) as u32], &[], work)?;
     let table = Table::Rows(&index.data, index.width);
-    let asked: Option<Vec<u32>> = workspaces
+    let asked: Option<(Vec<u32>, Ticket)> = workspaces
         .map(|workspaces| run.rows(workspaces, work)?.column(0, work))
         .transpose()?;
     let lists = engine.walk_lists(domain.walk, work)?;
@@ -763,17 +760,17 @@ fn variants(run: &Run, workspaces: Option<&RowsPlan>, work: &mut Work) -> Done<J
         let end = table.range(row, table.len(), 0, workspace).end;
         let wanted = asked
             .as_ref()
-            .is_none_or(|asked| asked.binary_search(&workspace).is_ok());
+            .is_none_or(|(asked, _)| asked.binary_search(&workspace).is_ok());
         if wanted {
             let mut nodes: Vec<u32> = Vec::new();
             for at in row..end {
                 let Some(position) = lists.source_position(table.get(at, 1)) else {
                     continue;
                 };
-                run.read(&lists, position);
+                run.read(&lists, position)?;
                 let reading = engine.reading(domain.walk, &lists, position, work)?;
                 for &node in &reading.flagged {
-                    run.read(&lists, node);
+                    run.read(&lists, node)?;
                 }
                 work.steps(reading.set.len() as usize)?;
                 nodes.extend(reading.set.iter());
@@ -783,7 +780,7 @@ fn variants(run: &Run, workspaces: Option<&RowsPlan>, work: &mut Work) -> Done<J
             {
                 let reading = engine.reading(*walk, lists, position, work)?;
                 for &node in &reading.flagged {
-                    run.read(lists, node);
+                    run.read(lists, node)?;
                 }
                 work.steps(reading.set.len() as usize)?;
                 nodes.extend(reading.set.iter());

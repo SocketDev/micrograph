@@ -12,7 +12,7 @@ use crate::query::facts::rows::{Rows, set_operation};
 use crate::query::facts::walk::WalkLists;
 use crate::query::node::Arg;
 use crate::util::hybrid::HybridSet;
-use crate::work::{Done, Rule, Work, query_error};
+use crate::work::{Done, Rule, Ticket, Work, query_error};
 
 /// A `paths` with its operands evaluated.
 pub struct PathsValue {
@@ -34,34 +34,38 @@ pub struct Run<'e> {
     pub engine: &'e FactEngine,
     pub params: &'e Params,
     pub slots: RefCell<Vec<Option<Slot>>>,
-    // Node numbers whose lists the run read and that may hide more, and those that do.
-    caveat: RefCell<(FxHashSet<u32>, FxHashSet<u32>)>,
+    // Node numbers whose lists the run read and that may hide more, those that do, and their
+    // charge.
+    caveat: RefCell<(FxHashSet<u32>, FxHashSet<u32>, Ticket)>,
 }
 
 impl<'e> Run<'e> {
-    pub fn new(engine: &'e FactEngine, params: &'e Params, slots: usize) -> Run<'e> {
+    pub fn new(engine: &'e FactEngine, params: &'e Params, slots: usize, work: &Work) -> Run<'e> {
         Run {
             engine,
             params,
             slots: RefCell::new(vec![None; slots]),
-            caveat: RefCell::default(),
+            caveat: RefCell::new((FxHashSet::default(), FxHashSet::default(), work.ticket())),
         }
     }
 
     /// Adds a node of `lists`' walk to the caveat where it may hide more.
-    pub fn read(&self, lists: &WalkLists, position: i32) {
+    pub fn read(&self, lists: &WalkLists, position: i32) -> Done<()> {
         if !lists.unresolved(position) {
-            return;
+            return Ok(());
         }
         let node = match position < lists.nodes as i32 {
             true => position as u32,
             false => lists.source_term(position),
         };
-        let mut caveat = self.caveat.borrow_mut();
-        match lists.incomplete(position) {
-            true => caveat.1.insert(node),
-            false => caveat.0.insert(node),
+        let (unresolved, incomplete, held) = &mut *self.caveat.borrow_mut();
+        let set = match lists.incomplete(position) {
+            true => incomplete,
+            false => unresolved,
         };
+        held.room(set, 1)?;
+        set.insert(node);
+        Ok(())
     }
 
     /// The unresolved nodes the run read, then the incomplete, each ascending.

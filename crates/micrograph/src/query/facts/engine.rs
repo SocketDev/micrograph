@@ -87,8 +87,8 @@ impl FactEngine {
             let marked = {
                 let mut work = engine.work("marks", &meter);
                 let params = Params::default();
-                let run = Run::new(&engine, &params, compiled.slots);
-                run.rows(rows, &mut work)?.column(0, &mut work)?
+                let run = Run::new(&engine, &params, compiled.slots, &work);
+                run.rows(rows, &mut work)?.column(0, &mut work)?.0
             };
             engine.marks = marked;
             engine.walks = Cache::default();
@@ -127,7 +127,7 @@ impl FactEngine {
             .checked()
             .and_then(|()| check_params(params, &compiled.params, compiled.max_param_values))
             .and_then(|()| {
-                let run = Run::new(self, params, compiled.slots);
+                let run = Run::new(self, params, compiled.slots, &work);
                 answer::answer(&run, &compiled.plan, &mut work)
             });
         work.unpin();

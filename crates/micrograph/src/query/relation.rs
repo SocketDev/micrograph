@@ -1338,6 +1338,11 @@ impl Reading {
 }
 
 impl Relation {
+    /// Keeps `ticket`'s charge for as long as the relation lives.
+    pub fn hold(&mut self, ticket: Ticket) {
+        self.held.join(ticket);
+    }
+
     /// `targets` ascending; `unresolved` is the walk's, ascending. A reading the engine did not
     /// keep comes with the ticket that counts it, which the relation holds.
     pub fn build(

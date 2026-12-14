@@ -304,15 +304,13 @@ impl WalkLists {
     /// The nodes of `source`'s reading, ascending: its roots, and each node a step of one
     /// reaches, read through its replacements once.
     pub fn reading(&self, source: i32, held: &mut Ticket, work: &mut Work) -> Done<Vec<u32>> {
-        held.add(self.nodes.div_ceil(64) as usize * size_of::<u64>())?;
-        let mut seen = vec![0u64; self.nodes.div_ceil(64) as usize];
+        let words = self.nodes.div_ceil(64) as usize;
+        let rewrites = self.rewrites(source);
+        work.steps(words + rewrites.len())?;
+        held.add(words * size_of::<u64>() + rewrites.len() * size_of::<(i32, i32)>())?;
+        let mut seen = vec![0u64; words];
         let mut found: Vec<u32> = Vec::new();
-        let pairs: Vec<(i32, i32)> = self
-            .rewrites(source)
-            .iter()
-            .map(|&at| self.pair(at))
-            .collect();
-        work.steps(pairs.len())?;
+        let pairs: Vec<(i32, i32)> = rewrites.iter().map(|&at| self.pair(at)).collect();
         let mut visit = |node: i32, found: &mut Vec<u32>, held: &mut Ticket| -> Done<()> {
             if let Ok(at) = usize::try_from(node)
                 && at < self.nodes as usize
