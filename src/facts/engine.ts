@@ -91,7 +91,8 @@ function writtenOptions(options: Omit<FactRunOptions<FactRunnable>, 'params'> & 
 function written(value: unknown): string {
   return JSON.stringify(value, function (this: unknown, key: string, at: unknown) {
     const pred = typeof this === 'object' && this !== null && 'pred' in this ? this.pred : undefined
-    if (((pred === 'eq' && key === 'value') || (pred === 'in' && key === 'values')) && !isJsonValue(at)) {
+    const given: unknown = typeof this === 'object' && this !== null ? Reflect.get(this, key) : at
+    if (((pred === 'eq' && key === 'value') || (pred === 'in' && key === 'values')) && !isJsonValue(given)) {
       throw new TypeError(`${pred} takes JSON values`)
     }
     const numeric = NUMBERS.has(key) || (pred === 'cmp' && key === 'value')
