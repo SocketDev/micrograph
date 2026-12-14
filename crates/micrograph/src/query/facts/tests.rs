@@ -1593,7 +1593,7 @@ fn writes_every_union_at_the_sorts_its_slots_share() {
             let answer = ask(&engine, query);
             match one & other {
                 0 => assert!(
-                    matches!(answer, Err(Fail::Query { rule, .. }) if rule.name() == "sort"),
+                    matches!(answer, Err(Fail::Query { rule, message }) if rule.name() == "sort" && message.contains(" or ")),
                     "u{one} and u{other} share no sort"
                 ),
                 both => assert_eq!(answer.expect("rows"), written(both), "u{one} and u{other}"),

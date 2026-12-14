@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
@@ -24,16 +25,23 @@ pub enum VSort {
 }
 
 impl VSort {
-    pub fn name(&self) -> &'static str {
-        match self {
+    pub fn name(&self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
             VSort::Word => "word",
             VSort::Dependency => "dependency",
             VSort::Group => "group",
-            VSort::Union(_) => "union of sorts",
+            VSort::Union(_) => {
+                let names: Vec<_> = self
+                    .term_sorts()
+                    .iter()
+                    .map(|sort| of_sort(sort).name())
+                    .collect();
+                return Cow::Owned(names.join(" or "));
+            }
             VSort::Workspace => "workspace",
             VSort::Graph => "graph",
             VSort::Value(_) => "value",
-        }
+        })
     }
 
     /// The sort of a term both may hold, if any.

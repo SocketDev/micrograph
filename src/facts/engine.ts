@@ -82,7 +82,6 @@ export class FactEngine {
   readonly #native: NativeFactEngine
   readonly #starts: readonly number[]
 
-  /** An engine of a document whose graphs hold `workspaces` workspaces each, in graph order. */
   constructor(native: NativeFactEngine, workspaces: readonly number[]) {
     this.#native = native
     let start = 0

@@ -176,7 +176,6 @@ function single(sort: TermSort, place: string): Member {
   return typeof sort === 'string' ? sort : fail(`${place} is a union, not one sort`)
 }
 
-// The sort's type in a generated module.
 function sortType(sort: TermSort): string {
   return typeof sort === 'string' ? quoted(sort) : `FactUnion<${sort.map(quoted).join(' | ')}>`
 }

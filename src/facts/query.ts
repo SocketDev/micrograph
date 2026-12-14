@@ -859,12 +859,10 @@ function singleDecoder(sort: Sorted | undefined): FactDecode | undefined {
   return sort === undefined || typeof sort === 'string' ? undefined : (term, starts) => unionTerm(sort, term, starts)
 }
 
-// An answer item's source, of paths partitioned as `input` is.
 function sourced(input: FactExpr<'paths', unknown, FactBinding>): FactDecode | undefined {
   return fieldsDecoder({ source: rowDecoder(sortsOf(input)) })
 }
 
-// An explanation's attributions, each value of an attachment that binds a union decoded.
 function attributionsDecoder(values: ReadonlyMap<string, FactDecode>): FactDecode | undefined {
   if (values.size === 0) {
     return undefined
@@ -886,7 +884,6 @@ function eachDecoder(decode: FactDecode | undefined): FactDecode | undefined {
   return decode === undefined ? undefined : (list, starts) => (Array.isArray(list) ? list.map((item: unknown) => decode(item, starts)) : fail('No list'))
 }
 
-// An item's members decoded where given.
 function fieldsDecoder(fields: { readonly [field: string]: FactDecode | undefined }): FactDecode | undefined {
   const given = Object.entries(fields).flatMap(([field, decode]) => (decode === undefined ? [] : [[field, decode] as const]))
   if (given.length === 0) {
