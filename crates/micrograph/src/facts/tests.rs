@@ -471,3 +471,18 @@ fn built_ins_cover_the_three_registries() {
     assert!(builder.predicate("spdx.relationships").is_some());
     assert!(builder.predicates().iter().all(|p| p.built_in));
 }
+
+#[test]
+fn what_no_fact_names_takes_no_number() {
+    let mut builder = Builder::new(&mut unmetered());
+    builder.dependency().unwrap();
+    builder.group().unwrap();
+    builder.word("unused").unwrap();
+    let a = package(&mut builder, "a");
+    let (document, numbering) = builder.finish_numbered(&mut unmetered()).unwrap();
+    assert_eq!(document.dependencies(), 1);
+    assert_eq!(document.groups(), 0);
+    assert_eq!(document.words().len(), 1);
+    assert_eq!(numbering.nodes, [u32::MAX, 0, u32::MAX]);
+    let _ = a;
+}

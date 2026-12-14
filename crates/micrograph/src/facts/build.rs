@@ -333,12 +333,27 @@ impl Builder {
             graphs,
             ..
         } = self;
-        let (words, word_order) = sorted_words(words);
-        let (values, value_order) = values.into_canonical();
-        let dependency_rank = rank_dependencies(dependencies, &define, &word_order);
-        let dependency_count = dependency_rank.iter().max().map_or(0, |&rank| rank + 1);
-        let group_rank = rank_groups(groups, &define, &word_order, &dependency_rank);
-        let group_count = group_rank.iter().max().map_or(0, |&rank| rank + 1);
+        let used = Used::of(
+            &predicates,
+            &define,
+            &graphs,
+            [
+                words.len(),
+                dependencies as usize,
+                groups as usize,
+                values.len(),
+            ],
+        );
+        let (words, word_order) = sorted_words(words, &used.words);
+        let (values, value_order) = values.into_canonical(&used.values);
+        let (dependency_rank, dependency_count) = kept(
+            rank_dependencies(dependencies, &define, &word_order),
+            &used.dependencies,
+        );
+        let (group_rank, group_count) = kept(
+            rank_groups(groups, &define, &word_order, &dependency_rank),
+            &used.groups,
+        );
         let numbers = Numbers {
             words: &word_order,
             values: &value_order,
@@ -364,7 +379,13 @@ impl Builder {
         let nodes = dependency_rank
             .iter()
             .copied()
-            .chain(group_rank.iter().map(|&rank| dependency_count + rank))
+            .chain(group_rank.iter().map(|&rank| {
+                if rank == u32::MAX {
+                    rank
+                } else {
+                    dependency_count + rank
+                }
+            }))
             .collect();
         let numbering = Numbering {
             graphs: (0..workspaces.len() as u32).collect(),
@@ -403,10 +424,88 @@ fn value_type_of(
         .map_err(|TypeError(problem)| crate::work::Fail::Error(problem))
 }
 
-fn sorted_words(words: Vec<Box<str>>) -> (Words, Vec<u32>) {
-    let mut sorted: Vec<u32> = (0..words.len() as u32).collect();
+/// What some fact names, by provisional number: words, dependencies, groups, values.
+struct Used {
+    words: Vec<bool>,
+    dependencies: Vec<bool>,
+    groups: Vec<bool>,
+    values: Vec<bool>,
+}
+
+impl Used {
+    fn of(
+        predicates: &[Predicate],
+        define: &[Vec<u32>],
+        graphs: &[Staged],
+        sizes: [usize; 4],
+    ) -> Used {
+        let mut used = Used {
+            words: vec![false; sizes[0]],
+            dependencies: vec![false; sizes[1]],
+            groups: vec![false; sizes[2]],
+            values: vec![false; sizes[3]],
+        };
+        let relations = define
+            .iter()
+            .enumerate()
+            .map(|(predicate, rows)| (predicate as PredicateId, rows))
+            .chain(graphs.iter().flat_map(|staged| {
+                staged
+                    .facts
+                    .iter()
+                    .map(|(predicate, rows)| (*predicate, rows))
+            }));
+        for (predicate, rows) in relations {
+            let columns = &predicates[predicate as usize].columns;
+            for row in rows.chunks_exact(columns.len()) {
+                for (&number, sort) in row.iter().zip(columns.iter()) {
+                    let number = number as usize;
+                    match sort {
+                        Sort::Word => used.words[number] = true,
+                        Sort::Dependency => used.dependencies[number] = true,
+                        Sort::Group => used.groups[number] = true,
+                        Sort::Node if number.is_multiple_of(2) => used.dependencies[number / 2] = true,
+                        Sort::Node => used.groups[number / 2] = true,
+                        Sort::Workspace => {}
+                        Sort::Value(_) => used.values[number] = true,
+                    }
+                }
+            }
+        }
+        used
+    }
+}
+
+/// Ranks of what is used, from 0 with no gaps, and their count; `u32::MAX` for the rest.
+fn kept(ranks: Vec<u32>, used: &[bool]) -> (Vec<u32>, u32) {
+    let mut distinct: Vec<u32> = ranks
+        .iter()
+        .zip(used)
+        .filter(|(_, used)| **used)
+        .map(|(rank, _)| *rank)
+        .collect();
+    distinct.sort_unstable();
+    distinct.dedup();
+    let ranks = ranks
+        .iter()
+        .zip(used)
+        .map(|(rank, used)| {
+            if *used {
+                distinct.binary_search(rank).expect("a used rank") as u32
+            } else {
+                u32::MAX
+            }
+        })
+        .collect();
+    (ranks, distinct.len() as u32)
+}
+
+fn sorted_words(words: Vec<Box<str>>, used: &[bool]) -> (Words, Vec<u32>) {
+    let mut sorted: Vec<u32> = (0..words.len() as u32)
+        .filter(|&word| used[word as usize])
+        .collect();
     sorted.sort_by(|&x, &y| compare_code_units(&words[x as usize], &words[y as usize]));
-    let mut order = vec![0; words.len()];
+    let mut order = vec![u32::MAX; words.len()];
     for (new, &old) in sorted.iter().enumerate() {
         order[old as usize] = new as u32;
     }
@@ -486,18 +585,7 @@ fn rank_dependencies(count: u32, define: &[Vec<u32>], word_order: &[u32]) -> Vec
         .zip(modules)
         .zip(flags)
         .map(|((packages, modules), flags)| (sorted_set(packages), sorted_set(modules), flags));
-    dense(rank_by_first(&nodes, firsts))
-}
-
-/// Ranks numbered from 0 with no gaps, in their order.
-fn dense(ranks: Vec<u32>) -> Vec<u32> {
-    let mut distinct = ranks.clone();
-    distinct.sort_unstable();
-    distinct.dedup();
-    ranks
-        .iter()
-        .map(|rank| distinct.binary_search(rank).expect("a rank of the list") as u32)
-        .collect()
+    rank_by_first(&nodes, firsts)
 }
 
 /// §6: by `name` words, then `direct` dependencies, then `replaced` pairs, then open lists.
