@@ -725,37 +725,91 @@ fn sorted_set(mut list: Vec<u32>) -> Vec<u32> {
 /// §6: by `package` words, then `module` words, then open lists, then refined by `dependsOn`.
 fn rank_dependencies(count: u32, define: &[Vec<u32>], word_order: &[u32]) -> Vec<u32> {
     let count = count as usize;
-    let mut packages = vec![Vec::new(); count];
-    let mut modules = vec![Vec::new(); count];
-    let mut children = vec![Vec::new(); count];
-    for row in rows(define, PACKAGE, 2) {
-        packages[row[0] as usize].push(word_order[row[1] as usize]);
-    }
-    for row in rows(define, MODULE, 2) {
-        modules[row[0] as usize].push(word_order[row[1] as usize]);
-    }
-    for row in rows(define, DEPENDS_ON, 2) {
-        children[row[0] as usize].push(row[1]);
-    }
+    let words = |predicate| {
+        move || rows(define, predicate, 2).map(|row| (row[0] as usize, word_order[row[1] as usize]))
+    };
+    let packages = Grouped::of(count, words(PACKAGE), true);
+    let modules = Grouped::of(count, words(MODULE), true);
     let flags = open_lists(
         define,
         |node| (node % 2 == 0).then_some(node as usize / 2),
         count,
     );
+    let key = |node: usize| (packages.items(node), modules.items(node), flags[node]);
+    let mut sorted: Vec<u32> = (0..count as u32).collect();
+    sorted.sort_unstable_by(|&x, &y| key(x as usize).cmp(&key(y as usize)));
+    let mut firsts = vec![0u32; count];
+    for at in 1..count {
+        let (before, node) = (sorted[at - 1] as usize, sorted[at] as usize);
+        firsts[node] = firsts[before] + u32::from(key(before) != key(node));
+    }
+    drop(sorted);
+    drop((packages, modules, flags));
+    let children = Grouped::of(
+        count,
+        || rows(define, DEPENDS_ON, 2).map(|row| (row[0] as usize, row[1])),
+        false,
+    );
     let mut nodes = Rankable::new();
-    for list in &children {
-        for &child in list {
+    for node in 0..count {
+        for &child in children.items(node) {
             nodes.target(child as i32);
         }
         nodes.end_list(false);
         nodes.end_node();
     }
-    let firsts = packages
-        .into_iter()
-        .zip(modules)
-        .zip(flags)
-        .map(|((packages, modules), flags)| (sorted_set(packages), sorted_set(modules), flags));
-    rank_by_first(&nodes, firsts)
+    drop(children);
+    rank_by_first(&nodes, firsts.into_iter())
+}
+
+/// Each node's items, in the order given or, with `sets`, sorted without repeats.
+struct Grouped {
+    starts: Vec<u32>,
+    items: Vec<u32>,
+}
+
+impl Grouped {
+    fn of<I: Iterator<Item = (usize, u32)>>(
+        count: usize,
+        pairs: impl Fn() -> I,
+        sets: bool,
+    ) -> Grouped {
+        let mut starts = vec![0u32; count + 1];
+        for (node, _) in pairs() {
+            starts[node + 1] += 1;
+        }
+        for at in 0..count {
+            starts[at + 1] += starts[at];
+        }
+        let mut next = starts.clone();
+        let mut items = vec![0; starts[count] as usize];
+        for (node, item) in pairs() {
+            items[next[node] as usize] = item;
+            next[node] += 1;
+        }
+        drop(next);
+        if sets {
+            let mut kept = 0;
+            for node in 0..count {
+                let (start, end) = (starts[node] as usize, starts[node + 1] as usize);
+                items[start..end].sort_unstable();
+                starts[node] = kept as u32;
+                for at in start..end {
+                    if at == start || items[at] != items[at - 1] {
+                        items[kept] = items[at];
+                        kept += 1;
+                    }
+                }
+            }
+            starts[count] = kept as u32;
+            items.truncate(kept);
+        }
+        Grouped { starts, items }
+    }
+
+    fn items(&self, node: usize) -> &[u32] {
+        &self.items[self.starts[node] as usize..self.starts[node + 1] as usize]
+    }
 }
 
 /// §6: by `name` words, then `direct` dependencies, then `replaced` pairs, then open lists.
