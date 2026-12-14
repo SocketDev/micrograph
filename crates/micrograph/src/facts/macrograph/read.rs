@@ -142,7 +142,7 @@ fn body<'de, R: serde_json::de::Read<'de>>(
         numbered: Vec::new(),
         seen: skipped.iter().map(|skipped| skipped.at.clone()).collect(),
         skipped,
-        member: None,
+        folded: Vec::new(),
         failed: None,
         at: String::new(),
     };
@@ -319,8 +319,9 @@ struct Reader {
     numbered: Vec<u32>,
     skipped: Vec<Skipped>,
     seen: HashSet<Box<str>>,
-    /// The member word's span in `at`, left out of skipped paths so each costs only its keys.
-    member: Option<(usize, usize)>,
+    /// Spans in `at` of the places and member words being read, each `*` in
+    /// skipped paths, so a key costs one entry wherever it recurs.
+    folded: Vec<(usize, usize)>,
     /// What refused, which serde's error cannot carry.
     failed: Option<Fail>,
     at: String,
@@ -340,10 +341,15 @@ impl Reader {
     }
 
     fn skip(&mut self) {
-        let at: Box<str> = match self.member {
-            Some((start, end)) => format!("{}.*{}", &self.at[..start], &self.at[end..]).into(),
-            None => self.at.as_str().into(),
-        };
+        let mut at = String::with_capacity(self.at.len());
+        let mut copied = 0;
+        for &(start, end) in &self.folded {
+            at.push_str(&self.at[copied..start]);
+            at.push_str(".*");
+            copied = end;
+        }
+        at.push_str(&self.at[copied..]);
+        let at: Box<str> = at.into();
         if self.seen.insert(at.clone()) {
             self.skipped.push(Skipped { at });
         }
@@ -401,15 +407,18 @@ impl<'de> Visitor<'de> for Places<'_> {
         let mut at: u32 = 0;
         loop {
             let len = self.reader.step(at);
+            self.reader.folded.push((len, self.reader.at.len()));
             let facts = Facts {
                 reader: self.reader,
                 nest: self.nest,
                 prefix: [at, 0],
             };
-            if seq.next_element_seed(facts)?.is_none() {
+            let read = seq.next_element_seed(facts)?;
+            self.reader.folded.pop();
+            self.reader.at.truncate(len);
+            if read.is_none() {
                 break;
             }
-            self.reader.at.truncate(len);
             at += 1;
             let past = match self.nest {
                 Nest::Workspace => at == u32::MAX,
@@ -618,13 +627,13 @@ impl<'de> Visitor<'de> for MembersOf<'_> {
                 Ok(word) => word.id(),
                 Err(fail) => return Err(reader.refuse(fail)),
             };
-            reader.member = Some((len, reader.at.len()));
+            reader.folded.push((len, reader.at.len()));
             map.next_value_seed(Facts {
                 reader: &mut *reader,
                 nest: Nest::Member,
                 prefix: [self.workspace, word],
             })?;
-            reader.member = None;
+            reader.folded.pop();
             reader.at.truncate(len);
         }
         Ok(())

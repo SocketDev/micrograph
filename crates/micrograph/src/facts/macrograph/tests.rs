@@ -317,11 +317,19 @@ fn wrong_shapes_are_no_text_errors() {
 fn readers_skip_what_they_do_not_know() {
     let text = SPEC_EXAMPLE
         .replacen("\"version\": 1,", "\"version\": 1, \"later\": 2,", 1)
+        .replace("\"dependsOn\": [", "\"later\": 0, \"dependsOn\": [")
         .replacen("\"member\": true,", "\"member\": true, \"later\": [1],", 1);
     let document = read(&text).unwrap();
     assert_eq!(micrograph(&document), micrograph(&spec_example()));
     let skipped: Vec<&str> = document.skipped().iter().map(|skip| &*skip.at).collect();
-    assert_eq!(skipped, ["later", "graphs.0.workspaces.0.members.*.later"]);
+    assert_eq!(
+        skipped,
+        [
+            "later",
+            "dependencies.*.later",
+            "graphs.0.workspaces.*.members.*.later"
+        ]
+    );
 }
 
 #[test]
