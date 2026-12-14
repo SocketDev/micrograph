@@ -9,6 +9,7 @@ import { ATLAS, FAR_STEPS, WIDE_STEPS, atlas } from './test-atlas-docs.js'
 import { CORPUS_REGISTRIES, CORPUS_REGISTRY_DIR, CORPUS_SPECS, corpusSpec, documentLines } from './test-corpus.js'
 import { lockfileDocument } from './test-corpus-documents.js'
 import { lockfileCorpusFiles } from './test-corpus-lockfile.js'
+import { projectionCorpusFiles } from './test-corpus-projection.js'
 import { FAILUREACCESS, example, exampleDoc } from './test-domain.js'
 import { type Generated, formatFiles } from './test-corpus-format.js'
 import { chainedPaths, referenceComponents, referenceDominators, referencePaths } from './test-paths-reference.js'
@@ -1195,6 +1196,7 @@ export async function generatedCorpus(scale = 1, seeds = CORPUS_SEEDS): Promise<
   for (const file of [...(await formatFiles()), ...(await lockfileCorpusFiles())]) {
     files.push(file)
   }
+  files.push(...(await projectionCorpusFiles(files)))
   for (const name of readdirSync(CORPUS_REGISTRY_DIR).filter(file => file.endsWith('.json')).sort()) {
     files.push({ path: `registries/${name}`, text: readFileSync(join(CORPUS_REGISTRY_DIR, name), 'utf8') })
   }
