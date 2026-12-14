@@ -1056,7 +1056,7 @@ impl Numbers<'_> {
             .iter()
             .filter(|(predicate, _)| ordering(*predicate))
             .collect();
-        let named = named_workspaces(predicates, &facts, &ordered);
+        let named = only_named_workspace(predicates, &facts, &ordered);
         let (order, count) = match named {
             Some(workspace) if names_one() => {
                 let mut order = vec![None; staged.workspaces as usize];
@@ -1192,8 +1192,7 @@ fn workspace_of(sort: &Sort, number: u32) -> Option<u32> {
     }
 }
 
-/// None if no workspace or several are named.
-fn named_workspaces(
+fn only_named_workspace(
     predicates: &[Predicate],
     facts: &[(PredicateId, Vec<u32>)],
     covered: &[&(PredicateId, Vec<u32>)],
