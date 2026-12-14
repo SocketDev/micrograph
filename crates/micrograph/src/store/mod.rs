@@ -321,10 +321,11 @@ impl Store {
         }
     }
 
-    /// Draws what a write that grew it holds; where the engine has no room
-    /// for its growth since `undo`, undoes the write instead and is refused.
-    pub fn draw_since(&mut self, undo: Undo, operator: &str) -> Done<()> {
-        let Err(short) = self.draw(operator) else {
+    /// Draws what a write that grew it holds, first from what `working`
+    /// drew; where the engine has no room for its growth since `undo`,
+    /// undoes the write instead and is refused.
+    pub fn draw_since(&mut self, undo: Undo, operator: &str, working: &mut Drawn) -> Done<()> {
+        let Err(short) = self.draw(operator, working) else {
             return Ok(());
         };
         let builder = undo.mark.builder;
@@ -348,13 +349,13 @@ impl Store {
         self.settle();
     }
 
-    fn draw(&mut self, operator: &str) -> Done<()> {
+    fn draw(&mut self, operator: &str, working: &mut Drawn) -> Done<()> {
         let memory = self.own.memory();
         for (share, bytes) in self.shares() {
-            share.resize(memory, operator, bytes)?;
+            share.resize_from(memory, operator, bytes, working)?;
         }
         let own = self.builder.own_bytes();
-        self.own.resize(operator, own)
+        self.own.resize_from(operator, own, working)
     }
 
     fn shares(&self) -> impl Iterator<Item = (&Share, usize)> {

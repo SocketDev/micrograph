@@ -212,6 +212,31 @@ impl Drawn {
         self.settle(bytes);
         Ok(())
     }
+
+    /// As `resize`, growing first by what `spare` draws.
+    pub fn resize_from(&mut self, operator: &str, bytes: usize, spare: &mut Drawn) -> Done<()> {
+        if bytes <= self.bytes {
+            self.settle(bytes);
+            return Ok(());
+        }
+        spare.hand_over(&self.memory, operator, bytes - self.bytes)?;
+        self.bytes = bytes;
+        Ok(())
+    }
+
+    // Gives `more` bytes of its draw to another holder, drawing what it lacks.
+    fn hand_over(&mut self, memory: &Arc<Memory>, operator: &str, more: usize) -> Done<()> {
+        debug_assert!(
+            Arc::ptr_eq(&self.memory, memory),
+            "a draw hands over within one memory"
+        );
+        let lent = more.min(self.bytes);
+        if more > lent && !memory.reserve(more - lent) {
+            return Err(memory.short(operator));
+        }
+        self.bytes -= lent;
+        Ok(())
+    }
 }
 
 impl Drop for Drawn {
@@ -256,15 +281,24 @@ impl Share {
 
     /// Draws `bytes` from now, refused if the engine has no room for more.
     pub fn resize(&self, memory: &Arc<Memory>, operator: &str, bytes: usize) -> Done<()> {
-        let memory = self.bound(memory);
+        self.resize_from(memory, operator, bytes, &mut memory.none())
+    }
+
+    /// As `resize`, growing first by what `spare` draws.
+    pub fn resize_from(
+        &self,
+        memory: &Arc<Memory>,
+        operator: &str,
+        bytes: usize,
+        spare: &mut Drawn,
+    ) -> Done<()> {
         let was = self.bytes.load(Ordering::Relaxed);
         if bytes <= was {
             self.settle(memory, bytes);
             return Ok(());
         }
-        if !memory.reserve(bytes - was) {
-            return Err(memory.short(operator));
-        }
+        spare.hand_over(memory, operator, bytes - was)?;
+        let memory = self.bound(memory);
         let now = self.bytes.swap(bytes, Ordering::Relaxed);
         memory.adjust(now, was);
         Ok(())
@@ -341,6 +375,33 @@ mod tests {
         copy.settle(&memory, 30);
         assert_eq!(memory.drawing().used, 90);
         drop((other, copy));
+        assert_eq!(memory.drawing().used, 0);
+    }
+
+    #[test]
+    fn a_share_refused_draws_once_there_is_room() {
+        let memory = Memory::new(10.0);
+        let shared = Share::default();
+        assert!(shared.draw(&memory, "An engine", 20).is_err());
+        memory.set_limit(100.0);
+        shared.draw(&memory, "An engine", 20).expect("fits");
+        assert_eq!(memory.drawing().used, 20);
+    }
+
+    #[test]
+    fn hands_over_a_draw_without_giving_its_room_back() {
+        let memory = Memory::new(100.0);
+        let mut working = memory.draw("A write", 60).expect("fits");
+        let shared = Share::default();
+        shared
+            .resize_from(&memory, "A write", 50, &mut working)
+            .expect("drawn already");
+        let mut own = memory.none();
+        own.resize_from("A write", 50, &mut working)
+            .expect("the rest fits");
+        assert_eq!((memory.drawing().used, working.bytes()), (100, 0));
+        assert!(own.resize_from("A write", 51, &mut working).is_err());
+        drop((shared, own, working));
         assert_eq!(memory.drawing().used, 0);
     }
 

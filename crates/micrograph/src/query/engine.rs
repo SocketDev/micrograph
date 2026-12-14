@@ -4328,7 +4328,7 @@ mod tests {
         let write = |store: &mut crate::store::Store| {
             let undo = store.undo_point();
             store.add_document(more, false).expect("added");
-            store.draw_since(undo, "A build step")
+            store.draw_since(undo, "A build step", &mut memory.none())
         };
         memory.set_limit(used as f64);
         assert!(write(&mut store).is_err());

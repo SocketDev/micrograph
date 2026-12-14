@@ -17,7 +17,7 @@ use crate::copied::Copied;
 use crate::overlay::NativeValidation;
 use crate::pool::Queued;
 use crate::store::{NativeStore, Settled, StoreTask, StoreToken};
-use crate::{NativeSpec, draw, draw_more, failed, invalid, locked, panicked, refused, thrown};
+use crate::{NativeSpec, draw, failed, invalid, locked, panicked, refused, thrown};
 
 struct State<W> {
     workspace: W,
@@ -36,12 +36,16 @@ impl<W> State<W> {
         }
         Ok(())
     }
+}
 
+impl<W: HeapBytes> State<W> {
     fn shared(workspace: W) -> Arc<Mutex<State<W>>> {
+        let mut drawn = Memory::engine().none();
+        drawn.settle(workspace.heap_bytes());
         Arc::new(Mutex::new(State {
             workspace,
             broken: false,
-            drawn: Memory::engine().none(),
+            drawn,
         }))
     }
 }
@@ -567,15 +571,12 @@ impl Task for AddWrittenMemberTask {
         let bytes = member.bytes();
         let (member, subjects) = member.decoded().map_err(thrown)?;
         let added = guarded(&self.state, |state| {
-            draw_more(&mut state.drawn, bytes)?;
+            let _reading = draw(bytes)?;
             let added =
                 state
                     .workspace
                     .add_member(member, subjects, &self.declarations, &self.asked);
-            if added.is_err() {
-                let kept = state.drawn.bytes() - bytes;
-                state.drawn.settle(kept);
-            }
+            state.drawn.settle(state.workspace.heap_bytes());
             added.map_err(thrown)
         })??;
         Ok(AddedMember::from(added))

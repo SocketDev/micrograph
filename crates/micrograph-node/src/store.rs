@@ -42,20 +42,21 @@ pub(crate) fn unbroken(held: &Held) -> napi::Result<()> {
     Ok(())
 }
 
-// `working` stands for what the write takes in until it is written.
+// `working` stands for what the write takes in until it is written, and
+// passes to what it wrote, so no other draw takes its room in between.
 fn writing<T>(
     held: &Mutex<Held>,
-    working: Drawn,
+    mut working: Drawn,
     write: impl FnOnce(&mut Store) -> Done<T>,
 ) -> napi::Result<T> {
     let mut held = locked(held);
     unbroken(&held)?;
     let undo = held.store.undo_point();
-    let written = guarded(&mut held, write);
-    drop(working);
-    match written? {
+    match guarded(&mut held, write)? {
         Ok(value) => {
-            held.store.draw_since(undo, BUILD_STEP).map_err(drawing)?;
+            held.store
+                .draw_since(undo, BUILD_STEP, &mut working)
+                .map_err(drawing)?;
             Ok(value)
         }
         Err(fail) => {
