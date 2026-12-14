@@ -3,6 +3,7 @@
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 mod copied;
+pub mod facts;
 mod held;
 pub mod loaded;
 pub mod lockfile;

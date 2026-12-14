@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::facts::column::{BLOCK, Packed, Packer};
-use crate::facts::cover::{Contexts, Rows, cover, omitted};
+use crate::facts::cover::{Contexts, Rows, Universe, cover, omitted};
 use crate::facts::model::{
     Document, NodeId, Part, Place, Pooler, Predicate, PredicateId, Sort, Stored, Table, TypeId,
     Union, ValueId, Words,
@@ -33,6 +33,7 @@ pub enum BNode {
     Group(u32),
 }
 
+#[derive(Clone, Copy)]
 pub enum Term<'a> {
     Word(BWord),
     Node(BNode),
@@ -40,6 +41,11 @@ pub enum Term<'a> {
     Value(&'a serde_json::Value),
     /// A value of another document, as it is there.
     Stored(&'a Document, ValueId),
+    /// A value of other values, as it is there.
+    Held(&'a Values, ValueId),
+    /// In the column a covered fact leaves out: one fact for each value the
+    /// document's facts give that column.
+    Every,
 }
 
 /// Facts with provisional numbers: a term as made, in a union column as
@@ -61,6 +67,8 @@ pub struct Builder {
 struct Staged {
     workspaces: u32,
     facts: HashMap<PredicateId, Staging>,
+    /// Covered rows as stated, without their omitted column.
+    covered: HashMap<PredicateId, Staging>,
 }
 
 /// A graph's rows of one predicate as stated: whole blocks packed column by
@@ -129,6 +137,8 @@ impl Stated {
 struct Finished {
     workspaces: u32,
     facts: Vec<(PredicateId, Stated)>,
+    /// Covered rows that stand for some fact, flat.
+    covered: Vec<(PredicateId, Vec<u32>)>,
 }
 
 pub struct GraphBuilder<'b> {
@@ -333,7 +343,11 @@ impl Builder {
                 terms.len()
             ));
         }
+        let omitted = omitted(&declared.columns).map(|(column, _)| column);
         for (column, term) in terms.iter().enumerate() {
+            if matches!(term, Term::Every) && place == Place::Graph && omitted == Some(column) {
+                continue;
+            }
             let sort = self.predicates[predicate as usize].columns[column].clone();
             let number = match (&sort, term) {
                 (Sort::Value(value_type), Term::Value(json)) => {
@@ -342,6 +356,10 @@ impl Builder {
                 }
                 (Sort::Value(value_type), Term::Stored(document, value)) => {
                     let value = self.values.copy(document.values(), *value);
+                    Some(self.typed(value_type, value, predicate, column)?)
+                }
+                (Sort::Value(value_type), Term::Held(values, value)) => {
+                    let value = self.values.copy(values, *value);
                     Some(self.typed(value_type, value, predicate, column)?)
                 }
                 (Sort::Union(_), term) => {
@@ -478,6 +496,7 @@ impl Builder {
         self.graphs.push(Staged {
             workspaces: 0,
             facts: HashMap::default(),
+            covered: HashMap::default(),
         });
         let at = self.graphs.len() as u32 - 1;
         GraphBuilder { builder: self, at }
@@ -504,6 +523,7 @@ impl Builder {
             graphs,
             ..
         } = self;
+        let mut provisional = None;
         let graphs: Vec<Finished> = graphs
             .into_iter()
             .map(|staged| {
@@ -513,9 +533,21 @@ impl Builder {
                     .map(|(predicate, staging)| (predicate, staging.finish()))
                     .collect();
                 facts.sort_unstable_by_key(|(predicate, _)| *predicate);
+                let mut covered = Vec::with_capacity(staged.covered.len());
+                for (predicate, staging) in staged.covered {
+                    let provisional = provisional
+                        .get_or_insert_with(|| Provisional::of(&define, dependencies, groups));
+                    let columns = &predicates[predicate as usize].columns;
+                    let rows = provisional.standing(columns, &staging.finish(), &facts);
+                    if !rows.is_empty() {
+                        covered.push((predicate, rows));
+                    }
+                }
+                covered.sort_unstable_by_key(|(predicate, _)| *predicate);
                 Finished {
                     workspaces: staged.workspaces,
                     facts,
+                    covered,
                 }
             })
             .collect();
@@ -567,7 +599,7 @@ impl Builder {
             .collect();
         let mut contexts = Contexts::indexed(&stored, dependency_count);
         for staged in graphs {
-            if staged.facts.is_empty() {
+            if staged.facts.is_empty() && staged.covered.is_empty() {
                 graph_numbers.push(None);
                 workspaces.push(vec![None; staged.workspaces as usize]);
                 continue;
@@ -684,6 +716,14 @@ impl Used {
             stated.each(columns.len(), |column, number| {
                 mark(&columns[column], number)
             });
+        }
+        for (predicate, rows) in graphs.iter().flat_map(|graph| &graph.covered) {
+            let columns = kept_columns(&predicates[*predicate as usize].columns);
+            for row in rows.chunks_exact(columns.len()) {
+                for (&number, sort) in row.iter().zip(&columns) {
+                    mark(sort, number);
+                }
+            }
         }
         used
     }
@@ -952,7 +992,50 @@ impl Numbers<'_> {
         for (predicate, rows) in &mut facts {
             self.renumber(&predicates[*predicate as usize].columns, rows, None);
         }
-        let (order, count) = workspace_order(staged.workspaces, predicates, ranks, &facts);
+        let mut covered = staged.covered;
+        for (predicate, rows) in &mut covered {
+            self.renumber(
+                &kept_columns(&predicates[*predicate as usize].columns),
+                rows,
+                None,
+            );
+        }
+        // §6 orders workspaces by their facts, so it counts those covered rows stand for.
+        let ordering = |predicate: PredicateId| {
+            predicates[predicate as usize]
+                .columns
+                .iter()
+                .any(|sort| matches!(sort, Sort::Workspace))
+        };
+        let names_one = || {
+            facts
+                .iter()
+                .any(|(predicate, rows)| !rows.is_empty() && ordering(*predicate))
+        };
+        let ordered: Vec<&(PredicateId, Vec<u32>)> = covered
+            .iter()
+            .filter(|(predicate, _)| ordering(*predicate))
+            .collect();
+        let expanded = if !ordered.is_empty() && (staged.workspaces > 1 || !names_one()) {
+            expanded(predicates, &facts, &ordered, contexts)
+        } else {
+            Vec::new()
+        };
+        let (order, count) = workspace_order(
+            staged.workspaces,
+            predicates,
+            ranks,
+            facts.iter().chain(&expanded),
+        );
+        drop(expanded);
+        let mut covered: HashMap<PredicateId, Stored> = covered
+            .into_iter()
+            .map(|(predicate, mut rows)| {
+                let columns = kept_columns(&predicates[predicate as usize].columns);
+                renumber_workspaces(&columns, &mut rows, &order);
+                (predicate, Stored::from_rows(columns.len(), rows))
+            })
+            .collect();
         let mut relations: Vec<(PredicateId, Stored)> = facts
             .into_iter()
             .map(|(predicate, mut rows)| {
@@ -963,6 +1046,13 @@ impl Numbers<'_> {
                 (predicate, Stored::from_rows(columns.len(), rows))
             })
             .collect();
+        for &predicate in covered.keys() {
+            if !relations.iter().any(|(stated, _)| *stated == predicate) {
+                let width = predicates[predicate as usize].columns.len();
+                relations.push((predicate, Stored::from_rows(width, Vec::new())));
+            }
+        }
+        relations.sort_unstable_by_key(|(predicate, _)| *predicate);
         let groups = relations
             .iter()
             .position(|(predicate, _)| *predicate == GROUP)
@@ -975,6 +1065,7 @@ impl Numbers<'_> {
                 let part = match omitted(columns) {
                     Some((omitted, universe)) => cover(
                         stored,
+                        covered.remove(&predicate),
                         omitted,
                         universe,
                         contexts,
@@ -1040,11 +1131,11 @@ fn workspace_of(sort: &Sort, number: u32) -> Option<u32> {
 }
 
 /// §6: workspaces by the facts that name them, predicate by predicate; one no fact names takes no number.
-fn workspace_order(
+fn workspace_order<'a>(
     count: u32,
     predicates: &[Predicate],
     ranks: &[u32],
-    facts: &[(PredicateId, Vec<u32>)],
+    facts: impl Iterator<Item = &'a (PredicateId, Vec<u32>)>,
 ) -> (Vec<Option<u32>>, u32) {
     let mut arena: Vec<u32> = Vec::new();
     let mut entries: Vec<(u32, u32, u32)> = Vec::new();
@@ -1112,20 +1203,208 @@ impl GraphBuilder<'_> {
     }
 
     /// Checks sorts and value types; a second value is a second fact.
+    /// `Term::Every` stands in the column a covered fact leaves out.
     pub fn state(&mut self, predicate: PredicateId, terms: &[Term]) -> Done<()> {
         let workspaces = self.builder.graphs[self.at as usize].workspaces;
         let mut row = std::mem::take(&mut self.builder.row);
         row.clear();
         self.builder
             .row(predicate, Place::Graph, Some(workspaces), terms, &mut row)?;
-        self.builder.graphs[self.at as usize]
-            .facts
-            .entry(predicate)
-            .or_default()
-            .push(&row);
+        let covered = terms.iter().any(|term| matches!(term, Term::Every));
+        let staged = &mut self.builder.graphs[self.at as usize];
+        let rows = if covered {
+            &mut staged.covered
+        } else {
+            &mut staged.facts
+        };
+        rows.entry(predicate).or_default().push(&row);
         self.builder.row = row;
         Ok(())
     }
+}
+
+/// A covered relation's columns: all but the one its covered rows leave out.
+fn kept_columns(columns: &[Sort]) -> Vec<Sort> {
+    let omitted = omitted(columns).map(|(column, _)| column);
+    columns
+        .iter()
+        .enumerate()
+        .filter(|&(column, _)| Some(column) != omitted)
+        .map(|(_, sort)| sort.clone())
+        .collect()
+}
+
+/// Reach over `define` as staged, before §5 numbers its nodes.
+struct Provisional {
+    child_start: Vec<u32>,
+    children: Vec<u32>,
+    direct: Vec<Vec<u32>>,
+    replaced: Vec<Vec<(u32, u32)>>,
+    seen: Vec<bool>,
+}
+
+impl Provisional {
+    fn of(define: &[Vec<u32>], dependencies: u32, groups: u32) -> Provisional {
+        let mut child_start = vec![0u32; dependencies as usize + 1];
+        for row in rows(define, DEPENDS_ON, 2) {
+            child_start[row[0] as usize + 1] += 1;
+        }
+        for at in 1..child_start.len() {
+            child_start[at] += child_start[at - 1];
+        }
+        let mut next = child_start.clone();
+        let mut children = vec![0; child_start[dependencies as usize] as usize];
+        for row in rows(define, DEPENDS_ON, 2) {
+            children[next[row[0] as usize] as usize] = row[1];
+            next[row[0] as usize] += 1;
+        }
+        let mut direct = vec![Vec::new(); groups as usize];
+        for row in rows(define, DIRECT, 2) {
+            direct[row[0] as usize].push(row[1]);
+        }
+        let mut replaced = vec![Vec::new(); groups as usize];
+        for row in rows(define, REPLACED, 3) {
+            replaced[row[0] as usize].push((row[1], row[2]));
+        }
+        Provisional {
+            child_start,
+            children,
+            direct,
+            replaced,
+            seen: vec![false; dependencies as usize],
+        }
+    }
+
+    /// Every dependency `group` reaches, added to `found`.
+    fn reach(&mut self, group: u32, found: &mut Vec<u32>) {
+        let start = found.len();
+        let replaced = &self.replaced[group as usize];
+        let mut stack = Vec::new();
+        let push = |node: u32, seen: &mut [bool], found: &mut Vec<u32>, stack: &mut Vec<u32>| {
+            let mut reach = |node: u32| {
+                if !seen[node as usize] {
+                    seen[node as usize] = true;
+                    found.push(node);
+                    stack.push(node);
+                }
+            };
+            let mut any = false;
+            for &(_, to) in replaced.iter().filter(|(from, _)| *from == node) {
+                any = true;
+                reach(to);
+            }
+            if !any {
+                reach(node);
+            }
+        };
+        for &node in &self.direct[group as usize] {
+            push(node, &mut self.seen, found, &mut stack);
+        }
+        while let Some(node) = stack.pop() {
+            let children = self.child_start[node as usize] as usize
+                ..self.child_start[node as usize + 1] as usize;
+            for &child in &self.children[children] {
+                push(child, &mut self.seen, found, &mut stack);
+            }
+        }
+        for &node in &found[start..] {
+            self.seen[node as usize] = false;
+        }
+    }
+
+    /// `covered`'s rows that stand for some fact, flat; `facts` are the
+    /// graph's own, whose `group` facts give a workspace its members.
+    fn standing(
+        &mut self,
+        columns: &[Sort],
+        covered: &Stated,
+        facts: &[(PredicateId, Stated)],
+    ) -> Vec<u32> {
+        let width = columns.len() - 1;
+        let mut rows = covered.rows(width);
+        match omitted(columns) {
+            Some((_, Universe::Reach { group })) => {
+                rows = rows
+                    .chunks_exact(width)
+                    .filter(|row| !self.direct[row[group] as usize].is_empty())
+                    .flatten()
+                    .copied()
+                    .collect();
+            }
+            Some((_, Universe::Members)) => {
+                let groups = facts
+                    .iter()
+                    .find(|(predicate, _)| *predicate == GROUP)
+                    .map(|(_, stated)| stated.rows(3))
+                    .unwrap_or_default();
+                let mut reached: HashMap<u32, Vec<u32>> = HashMap::default();
+                let mut kept = Vec::with_capacity(rows.len());
+                for row in rows.chunks_exact(width) {
+                    let found = reached.entry(row[0]).or_insert_with(|| {
+                        let mut found = Vec::new();
+                        for fact in groups
+                            .as_chunks::<3>()
+                            .0
+                            .iter()
+                            .filter(|fact| fact[0] == row[0])
+                        {
+                            self.reach(fact[2], &mut found);
+                        }
+                        found.sort_unstable();
+                        found
+                    });
+                    if found.binary_search(&row[1]).is_ok() {
+                        kept.extend_from_slice(row);
+                    }
+                }
+                rows = kept;
+            }
+            None => unreachable!("only a covered relation stages covered rows"),
+        }
+        rows
+    }
+}
+
+/// The full rows `covered` stands for, workspaces as staged.
+fn expanded(
+    predicates: &[Predicate],
+    facts: &[(PredicateId, Vec<u32>)],
+    covered: &[&(PredicateId, Vec<u32>)],
+    contexts: &mut Contexts,
+) -> Vec<(PredicateId, Vec<u32>)> {
+    let groups = facts
+        .iter()
+        .find(|(predicate, _)| *predicate == GROUP)
+        .map(|(_, rows)| Stored::from_rows(3, rows.clone()));
+    contexts.next_graph();
+    let mut expanded = Vec::with_capacity(covered.len());
+    for (predicate, rows) in covered.iter().copied() {
+        let columns = &predicates[*predicate as usize].columns;
+        let Some((omitted, universe)) = omitted(columns) else {
+            continue;
+        };
+        let width = columns.len();
+        let mut full = vec![0; width];
+        let mut out = Vec::new();
+        for row in rows.chunks_exact(width - 1) {
+            for (column, &number) in row.iter().enumerate() {
+                full[column + usize::from(column >= omitted)] = number;
+            }
+            contexts.each(
+                universe,
+                groups.as_ref().map(|groups| groups as &dyn Rows),
+                &full,
+                |value| {
+                    out.extend(full.iter().enumerate().map(|(column, &number)| {
+                        if column == omitted { value } else { number }
+                    }))
+                },
+            );
+        }
+        expanded.push((*predicate, out));
+    }
+    contexts.next_graph();
+    expanded
 }
 
 #[cfg(test)]
