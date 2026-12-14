@@ -55,13 +55,18 @@ fn timed(name: &str, run: impl FnOnce() -> Result<String, String>) -> Result<(),
 }
 
 fn first_direct(doc: &Document) -> Option<u32> {
-    let group = doc.graphs().first()?.relation(doc.predicate("group")?)?;
-    let at = group
+    let groups = doc
+        .graphs()
+        .next()?
+        .relation(doc.predicate("group")?)?
+        .stated();
+    let at = groups
         .column(0)
         .iter()
-        .position(|&workspace| workspace == 0)?;
-    let first = group.column(2)[at];
-    let direct = doc.define(doc.predicate("direct")?);
-    let at = direct.column(0).partition_point(|&group| group < first);
-    (direct.column(0).get(at) == Some(&first)).then(|| direct.column(1)[at])
+        .position(|workspace| workspace == 0)?;
+    let first = groups.column(2).get(at);
+    let direct = doc.define(doc.predicate("direct")?).stated();
+    let groups = direct.column(0);
+    let at = groups.partition_point(0..direct.len(), |group| group < first);
+    (at < direct.len() && groups.get(at) == first).then(|| direct.column(1).get(at))
 }

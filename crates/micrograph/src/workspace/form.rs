@@ -4,7 +4,9 @@ use crate::facts::{Document, NodeId, WorkspaceId};
 use crate::lockfile::encoding::{Encoding, Workspace};
 use crate::util::refine::{Rankable, rank_by_first};
 use crate::work::{Done, Work};
-use crate::workspace::read::{Contexts, Defined, FLAGS, Labels, WorkspaceFacts};
+use crate::workspace::read::{
+    Contexts, Defined, FLAGS, GraphFacts, Labels, WorkspaceFacts, expanding,
+};
 use crate::workspace::trees::MemberTrees;
 
 /// A workspace whose dependencies are not in lockfile form (W13).
@@ -20,10 +22,12 @@ pub struct FormBreak {
 pub fn lockfile_form_breaks(doc: &Document, work: &mut Work) -> Done<Vec<FormBreak>> {
     let defined = Defined::indexed(doc);
     let labels = Labels::of(&defined, work)?;
+    let mut expand = expanding(doc);
     let mut breaks = Vec::new();
-    for (graph_at, graph) in doc.graphs().iter().enumerate() {
+    for (graph_at, graph) in doc.graphs().enumerate() {
+        let graph_facts = GraphFacts::of(&mut expand, graph);
         for workspace in 0..graph.workspaces() {
-            let facts = WorkspaceFacts::of(graph, workspace);
+            let facts = graph_facts.workspace(workspace);
             if let Some(detail) = form_break(&defined, &labels, &facts, work)? {
                 breaks.push(FormBreak {
                     graph: graph_at as u32,
@@ -61,7 +65,7 @@ fn form_break(
             directs.push(
                 direct
                     .iter()
-                    .map(|&dependency| trees.position(context, dependency))
+                    .map(|dependency| trees.position(context, dependency))
                     .collect(),
             );
             trees.read(&contexts, work)?;
@@ -115,7 +119,7 @@ fn differs(
     };
     for &group in groups {
         let (froms, tos) = defined.replaced(group);
-        for &dependency in defined.direct(group).iter().chain(froms).chain(tos) {
+        for dependency in defined.direct(group).iter().chain(froms).chain(tos) {
             local(&mut local_of, dependency, &mut recorded);
         }
     }
@@ -127,7 +131,7 @@ fn differs(
     while at < recorded.len() {
         let children = defined.children(recorded[at]);
         work.steps(children.len() + 1)?;
-        for &child in children {
+        for child in children {
             edges.target(local(&mut local_of, child, &mut recorded) as i32);
         }
         edges.end_list(false);
@@ -164,7 +168,7 @@ fn differs(
         let Some(encoded) = encoding.groups.get(index) else {
             return Ok(Some(UNWRITTEN.into()));
         };
-        let have = defined.direct(group).iter().map(|&at| of_document(at));
+        let have = defined.direct(group).iter().map(of_document);
         let want = encoded.direct.iter().map(|&at| of_encoding(at));
         if !same_set(have, want) {
             return Ok(Some(format!(
@@ -175,7 +179,7 @@ fn differs(
         let have = froms
             .iter()
             .zip(tos)
-            .map(|(&from, &to)| (of_document(from), of_document(to)));
+            .map(|(from, to)| (of_document(from), of_document(to)));
         let want = encoded
             .replacements
             .iter()

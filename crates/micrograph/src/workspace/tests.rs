@@ -146,6 +146,13 @@ fn breaks(doc: &Document) -> Vec<FormBreak> {
     lockfile_form_breaks(doc, &mut unmetered()).expect("checked")
 }
 
+fn rows(doc: &Document, relation: Relation<'_>) -> Vec<Vec<u32>> {
+    let mut rows = Vec::new();
+    doc.each_fact(relation, |tuple| rows.push(tuple.to_vec()));
+    rows.sort_unstable();
+    rows
+}
+
 // A document's facts as text, values by their canonical JSON.
 fn written(doc: &Document) -> String {
     let mut out = String::new();
@@ -154,9 +161,9 @@ fn written(doc: &Document) -> String {
     let relation =
         |out: &mut String, name: &str, predicate: PredicateId, relation: Relation<'_>| {
             let columns = &doc.predicates()[predicate as usize].columns;
-            for at in 0..relation.len() {
-                let terms: Vec<String> = relation
-                    .tuple(at)
+            for tuple in rows(doc, relation) {
+                let terms: Vec<String> = tuple
+                    .into_iter()
                     .zip(columns.iter())
                     .map(|(term, sort)| match sort {
                         Sort::Value(_) => doc.values().canonical(term),
@@ -174,7 +181,7 @@ fn written(doc: &Document) -> String {
             doc.define(predicate as PredicateId),
         );
     }
-    for (at, graph) in doc.graphs().iter().enumerate() {
+    for (at, graph) in doc.graphs().enumerate() {
         out.push_str(&format!(
             "graph {at} of {} workspaces\n",
             graph.workspaces()
@@ -221,9 +228,10 @@ fn cut_out(doc: &Document, packages: &[&str]) -> Cut {
         .map(|id| doc.words().find(id).expect("a package"))
         .collect();
     let package = doc.define(doc.predicate("package").expect("built-in"));
-    let dependencies: Vec<u32> = (0..package.len())
-        .filter(|&at| words.contains(&package.column(1)[at]))
-        .map(|at| package.column(0)[at])
+    let dependencies: Vec<u32> = rows(doc, package)
+        .into_iter()
+        .filter(|fact| words.contains(&fact[1]))
+        .map(|fact| fact[0])
         .collect();
     cut(doc, 0, 0, &dependencies, &mut unmetered()).expect("cut")
 }
@@ -486,12 +494,10 @@ fn rewrites_a_written_dependency_to_its_counterpart() {
 }
 
 fn facts_of(doc: &Document, name: &str) -> Vec<Vec<u32>> {
-    let Some(relation) = doc.graphs()[0].relation(doc.predicate(name).expect("declared")) else {
-        return Vec::new();
-    };
-    (0..relation.len())
-        .map(|at| relation.tuple(at).collect())
-        .collect()
+    let predicate = doc.predicate(name).expect("declared");
+    doc.graph(0)
+        .relation(predicate)
+        .map_or_else(Vec::new, |relation| rows(doc, relation))
 }
 
 fn text_of(doc: &Document, value: u32) -> String {
@@ -694,9 +700,11 @@ fn leaves_a_member_fact_on_a_dependency_its_groups_now_read_apart_unbound() {
     let depends_on = doc.define(doc.predicate("dependsOn").expect("built-in"));
     let package = doc.define(doc.predicate("package").expect("built-in"));
     let y = doc.words().find("y").expect("a package");
-    let y_on_w = (0..package.len())
-        .map(|at| package.column(0)[at])
-        .find(|&node| package.column(1)[node as usize] == y && depends_on.column(0).contains(&node))
+    let parents: Vec<u32> = rows(&doc, depends_on).iter().map(|fact| fact[0]).collect();
+    let y_on_w = rows(&doc, package)
+        .into_iter()
+        .find(|fact| fact[1] == y && parents.contains(&fact[0]))
+        .map(|fact| fact[0])
         .expect("y on w");
     let cut = cut(&doc, 0, 0, &[y_on_w], &mut unmetered()).expect("cut");
     assert_eq!(breaks(&cut.document), Vec::new());

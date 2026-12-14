@@ -2,10 +2,12 @@ use std::collections::BTreeMap;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::facts::{Document, NodeId, Value, WordId, WorkspaceId};
+use crate::facts::{Document, NodeId, Relation, Value, WordId, WorkspaceId};
 use crate::util::js::compare_code_units;
 use crate::work::{Done, Work, error};
-use crate::workspace::read::{Contexts, Defined, INCOMPLETE, UNRESOLVED, WorkspaceFacts};
+use crate::workspace::read::{
+    Contexts, Defined, Fact, GraphFacts, INCOMPLETE, UNRESOLVED, WorkspaceFacts,
+};
 use crate::workspace::trees::listed;
 
 /// A record of §7's flat SBOM: a package, or a member that is no package.
@@ -44,11 +46,9 @@ pub struct Projection<'d> {
 /// §7's projection of each workspace of `graph`.
 pub fn project<'d>(doc: &'d Document, graph: u32, work: &mut Work) -> Done<Vec<Projection<'d>>> {
     let defined = Defined::of(doc);
-    let Some(found) = doc.graphs().get(graph as usize) else {
-        return error(format!("The document has no graph {graph}"));
-    };
-    (0..found.workspaces())
-        .map(|workspace| project_workspace_in(&defined, graph, workspace, work))
+    let facts = graph_facts(doc, graph)?;
+    (0..facts.workspaces)
+        .map(|workspace| project_workspace_in(&defined, &facts, graph, workspace, work))
         .collect()
 }
 
@@ -59,7 +59,19 @@ pub fn project_workspace<'d>(
     work: &mut Work,
 ) -> Done<Projection<'d>> {
     let defined = Defined::of(doc);
-    project_workspace_in(&defined, graph, workspace, work)
+    let facts = graph_facts(doc, graph)?;
+    if workspace >= facts.workspaces {
+        return error(format!("Graph {graph} has no workspace {workspace}"));
+    }
+    project_workspace_in(&defined, &facts, graph, workspace, work)
+}
+
+fn graph_facts(doc: &Document, graph: u32) -> Done<GraphFacts> {
+    if graph as usize >= doc.graphs().len() {
+        return error(format!("The document has no graph {graph}"));
+    }
+    let mut expand = |relation: Relation<'_>, fact: &mut Fact<'_>| doc.each_fact(relation, fact);
+    Ok(GraphFacts::of(&mut expand, doc.graph(graph as usize)))
 }
 
 #[derive(Default)]
@@ -89,7 +101,7 @@ impl Building<'_> {
 
 struct Projecting<'a, 'd> {
     defined: &'a Defined<'d>,
-    facts: WorkspaceFacts<'d>,
+    facts: WorkspaceFacts<'a>,
     member_records: FxHashMap<WordId, Vec<RecordOf>>,
     records: BTreeMap<RecordOf, Building<'d>>,
 }
@@ -117,9 +129,9 @@ impl<'d> Projecting<'_, 'd> {
         let mut found: Vec<RecordOf> = defined
             .packages(dependency)
             .iter()
-            .map(|&word| RecordOf::Package(word))
+            .map(RecordOf::Package)
             .collect();
-        for &key in defined.modules(dependency) {
+        for key in defined.modules(dependency) {
             found.extend_from_slice(self.member_records(key));
         }
         found
@@ -171,18 +183,13 @@ fn file_of(doc: &Document, value: u32) -> Option<&str> {
 
 fn project_workspace_in<'d>(
     defined: &Defined<'d>,
+    graph_facts: &GraphFacts,
     graph: u32,
     workspace: WorkspaceId,
     work: &mut Work,
 ) -> Done<Projection<'d>> {
     let doc = defined.doc;
-    let Some(found) = doc.graphs().get(graph as usize) else {
-        return error(format!("The document has no graph {graph}"));
-    };
-    if workspace >= found.workspaces() {
-        return error(format!("Graph {graph} has no workspace {workspace}"));
-    }
-    let facts = WorkspaceFacts::of(found, workspace);
+    let facts = graph_facts.workspace(workspace);
     let keys = facts.keys(false);
     let mut at = Projecting {
         defined,
@@ -198,11 +205,11 @@ fn project_workspace_in<'d>(
         let records = at.member_records(key).to_vec();
         at.depend_on(&records, &[], 0);
         for &group in at.facts.groups(key) {
-            let direct = defined.direct(group);
+            let direct = defined.direct(group).to_vec();
             work.steps(direct.len() + 1)?;
-            at.depend_on(&records, direct, defined.flags(group));
+            at.depend_on(&records, &direct, defined.flags(group));
             let context = contexts.of(defined, group);
-            for &dependency in direct {
+            for dependency in direct {
                 if read.insert((context, dependency)) {
                     pending.push((context, dependency));
                 }
@@ -291,7 +298,7 @@ fn walk(
         work.steps(stated.len() + 1)?;
         let mut children = Vec::with_capacity(stated.len());
         for child in stated {
-            children.extend_from_slice(contexts.read(context, child));
+            children.extend(contexts.read(context, child));
         }
         let records = at.records_of(dependency);
         at.depend_on(&records, &children, defined.flags(dependency));

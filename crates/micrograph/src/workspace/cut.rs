@@ -2,13 +2,14 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::facts::predicates as built_in;
 use crate::facts::{
-    BNode, BWord, Builder, Document, NodeId, Place, Predicate, PredicateId, Sort, Term, WordId,
-    WorkspaceId,
+    BNode, BWord, Builder, Document, NodeId, Place, Predicate, PredicateId, Relation, Sort, Term,
+    WordId, WorkspaceId,
 };
 use crate::lockfile::encoding::{Encoding, Workspace};
 use crate::work::{Done, Work, error};
 use crate::workspace::read::{
-    Contexts, Defined, FLAGS, INCOMPLETE, Labels, UNRESOLVED, WorkspaceFacts,
+    Contexts, Defined, Expand, FLAGS, GraphFacts, INCOMPLETE, Labels, UNRESOLVED, WorkspaceFacts,
+    expanding,
 };
 use crate::workspace::trees::{MemberTrees, listed};
 
@@ -34,16 +35,18 @@ pub fn cut(
     dependencies: &[NodeId],
     work: &mut Work,
 ) -> Done<Cut> {
-    let Some(found) = doc.graphs().get(graph as usize) else {
+    if graph as usize >= doc.graphs().len() {
         return error(format!("The document has no graph {graph}"));
-    };
+    }
+    let found = doc.graph(graph as usize);
     if workspace >= found.workspaces() {
         return error(format!("Graph {graph} has no workspace {workspace}"));
     }
     let defined = Defined::indexed(doc);
     let labels = Labels::of(&defined, work)?;
     let without: FxHashSet<NodeId> = dependencies.iter().copied().collect();
-    let facts = WorkspaceFacts::of(found, workspace);
+    let graph_facts = GraphFacts::of(&mut expanding(doc), found);
+    let facts = graph_facts.workspace(workspace);
     let encoded = Encoded::of(&defined, &labels, &facts, &without, work)?;
     let removed = removed(&defined, graph, &facts, work)?;
     let elsewhere = encoded.elsewhere(&removed, work)?;
@@ -112,9 +115,9 @@ impl Encoded {
                 work.steps(direct.len() + 1)?;
                 let kept = direct
                     .iter()
-                    .filter(|&dependency| !without.contains(dependency));
+                    .filter(|dependency| !without.contains(dependency));
                 directs.push(
-                    kept.map(|&dependency| trees.position(context, dependency))
+                    kept.map(|dependency| trees.position(context, dependency))
                         .collect(),
                 );
                 trees.read(&contexts, work)?;
@@ -287,13 +290,11 @@ fn mark_reach(
             let direct = defined.direct(node);
             let (froms, tos) = defined.replaced(node);
             work.steps(direct.len() + froms.len() + 1)?;
-            pending.extend_from_slice(direct);
-            pending.extend_from_slice(froms);
-            pending.extend_from_slice(tos);
+            pending.extend(direct.iter().chain(froms).chain(tos));
         } else {
             let children = defined.children(node);
             work.steps(children.len() + 1)?;
-            pending.extend_from_slice(children);
+            pending.extend(children);
         }
     }
     Ok(())
@@ -318,17 +319,20 @@ fn removed(
     let mut rest: Vec<NodeId> = (0..nodes as NodeId)
         .filter(|&node| !cut_reach[node as usize])
         .collect();
-    for (at, other) in doc.graphs().iter().enumerate() {
+    for (at, other) in doc.graphs().enumerate() {
         for (predicate, column) in [(built_in::GROUP, 2), (built_in::UNREACHED, 1)] {
             let Some(relation) = other.relation(predicate) else {
                 continue;
             };
-            let spaces = relation.column(0);
-            let nodes = relation.column(column);
+            let stated = relation.stated();
+            let nodes = stated.column(column).iter();
             rest.extend(
-                (0..relation.len())
-                    .filter(|&row| at as u32 != graph || spaces[row] != facts.workspace)
-                    .map(|row| nodes[row]),
+                stated
+                    .column(0)
+                    .iter()
+                    .zip(nodes)
+                    .filter(|&(space, _)| at as u32 != graph || space != facts.workspace)
+                    .map(|(_, node)| node),
             );
         }
     }
@@ -339,6 +343,13 @@ fn removed(
         .zip(&rest_reach)
         .map(|(&cut, &rest)| cut && !rest)
         .collect())
+}
+
+// Width at least one: `chunks_exact` panics on zero.
+fn expanded(expand: &mut Expand<'_>, relation: Relation<'_>, rows: &mut Vec<u32>) -> usize {
+    rows.clear();
+    expand(relation, &mut |tuple| rows.extend_from_slice(tuple));
+    relation.stated().width().max(1)
 }
 
 // A declared predicate's term columns, matched against §8's context shapes.
@@ -565,25 +576,25 @@ impl<'d> Rewrite<'_, 'd> {
             terms.word(&mut builder, doc, member.key)?;
         }
         let shapes: Vec<Shape> = doc.predicates().iter().map(shape_of).collect();
-        let mut tuple = Vec::new();
+        let mut expand = expanding(doc);
+        let mut rows = Vec::new();
         // Every word and node a graph fact names is made before any graph is,
         // so each fact is decided twice rather than held.
-        for (graph_at, graph) in doc.graphs().iter().enumerate() {
+        for (graph_at, graph) in doc.graphs().enumerate() {
             for (predicate, relation) in graph.relations() {
                 let declared = &doc.predicates()[predicate as usize];
                 let replaced = self.replaced(predicate, graph_at);
-                for at in 0..relation.len() {
-                    if replaced && relation.column(0)[at] == self.facts.workspace {
+                let width = expanded(&mut expand, relation, &mut rows);
+                for tuple in rows.chunks_exact(width) {
+                    if replaced && tuple[0] == self.facts.workspace {
                         continue;
                     }
                     work.one()?;
-                    tuple.clear();
-                    tuple.extend(relation.tuple(at));
                     let nodes = match self.decide(
                         declared,
                         shapes[predicate as usize],
                         graph_at,
-                        &tuple,
+                        tuple,
                         work,
                     )? {
                         Decided::Keep(nodes) => nodes,
@@ -606,7 +617,7 @@ impl<'d> Rewrite<'_, 'd> {
                 }
             }
         }
-        for (graph_at, graph) in doc.graphs().iter().enumerate() {
+        for (graph_at, graph) in doc.graphs().enumerate() {
             let mut stating = builder.graph();
             for _ in 0..graph.workspaces() {
                 stating.workspace();
@@ -614,15 +625,14 @@ impl<'d> Rewrite<'_, 'd> {
             for (predicate, relation) in graph.relations() {
                 let declared = &doc.predicates()[predicate as usize];
                 let replaced = self.replaced(predicate, graph_at);
-                for at in 0..relation.len() {
-                    if replaced && relation.column(0)[at] == self.facts.workspace {
+                let width = expanded(&mut expand, relation, &mut rows);
+                for tuple in rows.chunks_exact(width) {
+                    if replaced && tuple[0] == self.facts.workspace {
                         continue;
                     }
                     work.one()?;
-                    tuple.clear();
-                    tuple.extend(relation.tuple(at));
                     let Decided::Keep(nodes) =
-                        self.decide(declared, shapes[predicate as usize], graph_at, &tuple, work)?
+                        self.decide(declared, shapes[predicate as usize], graph_at, tuple, work)?
                     else {
                         continue;
                     };
@@ -689,11 +699,11 @@ impl<'d> Rewrite<'_, 'd> {
             if declared.place != Place::Define {
                 continue;
             }
-            let relation = doc.define(predicate as PredicateId);
-            'facts: for at in 0..relation.len() {
+            let stated = doc.define(predicate as PredicateId).stated();
+            'facts: for at in 0..stated.len() {
                 work.one()?;
                 let mut tuple = Vec::with_capacity(declared.columns.len());
-                for (term, sort) in relation.tuple(at).zip(declared.columns.iter()) {
+                for (term, sort) in stated.tuple(at).zip(declared.columns.iter()) {
                     tuple.push(match sort {
                         Sort::Word => Term::Word(terms.word(builder, doc, term)?),
                         Sort::Value(_) => Term::Stored(doc, term),
@@ -742,7 +752,7 @@ impl<'d> Rewrite<'_, 'd> {
                 (new(built_in::PACKAGE), defined.packages(first)),
                 (new(built_in::MODULE), defined.modules(first)),
             ] {
-                for &word in words {
+                for word in words {
                     let word = terms.word(builder, doc, word)?;
                     builder.define(predicate, &[Term::Node(node), Term::Word(word)])?;
                 }
@@ -762,7 +772,7 @@ impl<'d> Rewrite<'_, 'd> {
                 let node = builder.group()?;
                 let encoded = &encoding.groups[read.encoded];
                 work.steps(encoded.direct.len() + encoded.replacements.len() + 1)?;
-                for &name in defined.names(read.group) {
+                for name in defined.names(read.group) {
                     let name = terms.word(builder, doc, name)?;
                     builder.define(new(built_in::NAME), &[Term::Node(node), Term::Word(name)])?;
                 }

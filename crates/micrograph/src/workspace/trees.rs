@@ -71,7 +71,7 @@ impl<'a, 'd> MemberTrees<'a, 'd> {
             let stated = self.defined.children(dependency);
             work.steps(stated.len() + 1)?;
             for child in stated {
-                for &read in contexts.read(context, child) {
+                for read in contexts.read(context, child) {
                     if self.kept(read) {
                         let at = self.position(context, read);
                         self.children[position as usize].push(at);
@@ -117,7 +117,7 @@ pub(crate) fn listed(
             defined
                 .direct(group)
                 .iter()
-                .map(|&dependency| (context, dependency)),
+                .map(|dependency| (context, dependency)),
         );
     }
     let mut seen: FxHashSet<(usize, NodeId)> = FxHashSet::default();
@@ -130,12 +130,7 @@ pub(crate) fn listed(
         let stated = defined.children(dependency);
         work.steps(stated.len() + 1)?;
         for child in stated {
-            pending.extend(
-                contexts
-                    .read(context, child)
-                    .iter()
-                    .map(|&read| (context, read)),
-            );
+            pending.extend(contexts.read(context, child).map(|read| (context, read)));
         }
     }
     Ok(listed)
