@@ -5,18 +5,15 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::lockfile::encoding::Encoding;
 use crate::util::refine::{Rankable, rank_by_first};
 
-/// A group as a document states it.
 pub(crate) struct StatedGroup<N> {
     pub direct: Vec<N>,
     pub replacements: Vec<(N, N)>,
 }
 
-/// A workspace's groups, in the order its members were encoded, and its
-/// `unreached`.
+/// Groups in the order their members were encoded.
 pub(crate) struct Stated<'a, N> {
     pub groups: &'a [StatedGroup<N>],
     pub unreached: &'a [N],
-    /// The dependencies its members declare.
     pub declared: &'a [N],
     /// Whether its members' declarations are known, so which dependencies
     /// it lists as unreached can be checked.
@@ -26,16 +23,12 @@ pub(crate) struct Stated<'a, N> {
 /// The first way a workspace's dependencies are not in lockfile form (§5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FormDiff<N> {
-    /// Its dependencies are not the ones its trees are written as.
     Unwritten,
-    /// The group at this index has direct dependencies its tree does not write.
+    /// A group by its index.
     Direct(usize),
-    /// The group at this index has replacements its tree does not write.
     Replacements(usize),
-    /// It lists the dependency as unreached, though a group reads it alike.
     Listed(N),
-    /// The member at this index, in the order encoded, declares the
-    /// dependency and none of its groups reaches it, but it is not listed.
+    /// A member by the order encoded, and the dependency it declares.
     Unlisted(usize, N),
 }
 
@@ -151,7 +144,11 @@ pub(crate) fn compare<N: Copy + Eq + Hash, E>(
         .find(|&&(_, dependency)| !listed.contains(&of_encoding(dependency)));
     Ok(unlisted.map(|&(member, dependency)| {
         let wanted = of_encoding(dependency);
-        let node = recorded.iter().find(|&&node| of_document(node) == wanted);
+        let node = stated
+            .declared
+            .iter()
+            .chain(&recorded)
+            .find(|&&node| of_document(node) == wanted);
         FormDiff::Unlisted(member, *node.expect("each rank on both sides"))
     }))
 }

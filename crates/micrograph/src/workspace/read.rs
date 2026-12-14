@@ -286,7 +286,6 @@ impl Expanded {
     }
 }
 
-/// The predicates whose facts name a workspace's members by key.
 pub(crate) const MEMBER_FACTS: [PredicateId; 7] = [
     built_in::MEMBER,
     built_in::ROOT,

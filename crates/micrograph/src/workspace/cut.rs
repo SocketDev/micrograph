@@ -222,7 +222,7 @@ impl Encoded {
         self.dependencies(found)
     }
 
-    // The new groups of `members` an old group went to, alike ones once.
+    // Alike new groups are one node.
     fn group_counterparts(&self, members: Range<usize>, old: NodeId) -> Vec<(usize, usize)> {
         let mut found: Vec<(usize, usize)> = Vec::new();
         for member_at in members {
@@ -424,7 +424,6 @@ enum Placement {
 }
 
 impl Placement {
-    // The members whose readings it holds, and the one group if narrowed.
     fn within(self, members: usize) -> Option<(Range<usize>, Option<usize>)> {
         match self {
             Placement::Outside => None,
@@ -436,7 +435,6 @@ impl Placement {
     }
 }
 
-// A node of a fact as written again.
 #[derive(Clone, Copy)]
 enum NewNode {
     Old(NodeId),
