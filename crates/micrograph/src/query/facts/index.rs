@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use crate::facts::Document;
+use crate::facts::{Document, Sort};
 use crate::query::facts::plan::{Known, VSort};
 use crate::query::facts::rows::sort_rows;
 use crate::query::facts::space::Space;
@@ -77,6 +77,30 @@ impl Table<'_> {
     }
 }
 
+/// A number per sort, to key an index by the sorts its columns are read as.
+pub fn sort_code(sort: &VSort) -> u32 {
+    match sort {
+        VSort::Union(_) => {
+            sort.term_sorts()
+                .iter()
+                .map(|sort| 1 << term_place(sort))
+                .sum::<u32>()
+                + 16
+        }
+        _ => sort.term_sorts().first().map_or(0, term_place),
+    }
+}
+
+fn term_place(sort: &Sort) -> u32 {
+    match sort {
+        Sort::Word => 0,
+        Sort::Dependency => 1,
+        Sort::Group => 2,
+        Sort::Workspace => 3,
+        Sort::Union(_) | Sort::Value(_) => unreachable!("a term sort"),
+    }
+}
+
 /// A relation of `define` read in its own order, with every column: the document's.
 pub fn natural(known: &Known, layout: &[u32], equal: &[(u32, u32)]) -> bool {
     known.define
@@ -85,7 +109,7 @@ pub fn natural(known: &Known, layout: &[u32], equal: &[(u32, u32)]) -> bool {
         && !known
             .columns
             .iter()
-            .any(|sort| matches!(sort, VSort::Value(_) | VSort::Node))
+            .any(|sort| matches!(sort, VSort::Value(_) | VSort::Union(_)))
         && is_identity(layout, known.columns.len())
 }
 
@@ -127,12 +151,14 @@ pub fn facts(document: &Document, known: &Known) -> usize {
 
 /// Builds an index of `known` over `layout`; its bytes counted by `held` before they are
 /// taken.
+#[allow(clippy::too_many_arguments)]
 pub fn build(
     document: &Document,
     space: &Space,
     known: &Known,
     layout: &[u32],
     equal: &[(u32, u32)],
+    narrow: &[(u32, VSort)],
     held: &mut Ticket,
     work: &mut Work,
 ) -> Done<Index> {
@@ -143,27 +169,40 @@ pub fn build(
     let mut scratch = work.ticket();
     scratch.add(total * width * size_of::<u32>())?;
     let mut data = Vec::with_capacity(total * width);
+    let mut targets: Vec<Option<&VSort>> = vec![None; known.columns.len()];
+    for (column, to) in narrow {
+        targets[*column as usize] = Some(to);
+    }
     let mut failed = Ok(());
     stored::each_fact(document, &relations, |graph, tuple| {
         if failed.is_err() {
             return;
         }
         failed = work.tick();
-        if equal
-            .iter()
-            .any(|&(x, y)| tuple[x as usize] != tuple[y as usize])
-        {
+        let term = |column: u32| {
+            let sort = &known.columns[column as usize];
+            let term = space.term(sort, graph, tuple[column as usize]);
+            match &targets[column as usize] {
+                Some(to) => space.narrow(sort, to, term),
+                None => Some(term),
+            }
+        };
+        if equal.iter().any(|&(x, y)| term(x) != term(y)) {
             return;
         }
+        let start = data.len();
         for &column in layout {
-            data.push(match column {
-                GRAPH => graph as u32,
-                _ => space.term(
-                    &known.columns[column as usize],
-                    graph,
-                    tuple[column as usize],
-                ),
-            });
+            let term = match column {
+                GRAPH => Some(graph as u32),
+                _ => term(column),
+            };
+            match term {
+                Some(term) => data.push(term),
+                None => {
+                    data.truncate(start);
+                    return;
+                }
+            }
         }
     });
     failed?;

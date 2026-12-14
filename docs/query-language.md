@@ -94,7 +94,7 @@ Bool     ::= true | false
 Compilation gives each variable a sort and each node its columns, and refuses what the spec rules out. Only params and budgets fail a run.
 
 - **Columns:** a `match` names its columns by `select`; `terms` its one column `?<sort>`; `graphs` `?graph`; `sources` the input's partition (§4.3), or `?source`; `dependents` and `dependencies` `?package`; `introducedBy` the domain `sources` predicate's roles, then `?dependency`. A set operation takes its left operand's.
-- **Sorts:** a variable takes the sort of each slot it fills. A union column (dependency or group) met with one sort is that sort.
+- **Sorts:** a variable takes the sorts each slot it fills has in common: one sort is that sort, several a union. A column read as a narrower sort gives only its terms of that sort.
 - **Safe and stratified:** every variable fills a pattern's slot; recursion is only a walk or closure pattern over a predicate, never a sub-query; a `let` cannot refer to itself; no query creates a term.
   - A reflexive closure binds every term of its sort, each one the document holds because a fact names it.
 
@@ -113,7 +113,7 @@ Compilation gives each variable a sort and each node its columns, and refuses wh
 - **C4 `value`:** an `eq` or `in` value that is not a JSON value, such as a non-finite number; a `cmp` number that is not finite.
 - **C5 `ref`:** a `ref` no enclosing `let` binds. An inner `let` shadows an outer one.
 - **C6 `limit`:** a `Pos` that is not a whole number ≥ 1; nesting deeper, or more nodes, than the host's limits. Patterns, tests and `Pred`s are nodes, and a `countBy`'s `by` its `field`s over `exists` (C7).
-- **C7 `value`:** a test that fits no value the column's declared type (RS §8) gives: named types followed, each alternative of a union a type there. A word is tested as a string; a dependency, group, workspace or graph by no test.
+- **C7 `value`:** a test that fits no value the column's declared type (RS §8) gives: named types followed, each alternative of a union a type there. A word is tested as a string; a dependency, group, workspace, union or graph by no test.
   - `eq` or `in` with a value the type does not accept, or `in` without values; `and` or `or` without tests.
   - `cmp` where the type has no `natural`; `glob` where it has no `string`, `hex` or `enum`.
   - `field` where it has no object with member `name` and no map; its test is checked against that member's or the map's value type.
@@ -273,6 +273,7 @@ Rule    ::= "param" | "limit"                                         -- §9
 |---|---|
 | word | its index in `words` |
 | dependency, group | its number |
+| union | `n·k + j` (RS §3): `n` the term as its own sort is written, a workspace its index among all workspaces in graph order; `j` its sort's place among the union's `k` sorts in the order word, dependency, group, workspace. In a dependency or group column, dependency 3 is 6 and group 3 is 7. |
 | workspace | its graph's index, then its number in that graph |
 | graph | its index in `graphs` |
 | value | its canonical JSON |
