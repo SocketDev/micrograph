@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
@@ -17,48 +18,88 @@ pub enum VSort {
     Word,
     Dependency,
     Group,
-    /// A dependency or a group.
-    Node,
+    Union(Union),
     Workspace,
     Graph,
     Value(Type),
 }
 
 impl VSort {
-    pub fn name(&self) -> &'static str {
-        match self {
+    pub fn name(&self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
             VSort::Word => "word",
             VSort::Dependency => "dependency",
             VSort::Group => "group",
-            VSort::Node => "dependency or group",
+            VSort::Union(_) => {
+                let names: Vec<_> = self
+                    .term_sorts()
+                    .iter()
+                    .map(|sort| of_sort(sort).name())
+                    .collect();
+                return Cow::Owned(names.join(" or "));
+            }
             VSort::Workspace => "workspace",
             VSort::Graph => "graph",
             VSort::Value(_) => "value",
-        }
-    }
-
-    /// The sort of a term both may hold, if any.
-    fn meet(&self, other: &VSort) -> Option<VSort> {
-        use VSort::*;
-        Some(match (self, other) {
-            (Word, Word) => Word,
-            (Dependency, Dependency | Node) | (Node, Dependency) => Dependency,
-            (Group, Group | Node) | (Node, Group) => Group,
-            (Node, Node) => Node,
-            (Workspace, Workspace) => Workspace,
-            (Graph, Graph) => Graph,
-            (Value(one), Value(_)) => Value(one.clone()),
-            _ => return None,
         })
     }
 
-    fn same(&self, other: &VSort) -> bool {
+    /// The sort of a term both may hold, if any.
+    pub fn meet(&self, other: &VSort) -> Option<VSort> {
+        use VSort::*;
+        Some(match (self, other) {
+            (Graph, Graph) => Graph,
+            (Value(one), Value(_)) => Value(one.clone()),
+            (Graph | Value(_), _) | (_, Graph | Value(_)) => return None,
+            _ => {
+                let theirs = other.term_sorts();
+                let both: Vec<Sort> = self
+                    .term_sorts()
+                    .into_iter()
+                    .filter(|sort| theirs.iter().any(|known| known.same(sort)))
+                    .collect();
+                match both.as_slice() {
+                    [] => return None,
+                    [one] => of_sort(one),
+                    _ => Union(crate::facts::Union::of(&both).expect("distinct term sorts")),
+                }
+            }
+        })
+    }
+
+    /// The one term sort of a sort that is no union.
+    pub fn term_sort(&self) -> Option<&'static Sort> {
+        static SORTS: [Sort; 4] = [Sort::Word, Sort::Dependency, Sort::Group, Sort::Workspace];
+        match self {
+            VSort::Word => Some(&SORTS[0]),
+            VSort::Dependency => Some(&SORTS[1]),
+            VSort::Group => Some(&SORTS[2]),
+            VSort::Workspace => Some(&SORTS[3]),
+            VSort::Union(_) | VSort::Graph | VSort::Value(_) => None,
+        }
+    }
+
+    /// The term sorts a term of this sort may be of.
+    pub fn term_sorts(&self) -> Vec<Sort> {
+        match self {
+            VSort::Word => vec![Sort::Word],
+            VSort::Dependency => vec![Sort::Dependency],
+            VSort::Group => vec![Sort::Group],
+            VSort::Workspace => vec![Sort::Workspace],
+            VSort::Union(union) => union.sorts().cloned().collect(),
+            VSort::Graph | VSort::Value(_) => Vec::new(),
+        }
+    }
+
+    pub fn same(&self, other: &VSort) -> bool {
+        if let (VSort::Union(one), VSort::Union(other)) = (self, other) {
+            return one == other;
+        }
         matches!(
             (self, other),
             (VSort::Word, VSort::Word)
                 | (VSort::Dependency, VSort::Dependency)
                 | (VSort::Group, VSort::Group)
-                | (VSort::Node, VSort::Node)
                 | (VSort::Workspace, VSort::Workspace)
                 | (VSort::Graph, VSort::Graph)
                 | (VSort::Value(_), VSort::Value(_))
@@ -66,17 +107,15 @@ impl VSort {
     }
 }
 
-// None for a union no query column takes.
-fn of_sort(sort: &Sort) -> Option<VSort> {
-    Some(match sort {
+fn of_sort(sort: &Sort) -> VSort {
+    match sort {
         Sort::Word => VSort::Word,
         Sort::Dependency => VSort::Dependency,
         Sort::Group => VSort::Group,
-        Sort::Union(union) if *union == Union::NODE => VSort::Node,
-        Sort::Union(_) => return None,
+        Sort::Union(union) => VSort::Union(*union),
         Sort::Workspace => VSort::Workspace,
         Sort::Value(type_) => VSort::Value(type_.clone()),
-    })
+    }
 }
 
 /// A predicate a query may name: one the spec declares.
@@ -118,30 +157,25 @@ pub struct Catalog {
 
 fn spec_sort(spec: &FactSpec, column: &Column) -> Done<VSort> {
     let named = |sort: TermSort| match spec.sort_name(sort) {
-        "word" => Ok(VSort::Word),
-        "dependency" => Ok(VSort::Dependency),
-        "group" => Ok(VSort::Group),
-        "workspace" => Ok(VSort::Workspace),
+        "word" => Ok(Sort::Word),
+        "dependency" => Ok(Sort::Dependency),
+        "group" => Ok(Sort::Group),
+        "workspace" => Ok(Sort::Workspace),
         other => query_error(
             Rule::Spec,
             format!("A document of facts holds no terms of sort {other}"),
         ),
     };
     match column {
-        Column::Term(union) if union.len() == 1 => named(union[0]),
+        Column::Term(union) if union.len() == 1 => Ok(of_sort(&named(union[0])?)),
         Column::Term(union) => {
             let mut sorts = Vec::new();
             for &sort in union {
                 sorts.push(named(sort)?);
             }
-            match sorts.as_slice() {
-                [VSort::Dependency, VSort::Group] | [VSort::Group, VSort::Dependency] => {
-                    Ok(VSort::Node)
-                }
-                _ => query_error(
-                    Rule::Spec,
-                    "A union of sorts other than dependency and group".into(),
-                ),
+            match Union::of(&sorts) {
+                Some(union) => Ok(VSort::Union(union)),
+                None => query_error(Rule::Spec, "A union names a sort twice".into()),
             }
         }
         Column::Value(type_) => Ok(VSort::Value(type_.clone())),
@@ -173,9 +207,8 @@ fn fits(held: &Predicate, stated: &[VSort]) -> bool {
             .map(of_sort)
             .zip(stated)
             .all(|(held, stated)| match (&held, stated) {
-                (Some(VSort::Value(held)), VSort::Value(stated)) => same_type(held, stated),
-                (Some(held), _) => held.same(stated),
-                (None, _) => false,
+                (VSort::Value(held), VSort::Value(stated)) => same_type(held, stated),
+                _ => held.same(stated),
             })
 }
 
@@ -357,6 +390,25 @@ pub enum RowsNode {
         body: Box<RowsPlan>,
     },
     Ref(usize),
+    /// Its input's rows read as this plan's sorts, narrower in some column.
+    Narrow(Box<RowsPlan>),
+}
+
+/// `rows` read as `sorts`, each its column's sort or narrower.
+fn narrowed_to(rows: RowsPlan, sorts: Vec<VSort>) -> RowsPlan {
+    if rows
+        .sorts
+        .iter()
+        .zip(&sorts)
+        .all(|(held, to)| held.same(to))
+    {
+        return rows;
+    }
+    RowsPlan {
+        sorts,
+        names: rows.names.clone(),
+        node: RowsNode::Narrow(Box::new(rows)),
+    }
 }
 
 pub struct PathsPlan {
@@ -788,13 +840,14 @@ impl Compiler<'_> {
     }
 
     fn words(&mut self, query: &Query, op: &str, depth: usize) -> Done<RowsPlan> {
-        self.one_column(
+        let rows = self.one_column(
             query,
-            |sort| matches!(sort, VSort::Word),
+            |sort| VSort::Word.meet(sort).is_some(),
             "words",
             op,
             depth,
-        )
+        )?;
+        Ok(narrowed_to(rows, vec![VSort::Word]))
     }
 
     fn nodes_of(
@@ -805,13 +858,14 @@ impl Compiler<'_> {
     ) -> Done<Option<RowsPlan>> {
         query
             .map(|query| {
-                self.one_column(
+                let rows = self.one_column(
                     query,
-                    |sort| matches!(sort, VSort::Dependency | VSort::Node),
+                    |sort| VSort::Dependency.meet(sort).is_some(),
                     "dependencies",
                     op,
                     depth,
-                )
+                )?;
+                Ok(narrowed_to(rows, vec![VSort::Dependency]))
             })
             .transpose()
     }
@@ -819,8 +873,12 @@ impl Compiler<'_> {
     fn sources_of(&mut self, query: &Query, walk: usize, op: &str, depth: usize) -> Done<RowsPlan> {
         let rows = self.rows(query, depth)?;
         let from = &self.catalog.walks[walk].from;
-        match rows.sorts.last() {
-            Some(last) if last.meet(from).is_some() => Ok(rows),
+        match rows.sorts.last().and_then(|last| last.meet(from)) {
+            Some(met) => {
+                let mut sorts = rows.sorts.clone();
+                *sorts.last_mut().expect("a last column") = met;
+                Ok(narrowed_to(rows, sorts))
+            }
             _ => sort_error(format!(
                 "{op} takes sources whose last column is of {}",
                 from.name()
@@ -1011,7 +1069,9 @@ impl Compiler<'_> {
                     Some(workspaces) => {
                         let rows = self.rows(workspaces, next)?;
                         match rows.sorts.as_slice() {
-                            [sort] if sort.same(&first) => Some(rows),
+                            [sort] if sort.meet(&first).is_some() => {
+                                Some(narrowed_to(rows, vec![first.clone()]))
+                            }
                             _ => {
                                 return sort_error(format!(
                                     "variants takes one column of {}",
@@ -1224,16 +1284,18 @@ impl Compiler<'_> {
             Slot::Name(name) if name.starts_with('?') => self.variable(name, sort, plan).map(Some),
             Slot::Name(name) => sort_error(format!("{name} is neither a variable nor _")),
             Slot::Word(word) => {
-                if !matches!(sort, VSort::Word) {
+                if VSort::Word.meet(sort).is_none() {
                     return sort_error(format!("A word stands where a {} goes", sort.name()));
                 }
                 self.arg(&word.word);
                 let at = match &word.var {
-                    Some(name) if name.starts_with('?') => self.variable(name, sort, plan)?,
+                    Some(name) if name.starts_with('?') => {
+                        self.variable(name, &VSort::Word, plan)?
+                    }
                     Some(name) => {
                         return sort_error(format!("A word slot binds a ?variable, not {name}"));
                     }
-                    None => fresh(plan, sort),
+                    None => fresh(plan, &VSort::Word),
                 };
                 plan.tests.push((at, TestPlan::Words(word.word.clone())));
                 Ok(Some(at))

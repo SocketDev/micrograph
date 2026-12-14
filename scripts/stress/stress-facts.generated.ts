@@ -9,9 +9,11 @@ import {
 
 import type { MicroSBOMDeclarations, MicroSBOMSubjectFor } from '@socketsecurity/micrograph/fact-builder'
 import type {
+  FactBoundSort,
   FactDeclared,
   FactDeclaredValue,
   FactSlot,
+  FactUnion,
   FactValue,
   FactValueSlot,
   FactVar,
@@ -39,7 +41,7 @@ export class Scope extends MicroSBOMScope {
       this.stated('example.license', [this.word(word), this.value<FactDeclared<typeof DECLARATIONS, 'example.license', 0>>(value)] as const),
     /** `example.stage(workspace, word, group, dependency, value)`, stated. */
     stage: <E4 = FactDeclared<typeof DECLARATIONS, 'example.stage', 0>>(workspace?: FactSlot<'workspace'>, word?: FactWordSlot, group?: FactSlot<'group'>, dependency?: FactSlot<'dependency'>, value?: FactValueSlot<FactDeclared<typeof DECLARATIONS, 'example.stage', 0>, E4>): readonly [FactVar<'workspace'>, FactVar<'word'>, FactVar<'group'>, FactVar<'dependency'>, FactVar<FactValue<FactDeclared<typeof DECLARATIONS, 'example.stage', 0>>>] & { readonly graph: FactVar<'graph'> } =>
-      this.stated('example.stage', [this.term<'workspace'>(workspace), this.word(word), this.term<'group'>(group), this.term<'dependency'>(dependency), this.value<FactDeclared<typeof DECLARATIONS, 'example.stage', 0>>(value)] as const),
+      this.stated('example.stage', [this.term('workspace', workspace), this.word(word), this.term('group', group), this.term('dependency', dependency), this.value<FactDeclared<typeof DECLARATIONS, 'example.stage', 0>>(value)] as const),
     /** `example.repository(word, value)`, stated. */
     repository: <E1 = FactDeclared<typeof DECLARATIONS, 'example.repository', 0>>(word?: FactWordSlot, value?: FactValueSlot<FactDeclared<typeof DECLARATIONS, 'example.repository', 0>, E1>): readonly [FactVar<'word'>, FactVar<FactValue<FactDeclared<typeof DECLARATIONS, 'example.repository', 0>>>] & { readonly graph: FactVar<'graph'> } =>
       this.stated('example.repository', [this.word(word), this.value<FactDeclared<typeof DECLARATIONS, 'example.repository', 0>>(value)] as const),
@@ -54,13 +56,13 @@ export class Scope extends MicroSBOMScope {
   readonly maven = {
     /** `maven.scope(workspace, word, group, dependency, value)`, stated. */
     scope: <E4 = FactDeclared<typeof DECLARATIONS, 'maven.scope', 0>>(workspace?: FactSlot<'workspace'>, word?: FactWordSlot, group?: FactSlot<'group'>, dependency?: FactSlot<'dependency'>, value?: FactValueSlot<FactDeclared<typeof DECLARATIONS, 'maven.scope', 0>, E4>): readonly [FactVar<'workspace'>, FactVar<'word'>, FactVar<'group'>, FactVar<'dependency'>, FactVar<FactValue<FactDeclared<typeof DECLARATIONS, 'maven.scope', 0>>>] & { readonly graph: FactVar<'graph'> } =>
-      this.stated('maven.scope', [this.term<'workspace'>(workspace), this.word(word), this.term<'group'>(group), this.term<'dependency'>(dependency), this.value<FactDeclared<typeof DECLARATIONS, 'maven.scope', 0>>(value)] as const),
+      this.stated('maven.scope', [this.term('workspace', workspace), this.word(word), this.term('group', group), this.term('dependency', dependency), this.value<FactDeclared<typeof DECLARATIONS, 'maven.scope', 0>>(value)] as const),
   }
 
   readonly socket = {
     /** `socket.dev(workspace, word, group, dependency, value)`, stated. */
     dev: <E4 = FactDeclared<typeof DECLARATIONS, 'socket.dev', 0>>(workspace?: FactSlot<'workspace'>, word?: FactWordSlot, group?: FactSlot<'group'>, dependency?: FactSlot<'dependency'>, value?: FactValueSlot<FactDeclared<typeof DECLARATIONS, 'socket.dev', 0>, E4>): readonly [FactVar<'workspace'>, FactVar<'word'>, FactVar<'group'>, FactVar<'dependency'>, FactVar<FactValue<FactDeclared<typeof DECLARATIONS, 'socket.dev', 0>>>] & { readonly graph: FactVar<'graph'> } =>
-      this.stated('socket.dev', [this.term<'workspace'>(workspace), this.word(word), this.term<'group'>(group), this.term<'dependency'>(dependency), this.value<FactDeclared<typeof DECLARATIONS, 'socket.dev', 0>>(value)] as const),
+      this.stated('socket.dev', [this.term('workspace', workspace), this.word(word), this.term('group', group), this.term('dependency', dependency), this.value<FactDeclared<typeof DECLARATIONS, 'socket.dev', 0>>(value)] as const),
     /** `socket.unknown(word, value)`, stated. */
     unknown: <E1 = FactDeclared<typeof DECLARATIONS, 'socket.unknown', 0>>(word?: FactWordSlot, value?: FactValueSlot<FactDeclared<typeof DECLARATIONS, 'socket.unknown', 0>, E1>): readonly [FactVar<'word'>, FactVar<FactValue<FactDeclared<typeof DECLARATIONS, 'socket.unknown', 0>>>] & { readonly graph: FactVar<'graph'> } =>
       this.stated('socket.unknown', [this.word(word), this.value<FactDeclared<typeof DECLARATIONS, 'socket.unknown', 0>>(value)] as const),

@@ -25,7 +25,7 @@ q.match(($) => {
   $.direct(undefined, d)
   $.direct(undefined, grp) // error TS2345
   const [node] = $.unresolved()
-  $.direct(node, node)
+  $.direct(node, node) // error TS2345
   $.unresolved(grp)
   return [w, k]
 })
@@ -45,6 +45,12 @@ client.match(($) => {
   const [node] = $.unresolved()
   $.example.node(w, node)
   $.example.node(w, grp)
+  $.example.unions.wordOrGroup('main')
+  $.example.unions.dependencyOrGroup('main') // error TS2345
+  $.example.unions.dependencyOrGroup(node)
+  $.example.unions.dependencyOrWorkspace(node) // error TS2345
+  const [either] = $.example.unions.wordOrDependencyOrGroup(node)
+  $.example.unions.dependencyOrGroup(either)
   return [w, k]
 })
 
