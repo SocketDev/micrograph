@@ -93,6 +93,7 @@ Compilation gives each variable a sort and each node its columns, and refuses wh
 
 - **Columns:** a `match` names its columns by `select`; `terms` its one column `?<sort>`; `graphs` `?graph`; `sources` the input's partition (§4.3), or `?source`; `dependents` and `dependencies` `?package`; `introducedBy` the domain `sources` predicate's roles, then `?dependency`. A set operation takes its left operand's.
 - **Sorts:** a variable takes the sort of each slot it fills. A union column (dependency or group) met with one sort is that sort.
+- **Safe and stratified:** every variable fills a pattern's slot; recursion is only a walk or closure pattern over a predicate, never a sub-query; a `let` cannot refer to itself; no query creates a term.
 
 **Refused at compile**, with the error's rule:
 
@@ -139,7 +140,7 @@ Compilation gives each variable a sort and each node its columns, and refuses wh
   - `exists`: always.
   - A word is tested as a JSON string; `{word: Arg}` is a word tested `in`.
 - **`terms`:** every term of the sort the document holds; **`graphs`:** every graph.
-- **`set`:** ∪, ∩, −; `except` gives `left` without the rows of `right`.
+- **`set`:** ∪, ∩, −; `except` gives `left` without the rows of `right`, a finished sub-query. It means not stated, not false: a row it keeps is one the document does not state of `right`, which may still hold.
 
 ### 4.2 Let and params
 

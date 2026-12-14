@@ -414,6 +414,59 @@ fn refuses_what_does_not_compile() {
     ));
 }
 
+/// Every variable is bound by a stated fact, recursion is only the built-in closure, `except`
+/// takes a finished sub-query, no query creates a term, and every query ends in one answer.
+#[test]
+fn refuses_what_is_unsafe_or_unstratified() {
+    let engine = engine_of(example());
+    let refused = |query: Json| match ask(&engine, query) {
+        Err(Fail::Query { rule, .. }) => rule.name(),
+        other => panic!("not refused: {:?}", other.map(|json| json.to_string())),
+    };
+    let packages = || fact("package", &[var("?d"), var("?x")]);
+    let tested = json!({
+        "op": "match",
+        "patterns": [packages()],
+        "tests": [{"var": "?y", "test": {"pred": "exists"}}],
+        "select": ["?x"],
+    });
+    assert_eq!(refused(tested), "sort");
+    let keyed = json!({
+        "op": "countBy",
+        "input": {"op": "terms", "sort": "workspace"},
+        "patterns": [fact("environment", &[var("?workspace"), var("_")])],
+        "key": "?v",
+    });
+    assert_eq!(refused(keyed), "sort");
+    let attached = json!({
+        "op": "explain",
+        "packages": packages_named(FA2),
+        "attach": [{"name": "at", "patterns": [fact("definedAt", &[var("?workspace"), var("?key"), var("_")])], "value": "?v"}],
+    });
+    assert_eq!(refused(attached), "sort");
+    let recursive = json!({
+        "op": "let",
+        "name": "p",
+        "value": {"op": "set", "operation": "except", "left": {"op": "terms", "sort": "dependency"}, "right": {"op": "ref", "name": "p"}},
+        "body": {"op": "ref", "name": "p"},
+    });
+    assert_eq!(refused(recursive), "ref");
+    for pattern in [
+        json!({"closure": {"op": "terms", "sort": "dependency"}, "from": "?a", "to": "?b"}),
+        json!({"walk": {"op": "terms", "sort": "group"}, "source": "?a", "node": "?b"}),
+    ] {
+        let unread = json!({"op": "match", "patterns": [pattern], "select": ["?b"]});
+        assert!(matches!(ask(&engine, unread), Err(Fail::Error(_))));
+    }
+    assert_eq!(refused(group_paths()), "sort");
+    let absent = json!({
+        "op": "match",
+        "patterns": [fact("package", &[var("?d"), json!({"word": {"arg": "literal", "value": "absent"}, "var": "?x"})])],
+        "select": ["?x"],
+    });
+    assert_eq!(ask(&engine, absent).expect("rows"), json!([]));
+}
+
 fn group_paths() -> Json {
     json!({
         "op": "paths",
