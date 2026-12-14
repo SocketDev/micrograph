@@ -486,3 +486,13 @@ fn what_no_fact_names_takes_no_number() {
     assert_eq!(numbering.nodes, [None, Some(0), None]);
     let _ = a;
 }
+
+#[test]
+fn an_unnamed_group_after_a_dependency_finishes() {
+    let mut builder = Builder::new(&mut unmetered());
+    package(&mut builder, "a");
+    builder.group().unwrap();
+    let (document, numbering) = builder.finish_numbered(&mut unmetered()).unwrap();
+    assert_eq!(numbering.nodes, [Some(0), None]);
+    assert_eq!(document.groups(), 0);
+}

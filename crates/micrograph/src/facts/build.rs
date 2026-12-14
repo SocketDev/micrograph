@@ -382,7 +382,7 @@ impl Builder {
             .chain(
                 group_rank
                     .iter()
-                    .map(|&rank| (rank != u32::MAX).then_some(dependency_count + rank)),
+                    .map(|&rank| (rank != u32::MAX).then(|| dependency_count + rank)),
             )
             .collect();
         let numbering = Numbering {
