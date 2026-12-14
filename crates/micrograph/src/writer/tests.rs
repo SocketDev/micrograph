@@ -812,12 +812,14 @@ fn a_column_takes_any_union_of_two_or_more_sorts() {
 }
 
 #[test]
-fn an_unwritten_built_in_or_a_predicate_declared_both_ways_is_refused() {
+fn a_built_in_redeclared_unwritten_or_apart_is_refused() {
     for declarations in [
         json!([["member", {"context": ["workspace", "word"], "written": false}]]),
         json!([["group", {"context": ["workspace", "word", "group"], "written": false}]]),
         json!([["x", {"context": ["word"]}], ["x", {"context": ["word"], "written": false}]]),
         json!([["x", {"context": ["word"], "written": false}], ["x", {"context": ["word"]}]]),
+        json!([["member", {"context": ["workspace", "word", "word"]}]]),
+        json!([["package", {"context": ["word"]}]]),
     ] {
         assert!(declare(declarations.clone()).is_err(), "{declarations}");
     }

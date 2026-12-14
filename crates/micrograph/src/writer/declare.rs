@@ -67,12 +67,21 @@ pub(crate) fn declare(
             sorts.push(Sort::Value(builder.compile(&value, name, &uses)?));
         }
         let id = builder.declare_sorts(name, sorts)?;
+        let built_in = builder.predicates()[id as usize].built_in;
+        if !built_in
+            && builder
+                .predicates()
+                .iter()
+                .any(|known| known.built_in && &*known.name == name)
+        {
+            return error(format!("Predicate {name} is built in, with other columns"));
+        }
         let written = match entry.get("written") {
             None | Some(Value::Bool(true)) => true,
             Some(Value::Bool(false)) => false,
             Some(_) => return error(format!("Predicate {name}'s written is true or false")),
         };
-        if !written && builder.predicates()[id as usize].built_in {
+        if !written && built_in {
             return error(format!("Predicate {name} is built in, so it is written"));
         }
         match ids.iter().position(|&known| known == id) {
