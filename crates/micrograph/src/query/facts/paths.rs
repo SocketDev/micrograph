@@ -20,7 +20,7 @@ use crate::query::relation::{
     Chain, Chained, Cyclic, Depth, Dominated, Dropped, Explained, GraphItem, GraphItems,
     Introducing, Placed, Reach, Reading, Relation, ShortestItems, WhyItems,
 };
-use crate::query::subjects::Listers;
+use crate::query::subjects::{Listers, charge_sort};
 use crate::util::bytes::HeapBytes;
 use crate::util::hybrid::HybridSet;
 use crate::util::lists::{Lists, has_bit, set_bit};
@@ -1391,6 +1391,58 @@ impl Items for Explaining {
     }
 }
 
+/// Per state on a path to a package asked, each source row of its read with its node: where
+/// an attach at a node is matched.
+fn state_rows(
+    walked: &Walked,
+    relation: &Relation,
+    (listers, named): (&Listers, &[i32]),
+    (data, width): (&[u32], usize),
+    work: &mut Work,
+) -> Done<Rows> {
+    let mut held = work.ticket();
+    let mut targets: Vec<i32> = Vec::new();
+    for package in named {
+        let listed = listers.get(package).map_or(&[][..], Vec::as_slice);
+        held.room(&mut targets, listed.len())?;
+        targets.extend_from_slice(listed);
+    }
+    charge_sort(targets.len(), work)?;
+    targets.sort_unstable();
+    targets.dedup();
+    let (explained, _scratch) = relation.explained(&targets, work)?;
+    drop(targets);
+    let partition = walked.partition.len();
+    let mut reads: Vec<(i32, usize)> = Vec::new();
+    for (at, row) in data.chunks_exact(width).enumerate() {
+        if let Some(position) = walked.lists.source_position(row[partition]) {
+            held.room(&mut reads, 1)?;
+            reads.push((position, at));
+        }
+    }
+    charge_sort(reads.len(), work)?;
+    reads.sort_unstable();
+    let mut rows = Vec::new();
+    for &(read, node) in &explained.states {
+        let low = reads.partition_point(|entry| entry.0 < read);
+        let high = reads.partition_point(|entry| entry.0 <= read);
+        work.steps(high - low + 1)?;
+        for &(_, at) in &reads[low..high] {
+            held.room(&mut rows, width + 1)?;
+            rows.extend_from_slice(&data[at * width..(at + 1) * width]);
+            rows.push(node as u32);
+        }
+    }
+    drop(reads);
+    sort_rows(width + 1, &mut rows, &mut held, work)?;
+    Ok(Rows {
+        width: width + 1,
+        data: rows,
+        tails: None,
+        _held: held,
+    })
+}
+
 fn explain(
     run: &Run,
     (packages, sources, slot): (&RowsPlan, &RowsPlan, usize),
@@ -1419,13 +1471,23 @@ fn explain(
         }
         Ok(())
     })?;
+    drop(on_path);
+    if attach.iter().any(|attached| attached.at_node) {
+        let states = state_rows(
+            &walked,
+            &relation,
+            (&listers, &named),
+            (&data, sources.width),
+            work,
+        )?;
+        run.keep(slot + 1, Slot::Rows(Arc::new(states)));
+    }
     let read = Rows {
         width: sources.width,
         data,
         tails: None,
         _held: kept,
     };
-    drop(on_path);
     run.keep(slot, Slot::Rows(Arc::new(read)));
     let mut held = work.ticket();
     let mut matches = Vec::new();

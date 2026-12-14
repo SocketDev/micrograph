@@ -1125,7 +1125,12 @@ impl Compiler<'_> {
                 let packages = self.words(packages, "explain", next)?;
                 let sources = self.default_sources(sources.as_deref(), "explain", next)?;
                 let slot = self.slots;
-                self.slots += 1;
+                let states = RowsPlan {
+                    sorts: [&sources.sorts[..], &[VSort::Dependency]].concat(),
+                    names: [&sources.names[..], &["?dependency".to_string()]].concat(),
+                    node: RowsNode::Ref(slot + 1),
+                };
+                self.slots += 2;
                 let mut attached: Vec<Attached> = Vec::new();
                 for Attach {
                     name,
@@ -1140,13 +1145,16 @@ impl Compiler<'_> {
                         );
                     }
                     let uses_node = patterns_use(patterns, "?dependency");
-                    let mut select: Vec<String> = sources.names.clone();
-                    if uses_node {
-                        select.push("?dependency".into());
+                    if uses_node && sources.names.iter().any(|name| name == "?dependency") {
+                        return sort_error("explain's sources name no ?dependency".into());
                     }
+                    let given = match uses_node {
+                        true => (&states, slot + 1),
+                        false => (&sources, slot),
+                    };
+                    let mut select: Vec<String> = given.0.names.clone();
                     select.push(value.clone());
-                    let plan =
-                        self.matched(patterns, &[], &select, Some((&sources, slot)), next)?;
+                    let plan = self.matched(patterns, &[], &select, Some(given), next)?;
                     if uses_node
                         && !matches!(
                             plan.vars[plan.select[sources.names.len()]].sort,
