@@ -80,7 +80,8 @@ impl FactEngine {
             asked: std::time::Instant::now(),
         };
         let catalog = Catalog::new(spec, &document)?;
-        let space = Space::new(&document, &mut Work::new("space", &meter))?;
+        let mut space_drawn = memory.draw(BUILDING, 0)?;
+        let space = Space::new(&document, &mut space_drawn, &mut Work::new("space", &meter))?;
         let unions = catalog.predicates.iter().flat_map(|known| &known.columns);
         for column in unions {
             if let VSort::Union(union) = column
@@ -89,7 +90,6 @@ impl FactEngine {
                 return error("The document has more terms than a union column numbers");
             }
         }
-        let space_drawn = memory.draw(BUILDING, space.heap_bytes())?;
         let reverses = catalog.walks.iter().map(|_| Arc::default()).collect();
         let mut engine = FactEngine {
             document,
@@ -288,7 +288,7 @@ impl FactEngine {
     }
 
     pub fn walk_lists(&self, walk: usize, work: &mut Work) -> Done<Arc<WalkLists>> {
-        self.walks.get(work, &walk, |_, work| {
+        self.walks.get(work, &walk, |held, work| {
             let known = &self.catalog.walks[walk];
             let id = |at: usize| self.catalog.predicates[at].ids[0];
             let sorts = match known.from {
@@ -324,6 +324,7 @@ impl FactEngine {
                 id(known.step),
                 known.replace.map(id),
                 &flags,
+                held,
                 work,
             )?;
             lists.mark(&self.marks);
@@ -361,11 +362,13 @@ impl FactEngine {
         self.readings
             .get_with(work, &(walk, source), Arc::clone, |held, work| {
                 let nodes = lists.reading(source, held, work)?;
-                let flagged: Vec<i32> = nodes
-                    .iter()
-                    .map(|&node| node as i32)
-                    .filter(|&node| lists.unresolved(node))
-                    .collect();
+                let mut flagged: Vec<i32> = Vec::new();
+                for node in nodes.iter().map(|&node| node as i32) {
+                    if lists.unresolved(node) {
+                        held.room(&mut flagged, 1)?;
+                        flagged.push(node);
+                    }
+                }
                 let set = HybridSet::built(nodes, lists.nodes, &mut locked(&self.chunks), work)?;
                 let bytes =
                     set.heap_bytes() + set.chunks() * arc_bytes::<Chunk>() + flagged.heap_bytes();
@@ -411,9 +414,9 @@ impl FactEngine {
 
     /// Per dependency, where its facts of a `define` predicate keyed by dependency start.
     pub fn starts(&self, predicate: PredicateId, work: &mut Work) -> Done<Arc<Vec<u32>>> {
-        self.starts.get(work, &(predicate as usize), |_, work| {
+        self.starts.get(work, &(predicate as usize), |held, work| {
             let facts = Facts::define(&self.document, predicate);
-            walk::starts(facts, self.space.dependencies, 0, work)
+            walk::starts(facts, self.space.dependencies, 0, held, work)
         })
     }
 

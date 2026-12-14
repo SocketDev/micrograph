@@ -1588,12 +1588,16 @@ impl Relation {
         Ok((near, near_held))
     }
 
-    pub fn sources(&self) -> Vec<i32> {
-        self.roots
-            .iter()
-            .filter(|(_, roots)| roots.iter().any(|&(_, root)| self.on_path(root)))
-            .map(|&(source, _)| source)
-            .collect()
+    /// The sources with a path, their list counted by `held`.
+    pub fn sources(&self, held: &mut Ticket) -> Done<Vec<i32>> {
+        let mut found = Vec::new();
+        for (source, roots) in &self.roots {
+            if roots.iter().any(|&(_, root)| self.on_path(root)) {
+                held.room(&mut found, 1)?;
+                found.push(*source);
+            }
+        }
+        Ok(found)
     }
 
     pub fn narrowed_walk(&self) -> Option<usize> {
