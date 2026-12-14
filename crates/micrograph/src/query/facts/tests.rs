@@ -768,6 +768,16 @@ fn matches_edge_shapes() {
 }
 
 #[test]
+fn refuses_to_number_values_past_its_memory() {
+    let document = Arc::new(example());
+    let limit = shared_bytes(&document);
+    let memory = Memory::new(limit as f64);
+    let built = FactEngine::drawing(document, FactSpec::micro_sbom(), None, memory.clone());
+    assert!(built.is_err());
+    assert!(memory.drawing().used <= limit);
+}
+
+#[test]
 fn draws_its_document_and_kept_entries_from_one_memory_and_frees_them() {
     let memory = Memory::new(f64::INFINITY);
     let engine = FactEngine::drawing(

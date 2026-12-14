@@ -33,7 +33,9 @@ impl Space {
     /// Its value numbering, and the scratch that orders it, drawn by `drawn` before they are
     /// made.
     pub fn new(document: &Document, drawn: &mut Drawn, work: &mut Work) -> Done<Space> {
-        let mut workspace_starts = Vec::with_capacity(document.graphs().len() + 1);
+        let starts = document.graphs().len() + 1;
+        drawn.grow(BUILDING, starts * size_of::<u32>())?;
+        let mut workspace_starts = Vec::with_capacity(starts);
         let mut total: u64 = 0;
         for graph in document.graphs() {
             workspace_starts.push(total as u32);
@@ -105,7 +107,7 @@ impl Space {
             value_rank,
             rank_value,
         };
-        drawn.settle(space.heap_bytes());
+        drawn.resize(BUILDING, space.heap_bytes())?;
         Ok(space)
     }
 
