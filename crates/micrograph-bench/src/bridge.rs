@@ -23,10 +23,9 @@ pub(crate) fn bridged(spec: &str, document: &str, registries: &[String]) -> Resu
     let sets: Vec<&str> = sets.iter().map(String::as_str).collect();
     let registry = Registry::compile(&sets, &subjects).map_err(|problem| problem.0)?;
     let built_ins = registry.clone();
-    let start = live();
+    let start = peak_from_now();
     let text = std::fs::read(document).map_err(|problem| format!("{document}: {problem}"))?;
     let loading = Instant::now();
-    let base = peak_from_now();
     let records = Arc::new(Records::parse(&spec, &text).map_err(failed)?);
     let mut loaded = load_overlays(
         spec.clone(),
@@ -39,7 +38,7 @@ pub(crate) fn bridged(spec: &str, document: &str, registries: &[String]) -> Resu
     .map_err(|refusal| format!("{refusal:?}"))?;
     drop(text);
     let load_ms = loading.elapsed().as_secs_f64() * 1000.0;
-    let load_peak = peak() - base;
+    let load_peak = peak() - start;
     let held = peak_from_now();
     let meter = Meter {
         budget: f64::INFINITY,

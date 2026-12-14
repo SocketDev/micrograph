@@ -4,9 +4,12 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap as HashMap;
 use serde_json::Value as Json;
 
-use crate::facts::{BNode, Builder, Document, NodeId, Place, PredicateId, Sort, TypeId};
+use crate::facts::predicates::{RENAMED, context, renamed};
+use crate::facts::{
+    BNode, Builder, Document, NodeId, Place, PredicateId, Sort, TypeId, ValueId, Values,
+};
 use crate::graph::records::Records;
-use crate::overlay::error::Read;
+use crate::overlay::error::{Read, Refusal};
 use crate::overlay::types::ValueType;
 use crate::spec::Spec;
 use crate::store::{Numbering, Store};
@@ -92,30 +95,166 @@ pub fn bridge_store(
     bridge(store.spec(), &records, overlays, work)
 }
 
-const RENAMED: [(&str, &str); 2] = [("declarations", "declaredAt"), ("producer", "generatedBy")];
+const NATURALS: f64 = 340_282_366_920_938_463_463_374_607_431_768_211_456.0;
 
-fn built_in(name: &str) -> &str {
-    RENAMED
-        .iter()
-        .find(|(overlay, _)| *overlay == name)
-        .map_or(name, |(_, predicate)| predicate)
+// The old store holds numbers as binary64; a whole one at a natural position is its exact integer.
+fn whole(number: &serde_json::Number) -> Option<u128> {
+    if let Some(natural) = number.as_u64() {
+        return Some(u128::from(natural));
+    }
+    let whole = number.as_f64()?;
+    (whole >= 0.0 && whole.fract() == 0.0 && whole < NATURALS).then_some(whole as u128)
 }
 
-// The old store holds numbers as binary64; a whole one is its exact integer.
 fn natural_of<W>(value: &Json) -> Done<Of<'_, W>> {
-    const NATURALS: f64 = 340_282_366_920_938_463_463_374_607_431_768_211_456.0;
     let Json::Number(number) = value else {
         return Ok(Of::Value(value));
     };
-    if let Some(natural) = number.as_u64() {
-        return Ok(Of::Natural(u128::from(natural)));
+    match (whole(number), number.as_f64()) {
+        (Some(natural), _) => Ok(Of::Natural(natural)),
+        (None, Some(big)) if big >= NATURALS => error(format!("No natural holds {value}")),
+        (None, _) => Ok(Of::Value(value)),
     }
-    match number.as_f64() {
-        Some(whole) if whole >= 0.0 && whole.fract() == 0.0 && whole < NATURALS => {
-            Ok(Of::Natural(whole as u128))
+}
+
+// From 2^53 to 1e21 JSON writes a whole binary64 in digits that need not be
+// its integer; from 1e21 it writes an exponent, read as that binary64.
+fn integer(number: &serde_json::Number) -> Option<i128> {
+    const EXACT: f64 = 9_007_199_254_740_992.0;
+    if number.as_u64().is_some() || number.as_i64().is_some() {
+        return None;
+    }
+    let whole = number.as_f64()?;
+    let digits = whole.fract() == 0.0 && (EXACT..1e21).contains(&whole.abs());
+    digits.then_some(whole as i128)
+}
+
+fn holds_number(value_type: &ValueType) -> bool {
+    match value_type.named() {
+        ValueType::Natural | ValueType::Json => true,
+        ValueType::Union(alternatives) => alternatives
+            .iter()
+            .any(|(_, alternative)| deeper(|| holds_number(alternative))),
+        ValueType::List { items, .. } => deeper(|| holds_number(items)),
+        ValueType::Map { values, .. } => deeper(|| holds_number(values)),
+        ValueType::Object { properties, .. } => properties
+            .iter()
+            .any(|(_, property)| deeper(|| holds_number(property))),
+        _ => false,
+    }
+}
+
+// A JSON value writes a whole binary64 as its shortest text, which is not
+// always its integer, so a value that may hold one is held exact.
+fn inexact(value_type: &ValueType, value: &Json) -> bool {
+    match (value_type.named(), value) {
+        (ValueType::Natural, Json::Number(number)) => {
+            number.as_u64().is_none() && whole(number).is_some()
         }
-        Some(whole) if whole >= NATURALS => error(format!("No natural holds {value}")),
-        _ => Ok(Of::Value(value)),
+        (ValueType::Json, _) => inexact_json(value),
+        (ValueType::Union(alternatives), _) => any_inexact(
+            alternatives
+                .iter()
+                .map(|(_, alternative)| (&**alternative, value)),
+        ),
+        (ValueType::List { items, .. }, Json::Array(list)) => {
+            any_inexact(list.iter().map(|item| (&**items, item)))
+        }
+        (ValueType::Map { values, .. }, Json::Object(members)) => {
+            any_inexact(members.values().map(|member| (&**values, member)))
+        }
+        (ValueType::Object { properties, .. }, Json::Object(members)) => any_inexact(
+            properties
+                .iter()
+                .filter_map(|(name, value_type)| Some((&**value_type, members.get(name)?))),
+        ),
+        _ => false,
+    }
+}
+
+fn any_inexact<'v>(mut within: impl Iterator<Item = (&'v ValueType, &'v Json)>) -> bool {
+    within.any(|(value_type, value)| deeper(|| inexact(value_type, value)))
+}
+
+fn inexact_json(value: &Json) -> bool {
+    match value {
+        Json::Number(number) => integer(number).is_some(),
+        Json::Array(list) => list.iter().any(|item| deeper(|| inexact_json(item))),
+        Json::Object(members) => members
+            .values()
+            .any(|member| deeper(|| inexact_json(member))),
+        _ => false,
+    }
+}
+
+fn exact_json(value: &Json, values: &mut Values) -> ValueId {
+    match value {
+        Json::Number(number) => match integer(number) {
+            Some(integer) => values.number(&integer.to_string()),
+            None => values.json(value),
+        },
+        Json::Array(list) => {
+            let items: Vec<ValueId> = list
+                .iter()
+                .map(|item| deeper(|| exact_json(item, values)))
+                .collect();
+            values.list(&items)
+        }
+        Json::Object(members) => {
+            let members = members
+                .iter()
+                .map(|(name, member)| (name.as_str(), deeper(|| exact_json(member, values))))
+                .collect();
+            values.object(members)
+        }
+        _ => values.json(value),
+    }
+}
+
+// A union's value is at the first alternative that accepts it.
+fn exact(value_type: &ValueType, value: &Json, values: &mut Values) -> ValueId {
+    match (value_type.named(), value) {
+        (ValueType::Natural, Json::Number(number)) => match whole(number) {
+            Some(natural) => values.number(&natural.to_string()),
+            None => values.json(value),
+        },
+        (ValueType::Json, _) => exact_json(value, values),
+        (ValueType::Union(alternatives), _) => alternatives
+            .iter()
+            .find_map(|(_, alternative)| {
+                let id = deeper(|| exact(alternative, value, values));
+                values.accepts(alternative, id).then_some(id)
+            })
+            .unwrap_or_else(|| values.json(value)),
+        (ValueType::List { items, .. }, Json::Array(list)) => {
+            let items: Vec<ValueId> = list
+                .iter()
+                .map(|item| deeper(|| exact(items, item, values)))
+                .collect();
+            values.list(&items)
+        }
+        (ValueType::Map { values: of, .. }, Json::Object(members)) => {
+            let members = members
+                .iter()
+                .map(|(name, member)| (name.as_str(), deeper(|| exact(of, member, values))))
+                .collect();
+            values.object(members)
+        }
+        (ValueType::Object { properties, .. }, Json::Object(members)) => {
+            let members = members
+                .iter()
+                .map(|(name, member)| {
+                    let property = properties.iter().find(|(property, _)| property == name);
+                    let id = match property {
+                        Some((_, value_type)) => deeper(|| exact(value_type, member, values)),
+                        None => values.json(member),
+                    };
+                    (name.as_str(), id)
+                })
+                .collect();
+            values.object(members)
+        }
+        _ => values.json(value),
     }
 }
 
@@ -358,8 +497,11 @@ enum Shape {
 }
 
 impl Shape {
-    fn of(subject: &str) -> Done<Shape> {
-        Ok(match subject {
+    fn of(subject: &str) -> Done<(Shape, &'static [Sort])> {
+        let Some(columns) = context(subject) else {
+            return error(format!("No predicate places subjects of kind {subject}"));
+        };
+        let shape = match subject {
             "producer" => Shape::Producer,
             "workspace" => Shape::Workspace,
             "member" => Shape::Member,
@@ -369,20 +511,8 @@ impl Shape {
             "package" => Shape::Package,
             "producerPackage" => Shape::ProducerPackage,
             other => return error(format!("No predicate places subjects of kind {other}")),
-        })
-    }
-
-    fn columns(self) -> &'static [Sort] {
-        use Sort::{Dependency, Group, Word, Workspace};
-        match self {
-            Shape::Producer => &[],
-            Shape::Workspace => &[Workspace],
-            Shape::Member => &[Workspace, Word],
-            Shape::Group => &[Workspace, Word, Group],
-            Shape::Use => &[Workspace, Word, Group, Dependency],
-            Shape::MemberDependency => &[Workspace, Word, Dependency],
-            Shape::Package | Shape::ProducerPackage => &[Word],
-        }
+        };
+        Ok((shape, columns))
     }
 
     fn depth(self) -> usize {
@@ -414,7 +544,6 @@ struct Mapping<'a, S: Sink> {
     graphs: HashMap<i32, u32>,
     workspaces: HashMap<(i32, i32), u32>,
     packages: Option<u32>,
-    types: HashMap<*const Named, TypeId>,
     dependencies: u32,
 }
 
@@ -462,7 +591,6 @@ impl<'a, S: Sink> Mapping<'a, S> {
             graphs: HashMap::default(),
             workspaces: HashMap::default(),
             packages: None,
-            types: HashMap::default(),
             dependencies,
         })
     }
@@ -585,16 +713,27 @@ impl<'a, S: Sink> Mapping<'a, S> {
         Ok(())
     }
 
+    // A workspace or member no producer reaches has no graph to state its facts in.
     fn graphs(&mut self) -> Done<()> {
+        let mut reached = vec![false; self.records.size];
         for producer in 0..self.records.size as i32 {
             if self.records.kind_of(producer) == self.kinds.producer {
-                self.graph(producer)?;
+                self.graph(producer, &mut reached)?;
+            }
+        }
+        for (at, reached) in reached.into_iter().enumerate() {
+            let kind = self.records.kind_of(at as i32);
+            if !reached && (kind == self.kinds.workspace || kind == self.kinds.member) {
+                return error(format!(
+                    "No producer's graph has {} {at}",
+                    self.spec.kinds[kind as usize].name
+                ));
             }
         }
         Ok(())
     }
 
-    fn graph(&mut self, producer: i32) -> Done<()> {
+    fn graph(&mut self, producer: i32, reached: &mut [bool]) -> Done<()> {
         let kinds = self.kinds;
         let graph = self.sink.graph();
         self.graphs.insert(producer, graph);
@@ -615,6 +754,7 @@ impl<'a, S: Sink> Mapping<'a, S> {
             if self.workspaces.contains_key(&(producer, workspace)) {
                 continue;
             }
+            reached[workspace as usize] = true;
             let local = self.sink.workspace(graph);
             self.workspaces.insert((producer, workspace), local);
             let local = Of::Workspace(local);
@@ -624,6 +764,7 @@ impl<'a, S: Sink> Mapping<'a, S> {
             }
             for &member in self.list(workspace, kinds.members) {
                 let key = Of::Word(self.word(member, kinds.member)?);
+                reached[member as usize] = true;
                 self.stated(graph, self.core.member, &[local, key])?;
                 for &package in self.list(member, kinds.member_package) {
                     let package = Of::Word(self.word(package, kinds.package)?);
@@ -645,43 +786,62 @@ impl<'a, S: Sink> Mapping<'a, S> {
 
     fn overlays(&mut self, overlaid: &mut dyn Overlaid) -> Read<()> {
         let stated = overlaid.stated()?;
+        let mut types = HashMap::default();
         for (at, stated) in stated.iter().enumerate() {
             let about = |fail| match fail {
                 Fail::Error(problem) => Fail::Error(format!("Overlay {}: {problem}", stated.name)),
                 fail => fail,
             };
-            let shape = Shape::of(&stated.subject).map_err(about)?;
-            let predicate = self.predicate(stated, shape)?;
-            let natural = matches!(
-                self.sink.predicates()[predicate as usize].columns.last(),
-                Some(Sort::Value(value_type)) if matches!(value_type.named(), ValueType::Natural)
-            );
+            let (shape, columns) = Shape::of(&stated.subject).map_err(about)?;
+            let predicate = self.predicate(stated, columns, &mut types).map_err(about)?;
+            let value_type = match self.sink.predicates()[predicate as usize].columns.last() {
+                Some(Sort::Value(value_type)) => Some(Arc::clone(value_type)),
+                _ => None,
+            };
+            let numbered = value_type.as_deref().is_some_and(holds_number);
             let mut known = Vec::new();
             let mut placed: Option<Placed<'static, S::Word>> = None;
-            overlaid.each_value(at, &mut |path, value| {
-                let Placed {
-                    graph,
-                    mut terms,
-                    len,
-                } = match placed {
-                    Some(placed) if known == path => placed,
-                    _ => {
-                        known.clear();
-                        known.extend_from_slice(path);
-                        *placed.insert(self.place(shape, path).map_err(about)?)
-                    }
-                };
-                terms[len] = match natural {
-                    true => natural_of(value).map_err(about)?,
-                    false => Of::Value(value),
-                };
-                self.stated(graph, predicate, &terms[..=len])
-            })?;
+            overlaid
+                .each_value(at, &mut |path, value| {
+                    let mut held: Option<Values> = None;
+                    let Placed {
+                        graph,
+                        mut terms,
+                        len,
+                    } = match placed {
+                        Some(placed) if known == path => placed,
+                        _ => {
+                            known.clear();
+                            known.extend_from_slice(path);
+                            *placed.insert(self.place(shape, path)?)
+                        }
+                    };
+                    terms[len] = match value_type.as_deref().map(ValueType::named) {
+                        Some(ValueType::Natural) => natural_of(value)?,
+                        Some(value_type) if numbered && inexact(value_type, value) => {
+                            let values = held.insert(Values::default());
+                            let exact = exact(value_type, value, values);
+                            Of::Held(values, exact)
+                        }
+                        Some(_) => Of::Value(value),
+                        None => Of::Value(value),
+                    };
+                    self.stated(graph, predicate, &terms[..=len])
+                })
+                .map_err(|refusal| match refusal {
+                    Refusal::Fail(fail) => Refusal::Fail(about(fail)),
+                    refusal => refusal,
+                })?;
         }
         Ok(())
     }
 
-    fn predicate(&mut self, stated: &Stated, shape: Shape) -> Done<PredicateId> {
+    fn predicate(
+        &mut self,
+        stated: &Stated,
+        columns: &[Sort],
+        types: &mut HashMap<*const Named, TypeId>,
+    ) -> Done<PredicateId> {
         if let Some((value, uses)) = &stated.declared {
             // The old format leaves these names free; the fact model's built-ins take them.
             if RENAMED
@@ -690,25 +850,22 @@ impl<'a, S: Sink> Mapping<'a, S> {
             {
                 return error(format!("{} is a built-in predicate's name", stated.name));
             }
-            let uses = self.declare_types(uses)?;
-            return self
-                .sink
-                .declare(&stated.name, shape.columns(), value, &uses);
+            let uses = self.declare_types(uses, types)?;
+            return self.sink.declare(&stated.name, columns, value, &uses);
         }
-        let name = built_in(&stated.name);
+        let name = renamed(&stated.name);
         let predicate = self.sink.predicate(name);
         let Some(predicate) = predicate.filter(|&at| self.sink.predicates()[at as usize].built_in)
         else {
             return error(format!("The fact model has no built-in {name}"));
         };
-        let columns = &self.sink.predicates()[predicate as usize].columns;
-        let terms: Vec<&Sort> = columns
+        let terms: Vec<&Sort> = self.sink.predicates()[predicate as usize]
+            .columns
             .iter()
             .filter(|sort| !matches!(sort, Sort::Value(_)))
             .collect();
-        let expected = shape.columns();
         let same =
-            terms.len() == expected.len() && terms.iter().zip(expected).all(|(x, y)| x.same(y));
+            terms.len() == columns.len() && terms.iter().zip(columns).all(|(x, y)| x.same(y));
         if !same {
             return error(format!(
                 "{name}'s columns are not a {} subject's",
@@ -718,16 +875,21 @@ impl<'a, S: Sink> Mapping<'a, S> {
         Ok(predicate)
     }
 
-    fn declare_types(&mut self, named: &[Arc<Named>]) -> Done<Vec<TypeId>> {
+    // `types` is keyed by the address of a `Named` the caller holds throughout.
+    fn declare_types(
+        &mut self,
+        named: &[Arc<Named>],
+        types: &mut HashMap<*const Named, TypeId>,
+    ) -> Done<Vec<TypeId>> {
         named
             .iter()
             .map(|named| {
-                if let Some(&id) = self.types.get(&Arc::as_ptr(named)) {
+                if let Some(&id) = types.get(&Arc::as_ptr(named)) {
                     return Ok(id);
                 }
-                let uses = deeper(|| self.declare_types(&named.uses))?;
+                let uses = deeper(|| self.declare_types(&named.uses, types))?;
                 let id = self.sink.declare_type(&named.name, &named.value, &uses)?;
-                self.types.insert(Arc::as_ptr(named), id);
+                types.insert(Arc::as_ptr(named), id);
                 Ok(id)
             })
             .collect()

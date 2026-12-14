@@ -33,6 +33,7 @@ pub fn count_by(
 ) -> Done<Box<dyn Items>> {
     let space = &run.engine.space;
     let values = run.engine.document.values();
+    let input_sorts = input.sorts.clone();
     let input = run.rows(input, work)?;
     run.keep(slot, Slot::Rows(input.clone()));
     let width = input.width;
@@ -54,14 +55,23 @@ pub fn count_by(
         let Some(key) = key else {
             return Ok(());
         };
-        let subject = &row[..width];
+        // Matched terms are of the variables' sorts, which may narrow the input's; read
+        // back as the input's, in the same order.
+        let subject = row[..width]
+            .iter()
+            .zip(&plan.vars[..width])
+            .zip(&input_sorts)
+            .map(|((&term, var), sort)| space.narrow(&var.sort, sort, term).expect("a wider sort"));
         let fresh = last_keyed.is_none_or(|at| {
             let at = at as usize * width;
-            keyed_subjects[at..at + width] != *subject
+            !keyed_subjects[at..at + width]
+                .iter()
+                .copied()
+                .eq(subject.clone())
         });
         if fresh {
             held.room(&mut keyed_subjects, width)?;
-            keyed_subjects.extend_from_slice(subject);
+            keyed_subjects.extend(subject);
             last_keyed = Some(last_keyed.map_or(0, |at| at + 1));
         }
         held.room(&mut keys, 1)?;
@@ -100,10 +110,6 @@ pub fn count_by(
         Ok(())
     })?;
     let len = groups.len() + usize::from(none > 0);
-    let input_sorts: Vec<VSort> = plan.vars[..width]
-        .iter()
-        .map(|var| var.sort.clone())
-        .collect();
     let counted = Counted {
         key_sort,
         input_sorts,

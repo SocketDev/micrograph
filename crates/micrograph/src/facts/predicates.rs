@@ -44,18 +44,30 @@ fn named_type(types: &Json, name: &str, place: &str) -> Result<Type, TypeError> 
     }))
 }
 
-fn context(subject: &str) -> Vec<Sort> {
+/// The fact model's names for built-in overlays it renames.
+pub(crate) const RENAMED: [(&str, &str); 2] =
+    [("declarations", "declaredAt"), ("producer", "generatedBy")];
+
+pub(crate) fn renamed(overlay: &str) -> &str {
+    RENAMED
+        .iter()
+        .find(|(name, _)| *name == overlay)
+        .map_or(overlay, |(_, predicate)| predicate)
+}
+
+/// The columns that place a fact about an overlay subject of kind `subject`.
+pub(crate) fn context(subject: &str) -> Option<&'static [Sort]> {
     use Sort::{Dependency, Group, Word, Workspace};
-    match subject {
-        "package" | "producerPackage" => vec![Word],
-        "producer" => vec![],
-        "workspace" => vec![Workspace],
-        "member" => vec![Workspace, Word],
-        "group" => vec![Workspace, Word, Group],
-        "use" => vec![Workspace, Word, Group, Dependency],
-        "memberDependency" => vec![Workspace, Word, Dependency],
-        _ => panic!("a built-in registry names subject {subject}"),
-    }
+    Some(match subject {
+        "package" | "producerPackage" => &[Word],
+        "producer" => &[],
+        "workspace" => &[Workspace],
+        "member" => &[Workspace, Word],
+        "group" => &[Workspace, Word, Group],
+        "use" => &[Workspace, Word, Group, Dependency],
+        "memberDependency" => &[Workspace, Word, Dependency],
+        _ => return None,
+    })
 }
 
 fn registered(text: &str) -> Vec<Predicate> {
@@ -77,13 +89,13 @@ fn registered(text: &str) -> Vec<Predicate> {
                     .and_then(Json::as_str)
                     .expect("a built-in's name and subject")
             };
-            let name = match text("name") {
-                "declarations" => "declaredAt",
-                "producer" => "generatedBy",
-                name => name,
-            };
+            let name = renamed(text("name"));
             let value = overlay.get("value").expect("a built-in's value type");
-            let mut columns = context(text("subject"));
+            let subject = text("subject");
+            let Some(context) = context(subject) else {
+                panic!("a built-in registry names subject {subject}");
+            };
+            let mut columns = context.to_vec();
             columns.push(Sort::Value(
                 value_type(value, &named, name, true).expect("a built-in type compiles"),
             ));
