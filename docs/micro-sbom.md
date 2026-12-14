@@ -30,7 +30,7 @@ MicroSBOM is a spec of graphs as facts. It declares sorts of terms and the predi
 
 ## 1. Model
 
-- A document is a set of ground facts: existential and conjunctive, no negation. Adding a fact never makes a fact false; no set of facts is inconsistent. Every stated fact is true, two that contradict each other included.
+- A document is a conjunction of facts, with no negation. Words and values are constants; a node is existential: it stands for what its identifying facts describe (§5). Adding a fact never makes a fact false; no set of facts is inconsistent. Every stated fact is true, two that contradict each other included.
 - **Terms** are words, nodes and values. A fact refers only to terms. Words and nodes are written before every fact (§3), so no fact refers forward and no record loops through another.
 - **Facts have no identity, order or position.** A relation is a set; two equal facts are one. Order, where a producer states one, is a predicate of its own.
 - **Identifying facts** are document-wide, in `define`; every other fact belongs to one graph. A graph is a producer: its facts and nothing else. Composition is union (§6).
