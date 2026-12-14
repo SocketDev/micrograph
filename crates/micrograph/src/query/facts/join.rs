@@ -6,9 +6,8 @@ use crate::facts::Value;
 use crate::query::facts::eval::Run;
 use crate::query::facts::holds;
 use crate::query::facts::index::{GRAPH, Index, Table, facts, is_identity, natural};
-use crate::query::facts::plan::{Atom, Known, MatchPlan, TestPlan, VSort};
+use crate::query::facts::plan::{Atom, MatchPlan, TestPlan, VSort};
 use crate::query::facts::rows::{Rows, sort_rows, sort_tails};
-use crate::query::facts::space::Space;
 use crate::query::facts::stored::Facts;
 use crate::query::facts::walk::WalkLists;
 use crate::query::predicate::Resolved;
@@ -46,7 +45,6 @@ enum Access<'a> {
         reflexive: bool,
         below: u32,
         first: u32,
-        sort: VSort,
         walks: Vec<Arc<WalkLists>>,
     },
 }
@@ -93,18 +91,8 @@ struct Join<'a, 'r> {
 pub fn matched(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Rows> {
     let mut rows: Vec<(usize, Arc<Rows>)> = Vec::new();
     for (at, atom) in plan.atoms.iter().enumerate() {
-        if let Atom::Rows { rows: query, slots } = atom {
-            let found = run.rows(query, work)?;
-            let to: Vec<VSort> = slots
-                .iter()
-                .zip(&query.sorts)
-                .map(|(slot, sort)| slot.map_or(sort, |var| &plan.vars[var].sort).clone())
-                .collect();
-            let found = match query.sorts.iter().zip(&to).all(|(from, to)| from.same(to)) {
-                true => found,
-                false => Arc::new(narrowed(run, &found, &query.sorts, &to, work)?),
-            };
-            rows.push((at, found));
+        if let Atom::Rows { rows: query, .. } = atom {
+            rows.push((at, run.rows(query, work)?));
         }
     }
     let unmet = plan.atoms.iter().enumerate().any(|(at, atom)| match atom {
@@ -143,7 +131,6 @@ pub fn matched(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Rows> {
     for (at, atom) in plan.atoms.iter().enumerate() {
         specs.push(access_spec(
             run,
-            plan,
             atom,
             at,
             &level_of,
@@ -323,7 +310,6 @@ impl Spec {
                 reflexive,
                 below: run.engine.space.below(&sort),
                 first: run.engine.space.first(&sort),
-                sort,
                 walks,
             },
         }
@@ -343,7 +329,6 @@ impl Access<'_> {
 #[allow(clippy::too_many_arguments)]
 fn access_spec(
     run: &Run,
-    plan: &MatchPlan,
     atom: &Atom,
     at: usize,
     level_of: &[usize],
@@ -381,11 +366,10 @@ fn access_spec(
         } => {
             let (vars, columns, equal) = layout(slots, *graph);
             let known = &engine.catalog.predicates[*predicate];
-            let narrow = narrowing(plan, known, slots, |_| true);
-            let kept = match natural(known, &columns, &equal) && narrow.is_empty() {
+            let kept = match natural(known, &columns, &equal) {
                 true => None,
                 false => {
-                    indexes.push(engine.index(*predicate, &columns, &equal, &narrow, work)?);
+                    indexes.push(engine.index(*predicate, &columns, &equal, work)?);
                     Some(indexes.len() - 1)
                 }
             };
@@ -430,11 +414,11 @@ fn access_spec(
             let forward = match natural(known, &[0, 1], &[]) {
                 true => None,
                 false => {
-                    indexes.push(engine.index(*predicate, &[0, 1], &[], &[], work)?);
+                    indexes.push(engine.index(*predicate, &[0, 1], &[], work)?);
                     Some(indexes.len() - 1)
                 }
             };
-            indexes.push(engine.index(*predicate, &[1, 0], &[], &[], work)?);
+            indexes.push(engine.index(*predicate, &[1, 0], &[], work)?);
             let mut walks = Vec::new();
             for (walk, known) in engine.catalog.walks.iter().enumerate() {
                 if known.step == *predicate && engine.flags_any(walk) {
@@ -453,60 +437,6 @@ fn access_spec(
                 walks,
             }
         }
-    })
-}
-
-/// The columns a variable reads as a narrower sort than the column's: a union met with
-/// another sort.
-fn narrowing(
-    plan: &MatchPlan,
-    known: &Known,
-    slots: &[Option<usize>],
-    of: impl Fn(u32) -> bool,
-) -> Vec<(u32, VSort)> {
-    slots
-        .iter()
-        .zip(&known.columns)
-        .enumerate()
-        .filter_map(|(column, (slot, sort))| {
-            let var = &plan.vars[(*slot)?].sort;
-            (of(column as u32) && !var.same(sort)).then(|| (column as u32, var.clone()))
-        })
-        .collect()
-}
-
-/// `rows` with each column read as `to`'s sort from `from`'s, without the rows holding a
-/// term the narrower sort does not.
-pub fn narrowed(
-    run: &Run,
-    rows: &Rows,
-    from: &[VSort],
-    to: &[VSort],
-    work: &mut Work,
-) -> Done<Rows> {
-    let space = &run.engine.space;
-    let mut held = work.ticket();
-    let mut data = Vec::new();
-    rows.each(work, &mut |row| {
-        let start = data.len();
-        held.room(&mut data, row.len())?;
-        for ((&term, from), to) in row.iter().zip(from).zip(to) {
-            match space.narrow(from, to, term) {
-                Some(term) => data.push(term),
-                None => {
-                    data.truncate(start);
-                    return Ok(());
-                }
-            }
-        }
-        Ok(())
-    })?;
-    // n·k + j keeps the order of terms in any sort that holds them, so rows stay sorted.
-    Ok(Rows {
-        width: rows.width,
-        data,
-        tails: None,
-        _held: held,
     })
 }
 
@@ -715,7 +645,6 @@ impl Join<'_, '_> {
                 reflexive,
                 below,
                 first,
-                sort,
                 ..
             } = &self.accesses[atom]
             else {
@@ -733,21 +662,7 @@ impl Join<'_, '_> {
                         below: *below,
                         first: *first,
                     };
-                    let sorts = Sorts {
-                        space: &self.run.engine.space,
-                        of: sort,
-                        from: &self.plan.vars[var].sort,
-                        to: &self.plan.vars[var].sort,
-                    };
-                    let set = closure_as(
-                        table,
-                        term,
-                        reach,
-                        sorts,
-                        &mut self.visited,
-                        &mut self.kept,
-                        work,
-                    )?;
+                    let set = closure(table, term, reach, &mut self.visited, &mut self.kept, work)?;
                     self.kept.room(&mut self.sets, 1)?;
                     self.sets.insert((atom, term), set.clone());
                     set
@@ -797,16 +712,11 @@ impl Join<'_, '_> {
                 reflexive,
                 below,
                 first,
-                sort,
                 ..
             } => {
-                let (start, table, other) = match (var == *to, var == *from) {
-                    (true, _) if self.level_of[*from] < self.level_of[*to] => {
-                        (bound[*from], table, *from)
-                    }
-                    (_, true) if self.level_of[*to] < self.level_of[*from] => {
-                        (bound[*to], back, *to)
-                    }
+                let (start, table) = match (var == *to, var == *from) {
+                    (true, _) if self.level_of[*from] < self.level_of[*to] => (bound[*from], table),
+                    (_, true) if self.level_of[*to] < self.level_of[*from] => (bound[*to], back),
                     _ => return Ok(None),
                 };
                 if let Some(set) = self.sets.get(&(atom, start)) {
@@ -818,21 +728,7 @@ impl Join<'_, '_> {
                     below: *below,
                     first: *first,
                 };
-                let sorts = Sorts {
-                    space: &self.run.engine.space,
-                    of: sort,
-                    from: &self.plan.vars[other].sort,
-                    to: &self.plan.vars[var].sort,
-                };
-                let set = closure_as(
-                    table,
-                    start,
-                    reach,
-                    sorts,
-                    &mut self.visited,
-                    &mut self.kept,
-                    work,
-                )?;
+                let set = closure(table, start, reach, &mut self.visited, &mut self.kept, work)?;
                 self.kept.room(&mut self.sets, 1)?;
                 self.sets.insert((atom, start), set.clone());
                 Some(set)
@@ -985,14 +881,7 @@ impl Join<'_, '_> {
                 }
             }
             Driver::Every(first, below) => {
-                let union = match &self.plan.vars[var].sort {
-                    sort @ VSort::Union(_) => Some(sort),
-                    _ => None,
-                };
                 for term in first..below {
-                    if union.is_some_and(|sort| !self.run.engine.space.holds(sort, term)) {
-                        continue;
-                    }
                     found |= each(self, term, work)?;
                     if found && existential {
                         return Ok(true);
@@ -1058,43 +947,6 @@ struct Reach {
     reflexive: bool,
     below: u32,
     first: u32,
-}
-
-// A closure's terms, of sort `of`, read from a term of `from`'s sort as terms of `to`'s.
-struct Sorts<'s> {
-    space: &'s Space,
-    of: &'s VSort,
-    from: &'s VSort,
-    to: &'s VSort,
-}
-
-fn closure_as(
-    table: &Table,
-    start: u32,
-    reach: Reach,
-    sorts: Sorts,
-    visited: &mut Vec<u64>,
-    kept: &mut Ticket,
-    work: &mut Work,
-) -> Done<HybridSet> {
-    let Sorts {
-        space,
-        of,
-        from,
-        to,
-    } = sorts;
-    let Some(start) = space.narrow(from, of, start) else {
-        return HybridSet::below([], space.below(to), work);
-    };
-    let set = closure(table, start, reach, visited, kept, work)?;
-    if to.same(of) {
-        return Ok(set);
-    }
-    let mut held = work.ticket();
-    let mut terms = Vec::new();
-    held.room(&mut terms, set.len() as usize)?;
-    terms.extend(set.iter().filter_map(|term| space.narrow(of, to, term)));
-    HybridSet::below(terms, space.below(to), work)
 }
 
 /// The terms reached from `start` by 1 to `depth` rows of `table` (0 to `depth` with
@@ -1215,9 +1067,7 @@ fn read_open_lists(
             });
             lists.push(match (atom, rows_of, words) {
                 (Atom::Fact { predicate, .. }, _, Some((word, words))) => {
-                    let known = &engine.catalog.predicates[*predicate];
-                    let narrow = narrowing(plan, known, slots, |at| at == word || at == column);
-                    let index = engine.index(*predicate, &[word, column], &[], &narrow, work)?;
+                    let index = engine.index(*predicate, &[word, column], &[], work)?;
                     let table = Table::Rows(&index.data, 2);
                     let mut held = work.ticket();
                     let mut terms = Vec::new();
@@ -1232,9 +1082,7 @@ fn read_open_lists(
                     Allowed::Terms { terms, _held: held }
                 }
                 (Atom::Fact { predicate, .. }, _, None) => {
-                    let known = &engine.catalog.predicates[*predicate];
-                    let narrow = narrowing(plan, known, slots, |at| at == column);
-                    Allowed::Index(engine.index(*predicate, &[column], &[], &narrow, work)?)
+                    Allowed::Index(engine.index(*predicate, &[column], &[], work)?)
                 }
                 (_, Some((_, rows)), _) => Allowed::Rows(project(rows, &[column], &[], work)?),
                 _ => continue,

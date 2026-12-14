@@ -534,11 +534,10 @@ impl FactSpec {
                 return Ok(None);
             };
             let at = self.named(name, role, written)?;
-            let group = self.term_sort("group");
             let fits = match self.predicates[at].columns.as_slice() {
                 [Column::Term(union)] => union
                     .iter()
-                    .all(|&sort| sort == TermSort::Sort(node) || Some(sort) == group),
+                    .any(|sort| *sort == TermSort::Sort(node) || *sort == TermSort::Sort(from)),
                 _ => false,
             };
             match fits {

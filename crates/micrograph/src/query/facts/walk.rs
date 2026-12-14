@@ -152,14 +152,9 @@ impl WalkLists {
                 work.steps(facts.len())?;
                 let column = &document.predicates()[predicate as usize].columns[0];
                 for raw in facts.column(0).iter() {
-                    // A union numbers a group within groups, a group column as a node.
-                    let node = match column {
-                        Sort::Union(_) => match column.split(raw) {
-                            (Sort::Group, group) => nodes + group,
-                            (Sort::Dependency, dependency) => dependency,
-                            _ => unreachable!("a flag holds dependencies or groups"),
-                        },
-                        _ => raw,
+                    let node = match column.split(raw) {
+                        (Sort::Group, group) => nodes + group,
+                        (_, dependency) => dependency,
                     };
                     let Some(position) =
                         Self::position_of(nodes, sources, source_base, node, !stated_roots)

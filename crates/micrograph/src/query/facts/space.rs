@@ -88,77 +88,11 @@ impl Space {
         match sort {
             VSort::Workspace => self.workspace_starts[graph] + raw,
             VSort::Value(_) => self.value_rank.get(raw as usize).copied().unwrap_or(raw),
-            VSort::Union(union) => {
-                let (sort, number) = union.split(u128::from(raw));
-                let number = match sort {
-                    Sort::Workspace => self.workspace_starts[graph] + number as u32,
-                    _ => number as u32,
-                };
-                Self::joined(*union, sort, number)
-            }
+            VSort::Node => match Sort::Union(Union::NODE).split(raw) {
+                (Sort::Group, group) => self.dependencies + group,
+                (_, dependency) => dependency,
+            },
             _ => raw,
-        }
-    }
-
-    // A union's term is `n·k + j`, `n` its number in its own sort as answers write it
-    // (a workspace's across graphs), so a union's terms ascend as they are written.
-    fn joined(union: Union, sort: &Sort, number: u32) -> u32 {
-        u32::try_from(
-            union
-                .join(sort, u128::from(number))
-                .expect("a sort of the union"),
-        )
-        .expect("a union term below 2^32")
-    }
-
-    /// Term `term` of sort `from` as a term of `to`, if it is one.
-    pub fn narrow(&self, from: &VSort, to: &VSort, term: u32) -> Option<u32> {
-        if from.same(to) {
-            return Some(term);
-        }
-        let (sort, number) = match from {
-            VSort::Union(union) => {
-                let (sort, number) = union.split(u128::from(term));
-                (sort, number as u32)
-            }
-            single => (single.term_sort()?, term - self.first(single)),
-        };
-        match to {
-            VSort::Union(union) => u32::try_from(union.join(sort, u128::from(number))?).ok(),
-            single => single
-                .term_sort()
-                .filter(|known| known.same(sort))
-                .map(|_| number + self.first(single)),
-        }
-    }
-
-    /// Whether every term of `union` has a number below 2^32.
-    pub fn numbers(&self, union: Union) -> bool {
-        union.sorts().all(|sort| {
-            union
-                .join(sort, u128::from(self.count(sort)))
-                .is_some_and(|past| past <= u128::from(u32::MAX))
-        })
-    }
-
-    /// Whether `term` names a term of `sort`; a union's numbers have gaps.
-    pub fn holds(&self, sort: &VSort, term: u32) -> bool {
-        match sort {
-            VSort::Union(union) => {
-                let (sort, number) = union.split(u128::from(term));
-                number < u128::from(self.count(sort))
-            }
-            _ => term >= self.first(sort) && term < self.below(sort),
-        }
-    }
-
-    fn count(&self, sort: &Sort) -> u32 {
-        match sort {
-            Sort::Word => self.words,
-            Sort::Dependency => self.dependencies,
-            Sort::Group => self.groups,
-            Sort::Workspace => *self.workspace_starts.last().unwrap_or(&0),
-            Sort::Union(_) | Sort::Value(_) => unreachable!("a term sort"),
         }
     }
 
@@ -171,12 +105,7 @@ impl Space {
         match sort {
             VSort::Word => self.words,
             VSort::Dependency => self.dependencies,
-            VSort::Group => self.dependencies + self.groups,
-            VSort::Union(union) => union
-                .sorts()
-                .map(|sort| Self::joined(*union, sort, self.count(sort)))
-                .max()
-                .unwrap_or(0),
+            VSort::Group | VSort::Node => self.dependencies + self.groups,
             VSort::Workspace => *self.workspace_starts.last().unwrap_or(&0),
             VSort::Graph => self.workspace_starts.len().saturating_sub(1) as u32,
             VSort::Value(_) => self.values,
