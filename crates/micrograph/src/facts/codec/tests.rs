@@ -562,6 +562,22 @@ fn integers_are_exact_whatever_their_size() {
 }
 
 #[test]
+fn malformed_texts_are_refused_before_marking_integers() {
+    for text in [
+        r#"{"v":["abc"#,
+        r#"{"v":["abc\"#,
+        r#"{"v":"\"#,
+        "]",
+        "}{",
+        r#"{"g":[18446744073709551617]]}"#,
+        r#"{"g":[18446744073709551617,"x"#,
+        r#"{"g":[1]}]"#,
+    ] {
+        assert!(read_text(text).is_err(), "{text}");
+    }
+}
+
+#[test]
 fn hostile_numbers_are_refused_or_cost_their_size() {
     let head = r#"{"spec":"micro-sbom","version":1,"w":["a","a","b"],"f":{"p":"#;
     assert!(

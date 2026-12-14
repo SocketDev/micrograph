@@ -788,7 +788,8 @@ fn sort_rows<const W: usize>(rows: &mut [[u32; W]]) {
 }
 
 /// `text` with each integer of `v`, `f` and `g` that 64 bits do not hold
-/// written as a string after `EXACT`, so it reads exactly.
+/// written as a string after `EXACT`, so it reads exactly. Never fails:
+/// malformed text is left for the parser to refuse.
 fn mark_exact(text: &str) -> Cow<'_, str> {
     let bytes = text.as_bytes();
     let mut marked: Option<String> = None;
@@ -799,8 +800,11 @@ fn mark_exact(text: &str) -> Cow<'_, str> {
             b'"' => {
                 let start = at + 1;
                 at = start;
-                while bytes[at] != b'"' {
+                while at < bytes.len() && bytes[at] != b'"' {
                     at += if bytes[at] == b'\\' { 2 } else { 1 };
+                }
+                if at >= bytes.len() {
+                    return Cow::Borrowed(text);
                 }
                 last = start..at;
                 at += 1;
@@ -810,7 +814,10 @@ fn mark_exact(text: &str) -> Cow<'_, str> {
                 at += 1;
             }
             b'}' | b']' => {
-                depth -= 1;
+                let Some(outer) = depth.checked_sub(1) else {
+                    return Cow::Borrowed(text);
+                };
+                depth = outer;
                 at += 1;
             }
             b':' if depth == 1 => {
