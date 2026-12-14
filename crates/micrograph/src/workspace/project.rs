@@ -82,6 +82,24 @@ fn project_in<'d>(
         .collect()
 }
 
+/// §7's projection of each workspace of `graph`, given to `each` in turn.
+pub fn project_each<'d, T>(
+    doc: &'d Document,
+    graph: u32,
+    work: &mut Work,
+    mut each: impl FnMut(Projection<'d>, &mut Work) -> Done<T>,
+) -> Done<Vec<T>> {
+    let defined = Defined::of(doc, false, work)?;
+    let mut expand = |relation: Relation<'_>, fact: &mut Fact<'_>| doc.each_fact(relation, fact);
+    let facts = graph_facts(doc, &mut expand, graph)?;
+    (0..facts.workspaces)
+        .map(|workspace| {
+            let projection = project_workspace_in(&defined, &facts, graph, workspace, work)?;
+            each(projection, work)
+        })
+        .collect()
+}
+
 pub fn project_workspace<'d>(
     doc: &'d Document,
     graph: u32,

@@ -361,7 +361,7 @@ What a CycloneDX JSON BOM states beyond the core, in a registry of its own (`CYC
 
 #### Export
 
-A graph of facts gives one CycloneDX 1.6 BOM per workspace, its projection (§7). 1.7 changes only the wording of what it writes. Wording quoted is the 1.6 JSON schema's (`bom-1.6.schema.json`, CycloneDX specification tag 1.6.2).
+A graph of facts gives one CycloneDX 1.6 BOM per workspace, its projection (§7). Over a store, which predates the fact model, `exportCycloneDX` writes a producer `addCycloneDX` read as `writeCycloneDX` does, and any other as below. 1.7 changes only the wording of what it writes. Wording quoted is the 1.6 JSON schema's (`bom-1.6.schema.json`, CycloneDX specification tag 1.6.2).
 
 | MicroSBOM | CycloneDX | Schema |
 |---|---|---|

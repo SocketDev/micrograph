@@ -4,7 +4,7 @@ use crate::facts::predicates as built_in;
 use crate::facts::{Document, Value, WorkspaceId};
 use crate::util::js::compare_code_units;
 use crate::work::{Done, Fail, Work, error};
-use crate::workspace::{Completeness, Projection, RecordOf, project};
+use crate::workspace::{Completeness, Projection, RecordOf, project_each};
 
 // "SHOULD not start with the BOM-Link intro 'urn:cdx:'" (bom-1.6 refType).
 const BOM_LINK: &str = "urn:cdx:";
@@ -58,10 +58,9 @@ pub fn export<'d>(doc: &'d Document, graph: u32, work: &mut Work) -> Done<Vec<Bo
         );
     }
     let tools = tools_of(doc, graph)?;
-    project(doc, graph, work)?
-        .into_iter()
-        .map(|projection| bom_of(doc, projection, &tools, work))
-        .collect()
+    project_each(doc, graph, work, |projection, work| {
+        bom_of(doc, projection, &tools, work)
+    })
 }
 
 fn refuse<T>(rule: &str, message: String) -> Done<T> {
@@ -116,7 +115,11 @@ fn bom_of<'d>(
         RecordOf::Package(word) | RecordOf::Member(word) => words.get(word),
     };
     let records = projection.records;
-    work.steps(records.len() + 1)?;
+    let edges: usize = records
+        .iter()
+        .map(|record| record.depends_on.as_ref().map_or(0, Vec::len))
+        .sum();
+    work.steps(records.len() * (projection.roots.len() + 1) + edges + 1)?;
     // The member a BOM without `metadata.component` is read as.
     let stand_in = projection.roots.iter().copied().find(|&root| {
         matches!(root, RecordOf::Member(key) if words.get(key).is_empty())
