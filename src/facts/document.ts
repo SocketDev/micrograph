@@ -1,5 +1,6 @@
 import { engine } from '../engine/engine.js'
-import { GraphRecordError, engineError } from '../graph/graph-errors.js'
+import { graphTextBytes } from '../graph/graph-builder.js'
+import { GraphRecordError, engineCall, engineCallNow, engineError } from '../graph/graph-errors.js'
 
 import type { NativeFactDocument } from '../query/graph-query-native.js'
 import type { MicroSBOMNamedTypeDeclaration, MicroSBOMPredicateDeclaration } from './builder.js'
@@ -54,9 +55,10 @@ export class MicroSBOMDocument {
 
   /** Its micrograph text (§3), in pieces of at most `size` bytes. */
   async *pieces(size = PIECE): AsyncGenerator<Uint8Array> {
-    const text = this.native.text(size)
+    const text = engineCallNow(() => this.native.text(size))
+    const next = () => engineCall(() => text.next())
     try {
-      for (let piece = await text.next(); piece !== null; piece = await text.next()) {
+      for (let piece = await next(); piece !== null; piece = await next()) {
         yield piece
       }
     } finally {
@@ -77,13 +79,13 @@ export async function exportMicroSBOM(document: MicroSBOMDocument): Promise<stri
 
 /** The document a micrograph's text (§3) states. */
 export async function importMicroSBOM(text: string | Uint8Array): Promise<MicroSBOMDocument> {
-  const bytes = typeof text === 'string' ? new TextEncoder().encode(text) : text
-  return new MicroSBOMDocument(await engine().readFactDocument(bytes))
+  const bytes = graphTextBytes(text)
+  return new MicroSBOMDocument(await engineCall(() => engine().readFactDocument(bytes)))
 }
 
 /** The document stating every fact `documents` state (§6). */
 export async function composeMicroSBOM(documents: readonly MicroSBOMDocument[]): Promise<MicroSBOMDocument> {
-  return new MicroSBOMDocument(await engine().composeFactDocuments(documents.map((document) => document.native)))
+  return new MicroSBOMDocument(await engineCall(() => engine().composeFactDocuments(documents.map((document) => document.native))))
 }
 
 /** The workspaces of `document` whose dependencies are not in lockfile form (W13); costs the size of every group's tree. */
