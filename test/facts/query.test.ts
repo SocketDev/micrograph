@@ -245,6 +245,16 @@ describe('typed fact queries', () => {
       return [k]
     })
     await expect(engine.run(at)).rejects.toThrow('eq takes JSON values')
+    const onDate = eq(new Date(0).toJSON())
+    Object.assign(onDate.json, { value: new Date(0) })
+    const dated = q.match(($, test) => {
+      const [, k, , value] = $.declaredAt()
+      test(value, field('file', onDate))
+      return [k]
+    })
+    await expect(engine.run(dated)).rejects.toThrow('eq takes JSON values')
+    const nan = { maxDepth: Number.NaN, maxNodes: 4096, maxParamValues: 1 }
+    await expect(engine.run(q.terms('dependency'), { limits: nan })).rejects.toThrow('The depth limit is no number')
     engine.close()
   })
 
