@@ -535,8 +535,12 @@ export class FactExpr<K extends FactKind, T, B extends FactBinding = 'bindable'>
 /** Variables of a row's columns, in order. */
 export type FactColumns = readonly FactVar<FactSort>[]
 
-/** The sorts of variables `V`. */
-export type FactSorts<V> = { readonly [K in keyof V]: V[K] extends FactVar<infer S> ? S : never }
+/** The sorts of variables `V`, position by position, as a stated fact's tuple and its `graph` is no tuple to map or infer from. */
+export type FactSorts<V> = V extends readonly unknown[] ? (number extends V['length'] ? readonly SortOf<V[number]>[] : SortsFrom<V>) : never
+
+type SortsFrom<V extends readonly unknown[], S extends readonly unknown[] = readonly []> = S['length'] extends V['length']
+  ? S
+  : SortsFrom<V, readonly [...S, SortOf<V[S['length']]>]>
 
 type SortOf<V> = V extends FactVar<infer S> ? S : never
 

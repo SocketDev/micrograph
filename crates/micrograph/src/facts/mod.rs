@@ -12,6 +12,7 @@ mod tests;
 mod value;
 
 pub use build::{BNode, BWord, Builder, GraphBuilder, Numbering, Term};
+pub(crate) use codec::column_json;
 pub use column::Column;
 pub use compose::compose;
 pub use cover::Universe;

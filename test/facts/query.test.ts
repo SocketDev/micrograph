@@ -347,7 +347,7 @@ describe('typed fact queries', () => {
     expect(items(advisories)).toEqual([[{ id: 'EX-1', severity: 'high' }]])
     expect(items(pairs)).toEqual([['pinned-by', 3]])
     engine.close()
-    const spec = await factEngine(document)
+    const spec = await factEngine(document, { predicates: {} })
     await expect(spec.run(remote)).rejects.toThrow(/example\.registry/)
     spec.close()
   })

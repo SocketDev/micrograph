@@ -6,7 +6,8 @@ import { microSBOMBuilder, microSBOMQueries } from '@socketsecurity/micrograph/m
 import { DECLARATIONS, builder, queries } from '../test/helpers/example-facts.generated.js'
 
 import type { MicroSBOMDocument } from '@socketsecurity/micrograph/fact-document'
-import type { FactRow } from '@socketsecurity/micrograph/fact-query'
+import type { FactEngine, FactItem, FactResult, FactRunArgs, FactRunnable, FactUnparamed } from '@socketsecurity/micrograph/fact-engine'
+import type { FactRow, FactTerm } from '@socketsecurity/micrograph/fact-query'
 
 const q = microSBOMQueries()
 const client = queries()
@@ -113,10 +114,10 @@ const row: FactRow<readonly ['workspace', 'word']> = [0, 0] // error TS2322
 
 export async function runs(document: MicroSBOMDocument): Promise<void> {
   const engine = await factEngine(document)
-  await engine.run(ids) // error TS2554
-  await engine.run(ids, { params: { other: ['x'] } }) // error TS2353
-  await engine.run(q.paths('group', q.terms('group'), dependencies)) // error TS2554
-  await engine.run(members, { params: { ids: ['x'] } }) // error TS2322
+  await engine.run(ids) // error TS2345
+  await engine.run(ids, { params: { other: ['x'] } }) // error TS2769
+  await engine.run(q.paths('group', q.terms('group'), dependencies)) // error TS2345
+  await engine.run(members, { params: { ids: ['x'] } }) // error TS2769
   return row.length === 3 ? undefined : undefined
 }
 
@@ -140,4 +141,22 @@ export function states(): void {
   b.state.definedAt(producer.terms(workspace, 'app'), { file: 'pom.xml' }) // error TS2345
   b.state('definedAt', app, { file: 'pom.xml' }) // error TS2349
   new MicroSBOMBuilder(DECLARATIONS, DECLARATIONS, (state) => state) // error TS2740
+}
+
+export async function stated(engine: FactEngine): Promise<readonly (readonly [FactTerm<'graph'>, FactTerm<'workspace'>, FactTerm<'word'>])[]> {
+  const result = await engine.run(q.match(($) => $.member()))
+  return result.status === 'ok' ? result.items : []
+}
+
+export async function every<Q extends FactUnparamed>(engine: FactEngine, query: Q): Promise<readonly FactItem<Q>[]> {
+  const result = await engine.run(query)
+  return result.status === 'ok' ? result.items : []
+}
+
+export async function passed<Q extends FactRunnable>(engine: FactEngine, query: Q, ...options: FactRunArgs<Q>): Promise<FactResult<FactItem<Q>>> {
+  return engine.run(query, ...options)
+}
+
+export async function unpassed<Q extends FactRunnable>(engine: FactEngine, query: Q): Promise<FactResult<FactItem<Q>>> {
+  return engine.run(query) // error TS2769
 }

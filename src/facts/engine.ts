@@ -4,7 +4,12 @@ import { isJsonValue } from '../util/canonical-json.js'
 import type { NativeFactEngine } from '../query/graph-query-native.js'
 import type { MicroSBOMDocument } from './document.js'
 import type { MicroSBOMDeclarations } from './builder.js'
-import type { FactAnyRows, FactDecode, FactFlagged, FactItem, FactParamsOf, FactRunnable, FactVar } from './query.js'
+import type { FactAnyRows, FactBinding, FactDecode, FactExpr, FactFlagged, FactItem, FactParamsOf, FactRunnable, FactVar } from './query.js'
+
+export type { FactItem, FactParamsOf, FactRunnable } from './query.js'
+
+/** A query that declares no params. */
+export type FactUnparamed = FactExpr<'rows' | 'answer', unknown, FactBinding>
 
 /** The host's limits on a query's nesting, nodes and param values (C6). */
 export type FactQueryLimits = { readonly maxDepth: number; readonly maxNodes: number; readonly maxParamValues: number }
@@ -134,16 +139,18 @@ export class FactEngine {
   }
 
   /** The answer in chunks (§6), each written as it is read; closing the stream early releases the answer. */
-  stream<Q extends FactRunnable>(query: Q, ...options: OptionsFor<Q, FactStreamOptions<Q>>): AsyncGenerator<FactChunk<FactItem<Q>>, void, undefined> {
-    const [given] = options
-    return this.#chunks(query, given ?? {})
+  stream<Q extends FactUnparamed>(query: Q, options?: FactStreamOptions<FactUnparamed>): AsyncGenerator<FactChunk<FactItem<Q>>, void, undefined>
+  stream<Q extends FactRunnable>(query: Q, ...options: FactStreamArgs<Q>): AsyncGenerator<FactChunk<FactItem<Q>>, void, undefined>
+  stream<Q extends FactRunnable>(query: Q, options?: FactStreamOptions<Q> | FactStreamOptions<FactUnparamed>): AsyncGenerator<FactChunk<FactItem<Q>>, void, undefined> {
+    return this.#chunks(query, options ?? {})
   }
 
   /** The whole answer. */
-  async run<Q extends FactRunnable>(query: Q, ...options: OptionsFor<Q, FactRunOptions<Q>>): Promise<FactResult<FactItem<Q>>> {
-    const [given] = options
+  async run<Q extends FactUnparamed>(query: Q, options?: FactRunOptions<FactUnparamed>): Promise<FactResult<FactItem<Q>>>
+  async run<Q extends FactRunnable>(query: Q, ...options: FactRunArgs<Q>): Promise<FactResult<FactItem<Q>>>
+  async run<Q extends FactRunnable>(query: Q, options?: FactRunOptions<Q> | FactRunOptions<FactUnparamed>): Promise<FactResult<FactItem<Q>>> {
     const items: FactItem<Q>[] = []
-    for await (const chunk of this.#chunks<FactItem<Q>>(query, given ?? {})) {
+    for await (const chunk of this.#chunks<FactItem<Q>>(query, options ?? {})) {
       if (chunk.chunk === 'items') {
         items.push(...chunk.value.items)
       } else if (chunk.status === 'ok') {
@@ -174,15 +181,20 @@ export class FactEngine {
 
 type OptionsFor<Q, O> = FactParamsOf<Q> extends undefined ? [options?: O] : [options: O]
 
+/** A run's options after its query, required where the query declares params: what a helper over runs of any `Q` takes and passes on. */
+export type FactRunArgs<Q> = OptionsFor<Q, FactRunOptions<Q>>
+
+export type FactStreamArgs<Q> = OptionsFor<Q, FactStreamOptions<Q>>
+
 /**
- * `document`'s fact query engine, over MicroSBOM's predicates and those `predicates` declares;
- * `marks`, dependencies the host could not resolve, count as unresolved (§7).
+ * `document`'s fact query engine, over MicroSBOM's predicates and those `predicates` declares,
+ * by default those `document` declares; `marks`, dependencies the host could not resolve, count as unresolved (§7).
  */
 export async function factEngine(
   document: MicroSBOMDocument,
   options: { readonly predicates?: MicroSBOMDeclarations; readonly marks?: FactAnyRows<readonly [FactVar<'dependency'>]> } = {},
 ): Promise<FactEngine> {
   const marks = options.marks === undefined ? undefined : written(options.marks.json)
-  const predicates = JSON.stringify(Object.entries(options.predicates ?? {}))
+  const predicates = options.predicates && JSON.stringify(Object.entries(options.predicates))
   return new FactEngine(await engine().factEngineOf(document.native, predicates, marks), document.native.workspaces())
 }
