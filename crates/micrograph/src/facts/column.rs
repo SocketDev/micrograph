@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-const BLOCK: usize = 64;
+pub(crate) const BLOCK: usize = 64;
 
 /// Numbers in blocks of 64, each held as its least number and the fewest
 /// bits that hold every other number's distance above it.
@@ -27,15 +27,19 @@ pub(crate) struct Packer {
 impl Packer {
     pub fn push(&mut self, number: u32) {
         self.block.push(number);
-        self.len += 1;
         if self.block.len() == BLOCK {
-            self.seal();
+            let block = std::mem::take(&mut self.block);
+            self.seal(&block);
+            self.block = block;
+            self.block.clear();
         }
     }
 
-    fn seal(&mut self) {
-        let low = self.block.iter().copied().min().unwrap_or(0);
-        let high = self.block.iter().copied().max().unwrap_or(0);
+    /// `block` holds `BLOCK` numbers, or is the last.
+    pub fn seal(&mut self, block: &[u32]) {
+        self.len += block.len();
+        let low = block.iter().copied().min().unwrap_or(0);
+        let high = block.iter().copied().max().unwrap_or(0);
         let width = (32 - (high - low).leading_zeros()) as usize;
         let start = self.bits.len();
         self.bases.push(low);
@@ -43,10 +47,10 @@ impl Packer {
         self.starts
             .push(u32::try_from(start).expect("a column within 2^32 words"));
         self.bits
-            .resize(start + (self.block.len() * width).div_ceil(64), 0);
+            .resize(start + (block.len() * width).div_ceil(64), 0);
         if width > 0 {
             let bits = &mut self.bits[start..];
-            for (row, &number) in self.block.iter().enumerate() {
+            for (row, &number) in block.iter().enumerate() {
                 let value = u64::from(number - low);
                 let bit = row * width;
                 bits[bit / 64] |= value << (bit % 64);
@@ -55,12 +59,12 @@ impl Packer {
                 }
             }
         }
-        self.block.clear();
     }
 
     pub fn finish(mut self) -> Packed {
         if !self.block.is_empty() {
-            self.seal();
+            let block = std::mem::take(&mut self.block);
+            self.seal(&block);
         }
         Packed {
             len: self.len,
@@ -70,6 +74,16 @@ impl Packer {
             bits: self.bits.into(),
         }
     }
+}
+
+#[inline(always)]
+fn read(bits: &[u64], bit: usize, width: usize) -> u32 {
+    let (word, shift) = (bit / 64, bit % 64);
+    let mut value = bits[word] >> shift;
+    if shift + width > 64 {
+        value |= bits[word + 1] << (64 - shift);
+    }
+    (value & ((1u64 << width) - 1)) as u32
 }
 
 impl Packed {
@@ -91,15 +105,9 @@ impl Packed {
             return self.bases[block];
         }
         let bit = self.starts[block] as usize * 64 + (at % BLOCK) * width;
-        let (word, shift) = (bit / 64, bit % 64);
-        let mut value = self.bits[word] >> shift;
-        if shift + width > 64 {
-            value |= self.bits[word + 1] << (64 - shift);
-        }
-        self.bases[block] + (value & ((1u64 << width) - 1)) as u32
+        self.bases[block] + read(&self.bits, bit, width)
     }
 
-    /// Calls `number` with each row and its number, in order.
     pub fn each(&self, mut number: impl FnMut(usize, u32)) {
         for (block, &base) in self.bases.iter().enumerate() {
             let width = self.widths[block] as usize;
@@ -110,15 +118,8 @@ impl Packed {
                 continue;
             }
             let bits = &self.bits[self.starts[block] as usize..];
-            let mask = (1u64 << width) - 1;
             for row in 0..rows {
-                let bit = row * width;
-                let (word, shift) = (bit / 64, bit % 64);
-                let mut value = bits[word] >> shift;
-                if shift + width > 64 {
-                    value |= bits[word + 1] << (64 - shift);
-                }
-                number(first + row, base + (value & mask) as u32);
+                number(first + row, base + read(bits, row * width, width));
             }
         }
     }

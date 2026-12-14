@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::facts::column::Packer;
+use crate::facts::column::{BLOCK, Packed, Packer};
 use crate::facts::cover::{Contexts, Rows, cover, omitted};
 use crate::facts::model::{
     Document, NodeId, Part, Place, Pooler, Predicate, PredicateId, Sort, Stored, Table, TypeId,
@@ -62,45 +62,72 @@ struct Staged {
     facts: HashMap<PredicateId, Staging>,
 }
 
-/// A graph's rows of one predicate as stated, packed column by column.
+/// A graph's rows of one predicate as stated: whole blocks packed column by
+/// column, the rest as rows, so a small relation costs no more than its rows.
 #[derive(Default)]
 struct Staging {
-    len: usize,
     columns: Vec<Packer>,
+    tail: Vec<u32>,
 }
 
 impl Staging {
     fn push(&mut self, row: &[u32]) {
-        if self.columns.is_empty() {
-            self.columns = row.iter().map(|_| Packer::default()).collect();
+        self.tail.extend_from_slice(row);
+        let width = row.len();
+        if self.tail.len() == width * BLOCK {
+            if self.columns.is_empty() {
+                self.columns = row.iter().map(|_| Packer::default()).collect();
+            }
+            let mut block = [0; BLOCK];
+            for (column, packer) in self.columns.iter_mut().enumerate() {
+                for (at, row) in self.tail.chunks_exact(width).enumerate() {
+                    block[at] = row[column];
+                }
+                packer.seal(&block);
+            }
+            self.tail.clear();
         }
-        for (packer, &number) in self.columns.iter_mut().zip(row) {
-            packer.push(number);
-        }
-        self.len += 1;
     }
 
-    fn finish(self) -> Table {
-        Table {
-            len: self.len,
+    fn finish(self) -> Stated {
+        Stated {
             columns: self.columns.into_iter().map(Packer::finish).collect(),
+            tail: self.tail.into(),
         }
     }
 }
 
-/// `table`'s rows, one after another.
-fn flat(table: &Table) -> Vec<u32> {
-    let width = table.columns.len();
-    let mut rows = vec![0; table.len * width];
-    for (column, numbers) in table.columns.iter().enumerate() {
-        numbers.each(|row, number| rows[row * width + column] = number);
+struct Stated {
+    columns: Box<[Packed]>,
+    tail: Box<[u32]>,
+}
+
+impl Stated {
+    fn each(&self, width: usize, mut number: impl FnMut(usize, u32)) {
+        for (column, numbers) in self.columns.iter().enumerate() {
+            numbers.each(|_, at| number(column, at));
+        }
+        for row in self.tail.chunks_exact(width) {
+            row.iter()
+                .enumerate()
+                .for_each(|(column, &at)| number(column, at));
+        }
     }
-    rows
+
+    fn rows(&self, width: usize) -> Vec<u32> {
+        let packed = self.columns.first().map_or(0, Packed::len);
+        let mut rows = vec![0; packed * width + self.tail.len()];
+        for (column, numbers) in self.columns.iter().enumerate() {
+            numbers.each(|row, number| rows[row * width + column] = number);
+        }
+        rows[packed * width..].copy_from_slice(&self.tail);
+        rows
+    }
 }
 
 struct Finished {
     workspaces: u32,
-    facts: Vec<(PredicateId, Table)>,
+    facts: Vec<(PredicateId, Stated)>,
 }
 
 pub struct GraphBuilder<'b> {
@@ -453,7 +480,7 @@ impl Builder {
         let graphs: Vec<Finished> = graphs
             .into_iter()
             .map(|staged| {
-                let mut facts: Vec<(PredicateId, Table)> = staged
+                let mut facts: Vec<(PredicateId, Stated)> = staged
                     .facts
                     .into_iter()
                     .map(|(predicate, staging)| (predicate, staging.finish()))
@@ -611,11 +638,11 @@ impl Used {
                 }
             }
         }
-        for (predicate, table) in graphs.iter().flat_map(|graph| &graph.facts) {
+        for (predicate, stated) in graphs.iter().flat_map(|graph| &graph.facts) {
             let columns = &predicates[*predicate as usize].columns;
-            for (numbers, sort) in table.columns.iter().zip(columns.iter()) {
-                numbers.each(|_, number| mark(sort, number));
-            }
+            stated.each(columns.len(), |column, number| {
+                mark(&columns[column], number)
+            });
         }
         used
     }
@@ -817,7 +844,10 @@ impl Numbers<'_> {
         let mut facts: Vec<(PredicateId, Vec<u32>)> = staged
             .facts
             .into_iter()
-            .map(|(predicate, table)| (predicate, flat(&table)))
+            .map(|(predicate, stated)| {
+                let width = predicates[predicate as usize].columns.len();
+                (predicate, stated.rows(width))
+            })
             .collect();
         for (predicate, rows) in &mut facts {
             self.renumber(&predicates[*predicate as usize].columns, rows, None);
@@ -962,5 +992,34 @@ impl GraphBuilder<'_> {
             .or_default()
             .push(&row);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn staged_rows_read_back_across_blocks() {
+        for width in 1..4 {
+            for count in [0, 1, BLOCK - 1, BLOCK, BLOCK + 1, 3 * BLOCK + 5] {
+                let rows: Vec<u32> = (0..count * width)
+                    .map(|at| (at as u32).wrapping_mul(2_654_435_761) % 1000)
+                    .collect();
+                let mut staging = Staging::default();
+                rows.chunks_exact(width).for_each(|row| staging.push(row));
+                let stated = staging.finish();
+                assert_eq!(stated.rows(width), rows);
+                let mut seen = vec![Vec::new(); width];
+                stated.each(width, |column, number| seen[column].push(number));
+                for (column, seen) in seen.iter_mut().enumerate() {
+                    let mut expected: Vec<u32> =
+                        rows.iter().skip(column).step_by(width).copied().collect();
+                    expected.sort_unstable();
+                    seen.sort_unstable();
+                    assert_eq!(*seen, expected);
+                }
+            }
+        }
     }
 }
