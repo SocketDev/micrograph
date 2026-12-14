@@ -16,7 +16,7 @@ use crate::facts::model::{
 use crate::facts::predicates::{
     DEPENDS_ON, DIRECT, GROUP, MODULE, PACKAGE, REPLACED, UNREACHED, structural,
 };
-use crate::facts::value::{EXACT, Values};
+use crate::facts::value::{EXACT, Values, exact_integer};
 use crate::overlay::ordered::Json;
 use crate::overlay::types::{Type, ValueType, same_type};
 use crate::util::i_json::{text_break, whole};
@@ -832,10 +832,7 @@ fn mark_exact(text: &str) -> Cow<'_, str> {
                     at += 1;
                 }
                 let literal = &text[start..at];
-                let held = literal.contains(['.', 'e', 'E'])
-                    || literal.parse::<i64>().is_ok()
-                    || literal.parse::<u64>().is_ok();
-                if !held && matches!(&text[section.clone()], "v" | "f" | "g") {
+                if exact_integer(literal) && matches!(&text[section.clone()], "v" | "f" | "g") {
                     let out = marked.get_or_insert_with(|| String::with_capacity(text.len()));
                     out.push_str(&text[copied..start]);
                     out.push('"');

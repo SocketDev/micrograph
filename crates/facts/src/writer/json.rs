@@ -3,10 +3,10 @@ use std::fmt;
 
 use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 
-use crate::facts::{ValueId, Values};
+use crate::facts::{ValueId, Values, exact_integer};
 use crate::util::i_json::first_noncharacter;
 use crate::util::js::number;
-use crate::work::{Done, Fail, error};
+use crate::work::{Done, error};
 
 /// Where values are read into, with room that each object's members and
 /// each list's items take while they are read.
@@ -14,6 +14,60 @@ pub(crate) struct Reading<'v, 'de> {
     values: &'v mut Values,
     members: Vec<(Cow<'de, str>, ValueId)>,
     items: Vec<ValueId>,
+    numbers: Numbers<'de>,
+}
+
+/// The text's number literals, found in the order the parser reads them, so
+/// an integer it gives as a binary64 keeps its digits.
+struct Numbers<'de> {
+    text: &'de str,
+    read: usize,
+    found: usize,
+    at: usize,
+}
+
+impl<'de> Numbers<'de> {
+    fn of(text: &'de str) -> Self {
+        Numbers {
+            text,
+            read: 0,
+            found: 0,
+            at: 0,
+        }
+    }
+
+    fn next(&mut self) {
+        self.read += 1;
+    }
+
+    /// The literal of the number the parser read last.
+    fn last(&mut self) -> Option<&'de str> {
+        let bytes = self.text.as_bytes();
+        loop {
+            match *bytes.get(self.at)? {
+                b'"' => {
+                    self.at += 1;
+                    while *bytes.get(self.at)? != b'"' {
+                        self.at += if bytes[self.at] == b'\\' { 2 } else { 1 };
+                    }
+                    self.at += 1;
+                }
+                b'-' | b'0'..=b'9' => {
+                    let start = self.at;
+                    while bytes.get(self.at).is_some_and(|byte| {
+                        matches!(byte, b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
+                    }) {
+                        self.at += 1;
+                    }
+                    self.found += 1;
+                    if self.found == self.read {
+                        return Some(&self.text[start..self.at]);
+                    }
+                }
+                _ => self.at += 1,
+            }
+        }
+    }
 }
 
 impl<'v, 'de> Reading<'v, 'de> {
@@ -22,18 +76,21 @@ impl<'v, 'de> Reading<'v, 'de> {
             values,
             members: Vec::new(),
             items: Vec::new(),
+            numbers: Numbers::of(""),
         }
     }
 }
 
 /// `text`'s JSON value, read as `Values::json` takes a parsed one.
-pub(crate) fn read<'de>(reading: &mut Reading<'_, 'de>, text: &'de str) -> Done<ValueId> {
+pub(crate) fn read<'de>(
+    reading: &mut Reading<'_, 'de>,
+    text: &'de str,
+) -> serde_json::Result<ValueId> {
+    reading.numbers = Numbers::of(text);
     let mut json = serde_json::Deserializer::from_str(text);
-    let id = Into(reading)
+    Into(reading)
         .deserialize(&mut json)
         .and_then(|id| json.end().map(|()| id))
-        .map_err(|problem| Fail::Error(format!("A value is no JSON: {problem}")))?;
-    Ok(id)
 }
 
 struct Into<'r, 'v, 'de>(&'r mut Reading<'v, 'de>);
@@ -62,10 +119,12 @@ impl<'de> Visitor<'de> for Into<'_, '_, 'de> {
     }
 
     fn visit_u64<E: Error>(self, natural: u64) -> Result<ValueId, E> {
+        self.0.numbers.next();
         Ok(self.0.values.number(decimal(natural, false, &mut [0; 21])))
     }
 
     fn visit_i64<E: Error>(self, integer: i64) -> Result<ValueId, E> {
+        self.0.numbers.next();
         let digits = &mut [0; 21];
         Ok(self
             .0
@@ -74,6 +133,15 @@ impl<'de> Visitor<'de> for Into<'_, '_, 'de> {
     }
 
     fn visit_f64<E: Error>(self, float: f64) -> Result<ValueId, E> {
+        self.0.numbers.next();
+        if float.fract() == 0.0 {
+            let Some(literal) = self.0.numbers.last() else {
+                return Err(E::custom("a number is not in its text"));
+            };
+            if exact_integer(literal) {
+                return Ok(self.0.values.number(literal));
+            }
+        }
         Ok(self.0.values.number(&number(float)))
     }
 
@@ -101,15 +169,13 @@ impl<'de> Visitor<'de> for Into<'_, '_, 'de> {
             values, members, ..
         } = &mut *self.0;
         let named = &mut members[start..];
-        // A name given twice keeps its last value, as serde_json's map does.
         named.sort_by(|(x, _), (y, _)| x.cmp(y));
-        let mut kept: Vec<(&str, ValueId)> = Vec::with_capacity(named.len());
-        for (at, (name, id)) in named.iter().enumerate() {
-            if named.get(at + 1).is_none_or(|(next, _)| next != name) {
-                kept.push((name, *id));
-            }
+        if let Some([(name, _), _]) = named.array_windows().find(|[(x, _), (y, _)]| x == y) {
+            return Err(A::Error::custom(format!(
+                "an object repeats member name {name:?}"
+            )));
         }
-        let object = values.object(kept);
+        let object = values.object(named.iter().map(|(name, id)| (&**name, *id)).collect());
         members.truncate(start);
         Ok(object)
     }
