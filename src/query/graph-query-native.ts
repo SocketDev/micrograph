@@ -238,6 +238,22 @@ export type NativeFactText = {
   close(): void
 }
 
+// A document's fact query engine; its runs share it, each a cursor of chunks.
+export type NativeFactEngine = {
+  close(): void
+  cacheLimit(): number
+  setCacheLimit(bytes: number): void
+  // Options: params, budget, timeLimitMs, memoryLimit, limits. Throws `query:<rule>` for a query
+  // the compiler refuses.
+  start(query: string, options: string): Promise<NativeFactCursor>
+}
+
+// A chunk's JSON, items of at most `maxBytes` or one item, then the end; a throw closes it.
+export type NativeFactCursor = {
+  next(maxBytes?: number): Promise<string>
+  close(): void
+}
+
 // Rows of 5: predicate, subject shape, two subject numbers, value count. Shapes: 0 the producer
 // or workspace, 1 a package or member, 2 a group, 3 a group's entry, 4 a member's entry, 5 `b`
 // terms from `a` in `terms`, each (tag, a, b): 0 word `a`, 1 the workspace, 2 group `a`, 3 member
@@ -497,6 +513,9 @@ export type GraphQueryNative = {
   NativeFactWriter: new (declarations: string) => NativeFactWriter
   readFactDocument(bytes: Uint8Array): Promise<NativeFactDocument>
   composeFactDocuments(documents: NativeFactDocument[]): Promise<NativeFactDocument>
+  // `predicates`: a client's declarations as `[name, entry]` pairs' JSON text; `marks`: a query
+  // of one column of dependencies the host could not resolve.
+  factEngineOf(document: NativeFactDocument, predicates: string, marks?: string): Promise<NativeFactEngine>
   NativeLockfileWorkspace: new (flags: number) => NativeLockfileWorkspace
   // Flag bits in the order `flags` lists the spec's lockfileForm flags.
   NativeLockfileWriter: new (store: NativeStore, flags: string[]) => NativeLockfileWriter
