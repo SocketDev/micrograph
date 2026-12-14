@@ -8,7 +8,7 @@ pnpm run build:native && pnpm run build && node examples/interactive/server.ts [
 
 Then open http://127.0.0.1:4949/. Node runs `server.ts` by stripping its types (Node 22.18 or later).
 
-- **Load files…** uploads one or more MicroSBOM files (micrograph or macrograph text) to the local server, which composes each into what is loaded (spec §6). Dropping files on the page does the same.
+- **Load files…** uploads one or more MicroSBOM files to the local server, which composes each into what is loaded (spec §6). Dropping files on the page does the same.
 - **Demo** composes a synthetic monorepo of a few thousand packages; **Clear** empties the model.
 - Files named on the command line are composed at start; with none, the demo is.
 - Uploads are bounded (`MAX_UPLOAD`) and refused unless they read as a MicroSBOM.

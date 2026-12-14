@@ -1,6 +1,6 @@
 # MicroSBOM
 
-MicroSBOM is a spec of graphs as facts. It declares sorts of terms and the predicates over them; a document is a set of facts, each a predicate applied to terms. Producers each state one graph; documents compose by union. A document is written as a micrograph (§3) and shown to people as a macrograph (§3a). An assembler projects a document into another format (§7).
+MicroSBOM is a spec of graphs as facts. It declares sorts of terms and the predicates over them; a document is a set of facts, each a predicate applied to terms. Producers each state one graph; documents compose by union. A document is written as a micrograph (§3). An assembler projects a document into another format (§7).
 
 ## 0. Vocabulary
 
@@ -145,65 +145,6 @@ A column may hold a term's position in a universe instead of its number: its ind
   - *P*: the `package` words of the dependencies the graph reaches: what its `group` facts' groups reach, and its `unreached` facts' dependencies and what they reach, read with no replacements.
 - **The positional column** of a context signature, at most one: the first `dependency` column right after a `group` column, ranging over *R* of that group; else, where the signature starts `(workspace, word, dependency, …)`, its third column, over *M* of the first two; else, where it starts with a `word`, that column, over *P*.
 - **Where.** A §8 relation written without a contexts list, by its own context, and a contexts list, by its signature, may write positions; `define` and §1's relations never do. A writer writes positions only where every term of the column is in its universe and that is shorter; else, and on a tie, numbers. Positions keep the tuple order.
-
-## 3a. Macrograph
-
-> This section predates the fact model (§1).
-
-A macrograph is a view of a document for people to read: examples, test expectations, debugging. It is much larger than the micrograph, and reads back to it.
-
-- **In place:** every node but a dependency is written where an edge leads to it, so a node two edges lead to is written twice. A member is written in its workspace's `members`, and named by its key where the workspace's `root` or a module dependency names it.
-- **Numbered:** dependencies are not. Each workspace lists the dependencies it reaches, and edges to them are indices into that list, earlier or later in it. So a dependency is written once per workspace, however many paths reach it.
-- **Modules by key:** a module dependency names its member by key, which is distinct within the workspace (W3c).
-- **Values on their subjects:** each overlay value (§8) is written on the object of its subject, under `overlays`, as read: each item and chunked list in full, wherever it occurs; a subject's claims of a single-valued overlay (§8 Claims), under `claims`. A producer package's values are on a package object of its producer, so its `id` is not written again.
-- **Names by namespace:** a namespaced overlay is written in an object for its namespace, the name up to its first `.`: `cyclonedx.name` as `name` in `cyclonedx`. No overlay is named as the namespace of another; the writer refuses such a registry or document. A reader takes a key naming a built-in or declared overlay as that overlay and a namespace of their names as that namespace's object. It refuses any other key unless the host asks it to drop them (E8).
-- **Declarations:** `declarations` lists the document's declarations (§8) in block order, each its record without `type`, `uses` as indices into the list. A declared overlay's key is its name, or `name#i`, *i* its declaration's index, where its name is a built-in's or another declared overlay's with values.
-
-```ebnf
-Macrograph         ::= { spec: "micro-sbom", encoding: "macrograph", version: 1,
-                         declarations?: [MacroDeclaration+],
-                         producers: [MacroProducer*],
-                         packages?: [MacroPackageValues+] }   -- `package` subjects
-MacroProducer      ::= { tool: String, source?: Path, run?: String,
-                         workspaces: [MacroWorkspace+], MacroValues }
-MacroWorkspace     ::= { root: String, members: [MacroMember+],
-                         dependencies?: [MacroDependency+], unreached?: [Index+],
-                         MacroValues }
-MacroMember        ::= { key: String, package?: MacroPackage,
-                         dependencyGroups?: [MacroDependencyGroup+], MacroValues,
-                         dependencies?: [MacroDependencyValues+] }
-                                                      -- `memberDependency` subjects
-MacroDependencyGroup
-                   ::= { name: String, Listed?, direct?: [Index+],
-                         replacements?: [MacroReplacement+], MacroValues,
-                         uses?: [MacroDependencyValues+] }    -- `use` subjects
-MacroReplacement   ::= { from: Index, to: Index }
-MacroDependency    ::= MacroMemberDependency | MacroPackageDependency
-MacroMemberDependency
-                   ::= { member: String, Listed?, dependsOn?: [Index+] }
-                                                      -- a module, by its key
-MacroPackageDependency
-                   ::= { package: MacroPackage, Listed?, dependsOn?: [Index+] }
-MacroPackage       ::= { id: String, MacroValues }   -- `producerPackage` subjects
-MacroPackageValues ::= { package: { id: String }, MacroValues }   -- one at least
-MacroDependencyValues
-                   ::= { dependency: Index, MacroValues }         -- one at least
-MacroValues        ::= overlays?: MacroOverlays, claims?: MacroOverlays
-MacroDeclaration   ::= Json   -- a Declaration (§8) without `type`, `uses` as [Index+]
-                              -- into `declarations`
-MacroOverlays      ::= Json   -- an object: each overlay the subject has a value of, by key,
-                              -- a namespaced one in its namespace's object; under
-                              -- `claims`, each value the list of the subject's claims
-Index              ::= Nat    -- a position in the enclosing workspace's dependencies
-```
-
-- **Header.** `spec` and `version` are the micrograph's.
-- **A workspace's dependencies** are those its members' groups reach through `direct` and their replacements' `from` and `to`, and its `unreached`, then everything their `dependsOn` reach, in the dependency block's order (§6). A dependency two workspaces reach is written in each.
-- **Order.** Producers are in block order and a producer's `workspaces` ascending; ordered lists keep their order. `dependsOn` and `unreached` are ascending, and `replacements` are by `from`.
-- **Subjects.** A producer, workspace, member or group has its values on its own object. A use is listed in its group's `uses`, and a member dependency in its member's `dependencies`, by its dependency's index, ascending. A producer package has its values on its producer's first object of the package: through the producer's `workspaces` in order, each workspace's members' `package`, then its `dependencies`, each in order. A package is listed in the top-level `packages`, in the order of the package block, its `package` with no values. Only subjects with a value are listed.
-- **Values.** A repeatable overlay's value is the list of its values, sorted by their canonical JSON (§6). A single-valued overlay of which a subject has several claims is under `claims`, not `overlays`, as the list of those claims, sorted likewise. `overlays` and every value in it have their object members in code-unit order, whatever order the writer gave them in.
-- **Writing.** `exportMicroSBOM`, with encoding `macrograph`, writes the macrograph of a loaded overlay set (`MicroSBOMOverlays`): of what a builder recorded without writing the micrograph, or of a micrograph a reader loaded. It refuses a value of a subject the document does not have, as the document's writer does. It writes JSON, each object and list on one line where that fits in 80 columns, and the rest of an object's members in the grammar's order. It streams: of the text, it holds only the chunk and the line it writes. `microSBOMMacrograph` gives the macrograph as an object, and `macrographText` lays that out the same way.
-- **Reading.** `importMicroSBOM` reads a micrograph, an object with no `encoding`, or a macrograph, one whose `encoding` is `macrograph`, into a loaded overlay set. A macrograph reads back to the micrograph it was written from. Its layout and member order are free. It refuses members, overlay names and declarations it does not know, as it cannot hold them; it drops the members and overlay names if the host asks (E8). It skips values of overlays writers leave out, and refuses what the micrograph's reader refuses, and text that is not I-JSON (§3). It refuses a macrograph that is not the one its graph writes, up to the order of its records: one listing a dependency or value twice, or out of the orders above in anything but the order of `producers`, of a workspace's `dependencies` and of `packages`. Once it drops members, entries that differ only in them are one, and it does not check this. It takes the text whole or in pieces; given pieces, it holds only the piece it reads once the text names its encoding.
 
 ## 4. Well-formedness
 

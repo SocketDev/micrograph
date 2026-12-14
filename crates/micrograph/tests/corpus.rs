@@ -6,19 +6,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use serde::Deserialize;
-use serde::de::{Deserializer as _, Error as _, MapAccess, Visitor};
-use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 
 use micrograph::encode::Handles;
 use micrograph::{
-    Beneath, Builder, Declaration, DocumentText, Engine, Fail, HeapBytes, Held, HostMarks, LIMITS,
-    Limits, LoadOptions, Loaded, MacrographRefused, Meter, Node, Numbering, OverlayTreeMeter,
-    Overlays, ParamValue, Params, Pieces, Problem, RUN_CHUNK_BYTES, Records, Refusal, Registry,
-    RunOptions, Spec, Store, Unknown, UnknownParts, ValidateOptions, ValueCopies, ValueId,
-    ValuesBuilder, compile, core_problems, document_overlays, load_overlays, read_document,
-    validate, write_loaded,
+    Beneath, Builder, Declaration, Engine, Fail, HeapBytes, Held, HostMarks, LIMITS, Limits,
+    LoadOptions, Loaded, Meter, Node, Numbering, Overlays, ParamValue, Params, Pieces, Problem,
+    RUN_CHUNK_BYTES, Records, Refusal, Registry, RunOptions, Spec, Store, Unknown, UnknownParts,
+    ValidateOptions, ValueCopies, ValueId, ValuesBuilder, compile, core_problems,
+    document_overlays, load_overlays, validate, write_loaded,
 };
 
 // cargo runs tests from the crate, so a relative path is taken from the repository root as vitest does.
@@ -741,182 +737,6 @@ fn held_rewritten_answer(
     Ok(pieces.text(store.records()))
 }
 
-// The macrograph a document's loaded overlays write, held as a host holds them.
-fn macrograph_answer(
-    spec: &Arc<Spec>,
-    document: &str,
-    registry: &Registry,
-) -> Result<String, String> {
-    let Holding {
-        mut store,
-        mut held,
-        mut loaded,
-        numbering,
-        pairs,
-    } = holding(spec, document, registry)?;
-    let (mut text, _) = held
-        .macrograph(
-            &mut store,
-            OverlayTreeMeter::new(f64::INFINITY),
-            Some(Beneath {
-                loaded: &mut loaded,
-                numbering: &numbering,
-                overlays: &pairs,
-            }),
-            None,
-        )
-        .map_err(refusal)?;
-    let beneath = text.text(&mut held, Some(&mut loaded)).map_err(refusal)?;
-    for &(overlay, at) in &pairs {
-        let mut copies = ValueCopies::default();
-        loaded
-            .each_at(at, &mut |pool, path, values| {
-                let nodes: Vec<i32> = path
-                    .iter()
-                    .map(|&position| {
-                        numbering
-                            .node(spec, position as usize)
-                            .expect("a position the store numbers")
-                    })
-                    .collect();
-                held.adopt(&store, overlay, &nodes, pool, values, &mut copies)
-            })
-            .map_err(refusal)?;
-    }
-    let (mut text, _) = held
-        .macrograph(&mut store, OverlayTreeMeter::new(f64::INFINITY), None, None)
-        .map_err(refusal)?;
-    let written = text.text(&mut held, None).map_err(refusal)?;
-    assert_eq!(
-        beneath, written,
-        "loaded values beneath none held write as held ones"
-    );
-    Ok(written)
-}
-
-// Text read a few bytes at a time, as a stream may give it.
-struct Trickle<'t>(&'t [u8]);
-
-impl std::io::Read for Trickle<'_> {
-    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
-        let read = into.len().min(self.0.len()).min(7);
-        into[..read].copy_from_slice(&self.0[..read]);
-        self.0 = &self.0[read..];
-        Ok(read)
-    }
-}
-
-// A JSON text with every object's members in reverse order, as a writer free to order them may give them.
-fn reversed(text: &str) -> String {
-    enum Ordered {
-        Scalar(Box<RawValue>),
-        List(Vec<Ordered>),
-        Object(Vec<(String, Ordered)>),
-    }
-
-    impl<'de> Deserialize<'de> for Ordered {
-        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            let raw = Box::<RawValue>::deserialize(deserializer)?;
-            let ordered = match raw.get().as_bytes().first() {
-                Some(b'[') => {
-                    Ordered::List(serde_json::from_str(raw.get()).map_err(D::Error::custom)?)
-                }
-                Some(b'{') => {
-                    struct Members;
-                    impl<'de> Visitor<'de> for Members {
-                        type Value = Vec<(String, Ordered)>;
-
-                        fn expecting(
-                            &self,
-                            formatter: &mut std::fmt::Formatter,
-                        ) -> std::fmt::Result {
-                            formatter.write_str("an object")
-                        }
-
-                        fn visit_map<A: MapAccess<'de>>(
-                            self,
-                            mut object: A,
-                        ) -> Result<Self::Value, A::Error> {
-                            let mut members = Vec::new();
-                            while let Some(member) = object.next_entry()? {
-                                members.push(member);
-                            }
-                            Ok(members)
-                        }
-                    }
-                    let mut members = serde_json::Deserializer::from_str(raw.get())
-                        .deserialize_map(Members)
-                        .map_err(D::Error::custom)?;
-                    members.reverse();
-                    Ordered::Object(members)
-                }
-                _ => Ordered::Scalar(raw),
-            };
-            Ok(ordered)
-        }
-    }
-
-    fn write(ordered: &Ordered, out: &mut String) {
-        match ordered {
-            Ordered::Scalar(raw) => out.push_str(raw.get()),
-            Ordered::List(elements) => {
-                out.push('[');
-                for (at, element) in elements.iter().enumerate() {
-                    if at > 0 {
-                        out.push(',');
-                    }
-                    write(element, out);
-                }
-                out.push(']');
-            }
-            Ordered::Object(members) => {
-                out.push('{');
-                for (at, (name, member)) in members.iter().enumerate() {
-                    if at > 0 {
-                        out.push(',');
-                    }
-                    out.push_str(&serde_json::to_string(name).expect("a name"));
-                    out.push(':');
-                    write(member, out);
-                }
-                out.push('}');
-            }
-        }
-    }
-
-    let mut out = String::new();
-    write(&serde_json::from_str(text).expect("JSON"), &mut out);
-    out
-}
-
-// The micrograph a macrograph's graph and values write, read as a host reads it.
-fn imported_answer(
-    spec: &Arc<Spec>,
-    macrograph: &str,
-    registry: &Registry,
-    drop_unknown: bool,
-) -> Result<String, String> {
-    let mut store = Store::new(spec.clone());
-    let mut held = Held::new(registry, built_ins())?;
-    let refused = |refused: MacrographRefused| match refused {
-        MacrographRefused::Macrograph { rule, message } => format!("{rule}: {message}"),
-        MacrographRefused::Read(read) => refusal(read),
-    };
-    let read = read_document(
-        Trickle(macrograph.as_bytes()),
-        false,
-        &mut store,
-        &mut held,
-        drop_unknown,
-        f64::INFINITY,
-        &mut 0.0,
-    );
-    match read.map_err(refused)? {
-        DocumentText::Macrograph(imported) => Ok(imported.document),
-        DocumentText::Micrograph(_) => Err("a micrograph".into()),
-    }
-}
-
 #[test]
 fn overlay_corpus() {
     let spec = Arc::new(Spec::compile(&read("specs/micro-sbom.json")).expect("a spec"));
@@ -1571,7 +1391,7 @@ fn roundtrip_corpus() {
             )))
         };
         let micrograph = micrograph_of("micrograph");
-        let canonical = micrograph_of("macrograph");
+        let canonical = micrograph_of("canonical");
         let registry = corpus_registry(text(&case["registry"]));
         match held_rewritten_answer(&spec, &micrograph, &registry) {
             Ok(document) if document == canonical => {}
@@ -1580,35 +1400,6 @@ fn roundtrip_corpus() {
                 text(&case["name"])
             )),
             Err(stopped) => failed.push(format!("{}: {stopped}", text(&case["name"]))),
-        }
-        let macrograph = read(&format!(
-            "format/macrographs/{}.json",
-            text(&case["macrograph"])
-        ));
-        match macrograph_answer(&spec, &micrograph, &registry) {
-            Ok(written) if written == macrograph => {}
-            Ok(written) => failed.push(format!(
-                "{}\n  expected {macrograph}\n  found    {written}",
-                text(&case["name"])
-            )),
-            Err(stopped) => failed.push(format!("{}: {stopped}", text(&case["name"]))),
-        }
-        for (given, how) in [
-            (macrograph.clone(), ""),
-            (reversed(&macrograph), " reversed"),
-        ] {
-            for drop_unknown in [false, true] {
-                match imported_answer(&spec, &given, &registry, drop_unknown) {
-                    Ok(document) if document == canonical => {}
-                    Ok(document) => failed.push(format!(
-                        "{} imported{how}\n  expected {canonical}\n  found    {document}",
-                        text(&case["name"])
-                    )),
-                    Err(stopped) => {
-                        failed.push(format!("{} imported{how}: {stopped}", text(&case["name"])))
-                    }
-                }
-            }
         }
     }
     assert!(run > 0, "the corpus has no round trips");
@@ -1724,23 +1515,4 @@ fn write_corpus() {
         failed.len(),
         failed.join("\n")
     );
-}
-
-#[test]
-fn refuses_a_macrograph_that_is_no_json_as_text() {
-    assert!(matches!(
-        read_document(
-            Trickle(br#"{"encoding":"macrograph","#),
-            false,
-            &mut Store::new(Arc::new(
-                Spec::compile(&read("specs/micro-sbom.json")).expect("a spec")
-            )),
-            &mut Held::new(&Registry::default(), built_ins()).expect("held"),
-            false,
-            f64::INFINITY,
-            &mut 0.0,
-        ),
-        Err(MacrographRefused::Read(Refusal::Fail(Fail::Text(message))))
-            if message.starts_with("Document text: is no JSON")
-    ));
 }

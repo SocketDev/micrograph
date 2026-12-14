@@ -276,7 +276,7 @@ impl Owners {
         self.indices.entry(declared.digest.clone()).or_insert(at);
     }
 
-    /// Each of `keys` as §3a keys an overlay: its name, or for a declared
+    /// Each of `keys` as a document keys an overlay: its name, or for a declared
     /// overlay whose name is a built-in's or another of `keys`' declared
     /// overlays', its name, `#` and its declaration's index in the document
     /// read, the first of equal ones.

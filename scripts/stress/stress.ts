@@ -14,8 +14,6 @@ import { MICRO_SBOM_SPEC } from '@socketsecurity/micrograph/document'
 import { graphDocumentOverlays } from '@socketsecurity/micrograph/document-overlays'
 import { GraphQueryEngine, Q } from '@socketsecurity/micrograph/graph-query'
 import { MICRO_SBOM_BUILT_INS } from '@socketsecurity/micrograph/micro-sbom-built-ins'
-import { exportMicroSBOM } from '@socketsecurity/micrograph/micro-sbom-export'
-import { importMicroSBOM } from '@socketsecurity/micrograph/micro-sbom-import'
 import { microSBOMQueryEngine, microSBOMStoreQueryEngine } from '@socketsecurity/micrograph/micro-sbom-query'
 import { MicroSBOMOverlays, composeMicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
 import { SOCKET_UNRESOLVED_OVERLAYS } from '@socketsecurity/micrograph/socket-overlays'
@@ -41,13 +39,12 @@ import {
 } from './stress-queries.js'
 
 import type { GraphListOptions } from '@socketsecurity/micrograph/graph-query'
-import type { MicroSBOMEncoding } from '@socketsecurity/micrograph/micro-sbom-export'
 import type { StressValueSet, StressValues } from './stress-graph.js'
 import type { StressLimits, StressParams, StressQuery, StressRun } from './stress-queries.js'
 
-type Stage = 'build' | 'facts' | 'brotli' | 'listing' | 'read' | 'rewrite' | 'compose' | 'macrograph' | 'validate' | 'queries'
+type Stage = 'build' | 'facts' | 'brotli' | 'listing' | 'read' | 'rewrite' | 'compose' | 'validate' | 'queries'
 
-const STAGES: readonly Stage[] = ['build', 'facts', 'brotli', 'listing', 'read', 'rewrite', 'compose', 'macrograph', 'validate', 'queries']
+const STAGES: readonly Stage[] = ['build', 'facts', 'brotli', 'listing', 'read', 'rewrite', 'compose', 'validate', 'queries']
 
 type Options = {
   readonly size: number
@@ -81,8 +78,6 @@ type Phase = {
 }
 
 const MARK = '@@stress '
-// V8's longest string in UTF-16 code units: a text of at most this many UTF-8 bytes fits.
-const IMPORTED_BYTES = (1 << 29) - 24
 const BUDGETS: ReadonlySet<string> = new Set(['steps', 'time', 'memory'])
 // B4 bounds the work between clock checks, not their delay: past a time limit, a refusal later than this is late.
 const LATE_MS = 100
@@ -273,7 +268,7 @@ async function buildStage(meter: Meter, options: Options): Promise<void> {
     return
   }
   mkdirSync(options.out, { recursive: true })
-  await meter.phase('write', () => written(overlays, 'micrograph', options.doc), writtenDetail)
+  await meter.phase('write', () => written(overlays, options.doc), writtenDetail)
   await meter.phase('engine (store)', () => microSBOMStoreQueryEngine(overlays, { unresolvedOverlays: SOCKET_UNRESOLVED_OVERLAYS }))
 }
 
@@ -296,31 +291,23 @@ type Written = { readonly bytes: number; readonly digest: string }
 
 type StressOverlays = MicroSBOMOverlays<string, StressValues>
 
-// Past `kept` bytes the file is dropped: a stress run's macrograph may not fit on the disk.
-async function written<P, Values>(
-  overlays: MicroSBOMOverlays<P, Values>,
-  encoding: MicroSBOMEncoding,
-  path?: string,
-  kept = Infinity,
-): Promise<Written> {
+async function written<P, Values>(overlays: MicroSBOMOverlays<P, Values>, path?: string): Promise<Written> {
   async function* chunks(): AsyncGenerator<Uint8Array> {
-    for await (const text of exportMicroSBOM(overlays, { encoding, size: 1 << 20 })) {
+    for await (const text of overlays.chunks(1 << 20)) {
       yield Buffer.from(text)
     }
   }
-  return writtenPieces(chunks(), path, kept)
+  return writtenPieces(chunks(), path)
 }
 
-async function writtenPieces(pieces: AsyncIterable<Uint8Array>, path?: string, kept = Infinity): Promise<Written> {
+async function writtenPieces(pieces: AsyncIterable<Uint8Array>, path?: string): Promise<Written> {
   const digest = createHash('sha256')
   let bytes = 0
   async function* chunks(): AsyncGenerator<Uint8Array> {
     for await (const chunk of pieces) {
       digest.update(chunk)
       bytes += chunk.length
-      if (bytes <= kept) {
-        yield chunk
-      }
+      yield chunk
     }
   }
   if (path === undefined) {
@@ -328,14 +315,11 @@ async function writtenPieces(pieces: AsyncIterable<Uint8Array>, path?: string, k
       void chunk
     }
   } else {
-    let whole = false
     try {
       await pipeline(chunks, createWriteStream(path))
-      whole = bytes <= kept
-    } finally {
-      if (!whole) {
-        rmSync(path, { force: true })
-      }
+    } catch (error) {
+      rmSync(path, { force: true })
+      throw error
     }
   }
   return { bytes, digest: digest.digest('hex') }
@@ -371,7 +355,7 @@ async function loadedDocument<T>(
 const loadOverlays = (doc: Uint8Array) => MicroSBOMOverlays.load(doc, identity, STRESS_REGISTRY)
 
 async function rewritten(meter: Meter, overlays: StressOverlays, document: Written): Promise<void> {
-  await meter.phase('micrograph write', () => written(overlays, 'micrograph'), sameDetail(document))
+  await meter.phase('micrograph write', () => written(overlays), sameDetail(document))
   overlays.close()
 }
 
@@ -402,37 +386,6 @@ async function composeStage(meter: Meter, options: Options): Promise<void> {
   }
   if (composed) {
     await rewritten(meter, composed, read.document)
-  }
-}
-
-async function macrographStage(meter: Meter, options: Options): Promise<void> {
-  const read = await loadedDocument(meter, options, 'overlays load', loadOverlays)
-  if (!read) {
-    return
-  }
-  const overlays = read.loaded
-  const macrograph = join(options.out, 'stress.macrograph.json')
-  const out = (await meter.phase('macrograph write', () => written(overlays, 'macrograph', macrograph, IMPORTED_BYTES), writtenDetail)).value
-  overlays.close()
-  if (!out) {
-    return
-  }
-  const imported = (
-    await meter.phase('macrograph import', async () => {
-      if (out.bytes > IMPORTED_BYTES) {
-        throw new Error(`The macrograph is past ${IMPORTED_BYTES} bytes, more than the string importMicroSBOM takes`)
-      }
-      let text: string
-      try {
-        text = readFileSync(macrograph, 'utf8')
-      } finally {
-        rmSync(macrograph, { force: true })
-      }
-      return importMicroSBOM(text, identity, STRESS_REGISTRY)
-    })
-  ).value
-  if (imported) {
-    await rewritten(meter, imported, read.document)
   }
 }
 
@@ -675,8 +628,6 @@ async function runStage(stage: Stage, options: Options): Promise<void> {
       return rewriteStage(meter, options)
     case 'compose':
       return composeStage(meter, options)
-    case 'macrograph':
-      return macrographStage(meter, options)
     case 'validate':
       return validateStage(meter, options)
     case 'queries':

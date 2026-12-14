@@ -9,7 +9,6 @@ import { isJsonObject } from '@socketsecurity/micrograph/canonical-json'
 import { exportCycloneDX } from '@socketsecurity/micrograph/cyclonedx-export'
 import { CYCLONEDX_OVERLAY_DECLARATIONS } from '@socketsecurity/micrograph/cyclonedx-overlays'
 import { addCycloneDX, cycloneDXPurl } from '@socketsecurity/micrograph/cyclonedx-read'
-import { microSBOMMacrograph } from '@socketsecurity/micrograph/macrograph'
 import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
 import { MICRO_SBOM_OVERLAY_DECLARATIONS, defineGraphOverlayRegistry } from '@socketsecurity/micrograph/overlay-registry'
 import { exportSPDX } from '@socketsecurity/micrograph/spdx-export'
@@ -139,7 +138,6 @@ function spdxOptions(overlays: SizesOverlays, name: string): SPDXExportOptions {
 
 type Written = {
   readonly micrograph: string
-  readonly macrograph: string
   readonly cycloneDX: string
   readonly cycloneDXVersion: string
   readonly spdx: string
@@ -175,7 +173,6 @@ async function written(name: string, format: SizesFormat, json: unknown): Promis
   }
   return {
     micrograph: await sizesMicrograph(overlays),
-    macrograph: JSON.stringify(await microSBOMMacrograph(overlays)),
     cycloneDX: JSON.stringify(bom),
     cycloneDXVersion,
     spdx: JSON.stringify(document),
@@ -195,7 +192,7 @@ export async function sizesFingerprint(fixtures: readonly (readonly [SizesFormat
   const hashes = [sha256(readFileSync(fileURLToPath(import.meta.url)))]
   for (const [format, json] of fixtures) {
     const forms = await written(format, format, json)
-    hashes.push(...[forms.micrograph, forms.macrograph, forms.cycloneDX, forms.spdx].map(sha256))
+    hashes.push(...[forms.micrograph, forms.cycloneDX, forms.spdx].map(sha256))
   }
   return short(hashes.join('\n'))
 }
@@ -271,7 +268,6 @@ async function rowOf(cache: string, tools: { cli: string; jar: string }, input: 
     input,
     sizes: [
       Buffer.from(forms.micrograph),
-      Buffer.from(forms.macrograph),
       Buffer.from(forms.cycloneDX),
       readFileSync(cdxXml),
       Buffer.from(forms.spdx),
@@ -282,7 +278,6 @@ async function rowOf(cache: string, tools: { cli: string; jar: string }, input: 
 
 const COLUMNS: readonly { readonly title: string; readonly format?: SizesFormat }[] = [
   { title: 'micrograph' },
-  { title: 'macrograph' },
   { title: 'CycloneDX JSON', format: 'cyclonedx' },
   { title: 'CycloneDX XML', format: 'cyclonedx' },
   { title: 'SPDX JSON', format: 'spdx' },

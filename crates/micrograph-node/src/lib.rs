@@ -8,7 +8,6 @@ pub mod facts;
 mod held;
 pub mod loaded;
 pub mod lockfile;
-pub mod macrograph;
 pub mod overlay;
 pub mod pool;
 
@@ -128,8 +127,8 @@ pub(crate) fn drawn_values(values: OverlayValues) -> napi::Result<Arc<OverlayVal
 }
 
 // The wrapper reads only Status::GenericFailure errors, by the kind on their first
-// line: `query:<rule>`, `record:<rule>`, `overlay:<rule>`, `macrograph:<rule>`,
-// `budget:<budget>`, `spec:`, `text:` or `error:`.
+// line: `query:<rule>`, `record:<rule>`, `overlay:<rule>`, `budget:<budget>`,
+// `spec:`, `text:` or `error:`.
 pub(crate) fn thrown(fail: Fail) -> Error {
     match fail {
         Fail::Query { rule, message } => Error::new(

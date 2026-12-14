@@ -1,5 +1,4 @@
 import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
-import { exportMicroSBOM } from '../../src/format/micro-sbom-export.js'
 import {
   MicroSBOMOverlays,
   composeMicroSBOMOverlays,
@@ -14,7 +13,6 @@ import { below, random } from './test-scenarios.js'
 import { identity, microSBOMOf } from './test-utils.js'
 import { withUnresolved } from './test-walk-reference.js'
 
-import type { MicroSBOMExportOptions } from '../../src/format/micro-sbom-export.js'
 import type { GraphOverlayValues, MicroSBOMSubjectKind } from '../../src/overlay/overlay-registry.js'
 import type { Random } from './test-scenarios.js'
 import type { JsonValue } from '../../src/util/canonical-json.js'
@@ -149,12 +147,9 @@ export async function twoProducers(
   )
 }
 
-export async function exportedText<P, Values>(
-  overlays: MicroSBOMOverlays<P, Values>,
-  options: MicroSBOMExportOptions,
-): Promise<string> {
+export async function exportedText<P, Values>(overlays: MicroSBOMOverlays<P, Values>): Promise<string> {
   const chunks: string[] = []
-  for await (const chunk of exportMicroSBOM(overlays, options)) {
+  for await (const chunk of overlays.chunks()) {
     chunks.push(chunk)
   }
   return chunks.join('')

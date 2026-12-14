@@ -142,7 +142,7 @@ footer code{font:12px var(--mono)}
 <div class="bar">
     <div class="brand"><span class="mark">μ</span><span>micrograph explorer</span></div>
     <span class="src" id="src">Loading</span>
-    <button class="btn primary" id="load" title="Compose one or more MicroSBOM files (micrograph or macrograph text) into the view">Load files…</button>
+    <button class="btn primary" id="load" title="Compose one or more MicroSBOM files into the view">Load files…</button>
     <button class="btn" id="demo" title="Compose the synthetic monorepo into the view">Demo</button>
     <button class="btn" id="clear" title="Empty the composed model">Clear</button>
     <input type="file" id="files" multiple accept=".json,application/json" hidden>
@@ -182,7 +182,7 @@ footer code{font:12px var(--mono)}
   <footer id="foot"></footer>
 </template>
 <template id="nothing">
-  <section class="panel" style="grid-column:1/-1"><div class="empty"><h3>Nothing loaded</h3><p>Load MicroSBOM files, micrograph or macrograph text, one or several at a time: each is composed with what is loaded (spec §6). Or drop them on the page.</p><div class="btns"><button class="btn primary" data-act="load">Load files…</button><button class="btn" data-act="demo">Load the demo</button></div></div></section>
+  <section class="panel" style="grid-column:1/-1"><div class="empty"><h3>Nothing loaded</h3><p>Load MicroSBOM files, one or several at a time: each is composed with what is loaded (spec §6). Or drop them on the page.</p><div class="btns"><button class="btn primary" data-act="load">Load files…</button><button class="btn" data-act="demo">Load the demo</button></div></div></section>
 </template>
 <script src="explorer.js"></script>
 </body>

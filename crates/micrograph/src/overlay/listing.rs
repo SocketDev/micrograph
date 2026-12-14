@@ -14,7 +14,7 @@ use crate::util::seeded::HashMap;
 
 /// An overlay a document has records of.
 pub struct DocumentOverlay {
-    /// As §3a keys it: its name, or `name#i`, *i* its declaration's index, on a clash.
+    /// Its name, or `name#i`, *i* its declaration's index, on a clash.
     pub key: String,
     pub name: String,
     pub subject: String,

@@ -86,7 +86,7 @@ export function graphInputKind(spec: GraphSpec, fields: GraphBuilderInput): Grap
   return graphKindNamed(spec, name)
 }
 
-export const CHUNK_SIZE = 1 << 16
+const CHUNK_SIZE = 1 << 16
 
 /** A part of a document its reader's spec does not know (E3), which a rewrite would drop (E8). */
 export type GraphUnknownPart =

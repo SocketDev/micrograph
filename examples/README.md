@@ -4,7 +4,6 @@ Each directory in the table shows one idea of MicroSBOM:
 
 - `build.ts` builds it through the package's API.
 - `micrograph.json` is the document, one record per line, so a record's position is its line number less two. The writer writes the same records without line breaks.
-- `macrograph.json` is the same document as a macrograph (§3a of [the spec](../docs/micro-sbom.md)), for reading.
 - `README.md` says what to look at.
 
 | Example | Shows |

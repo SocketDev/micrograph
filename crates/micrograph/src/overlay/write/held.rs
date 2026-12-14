@@ -783,10 +783,6 @@ impl Held {
         &self.owners
     }
 
-    pub(crate) fn owners_mut(&mut self) -> &mut Owners {
-        &mut self.owners
-    }
-
     /// Refuses a write while an atomic batch is open, once the store has
     /// rolled back nodes values name, or of a store holding what its spec
     /// does not know.
@@ -900,14 +896,6 @@ impl Held {
             }
         }
         Ok(())
-    }
-
-    /// How many subjects of `loaded` have values the overlay `at` holds some of.
-    pub(crate) fn shadowed(&self, at: usize, loaded: &LoadedOverlay, below: &Below) -> Read<usize> {
-        match self.overlays.get(at) {
-            Some(held) => Ok(shadowed(held, loaded, below)?.len()),
-            None => Ok(0),
-        }
     }
 
     fn laid_over(&self, store: &mut Store, base: &mut Pool, below: Below) -> Read<Pieces> {
@@ -1507,25 +1495,6 @@ mod tests {
         pieces.text(store.records())
     }
 
-    fn macrograph(store: &mut Store, held: &mut Held, below: Below) -> String {
-        let meter = || TreeMeter::new(f64::INFINITY);
-        let Some((loaded, numbering, overlays)) = below else {
-            let (mut text, _) = held
-                .macrograph(store, meter(), None, None)
-                .expect("a macrograph");
-            return text.text(held, None).expect("a macrograph");
-        };
-        let beneath = Beneath {
-            loaded: &mut *loaded,
-            numbering,
-            overlays,
-        };
-        let (mut text, _) = held
-            .macrograph(store, meter(), Some(beneath), None)
-            .expect("a macrograph");
-        text.text(held, Some(loaded)).expect("a macrograph")
-    }
-
     // The micrograph `change` leaves, written with the loaded values beneath
     // those held, and written once every loaded value is held.
     fn layered_and_pulled(change: Change) -> (String, String) {
@@ -1749,17 +1718,15 @@ mod tests {
     #[test]
     fn writes_loaded_values_of_each_subject_kind_beneath_held_ones() {
         let (spec, document) = everywhere();
-        for write in [micrograph, macrograph] {
-            let (layered, pulled) = written_both(&spec, &document, &|_, _, _, _, _| {}, write);
-            assert_eq!(layered, pulled);
-            let (layered, pulled) = written_both(&spec, &document, &changed_everywhere, write);
-            assert_eq!(layered, pulled);
-            assert!(layered.contains("t.use0") && layered.contains("t.notes4"));
-        }
+        let (layered, pulled) = written_both(&spec, &document, &|_, _, _, _, _| {}, micrograph);
+        assert_eq!(layered, pulled);
+        let (layered, pulled) = written_both(&spec, &document, &changed_everywhere, micrograph);
+        assert_eq!(layered, pulled);
+        assert!(layered.contains("t.use0") && layered.contains("t.notes4"));
     }
 
     #[test]
-    fn writes_a_macrograph_of_loaded_values_once_the_store_grew() {
+    fn writes_loaded_values_of_each_subject_kind_once_the_store_grew() {
         let (spec, document) = everywhere();
         fn another(
             store: &mut Store,
@@ -1793,7 +1760,7 @@ mod tests {
         }
         let changes: [Change; 2] = [&another, &package];
         for change in changes {
-            let (layered, pulled) = written_both(&spec, &document, change, macrograph);
+            let (layered, pulled) = written_both(&spec, &document, change, micrograph);
             assert_eq!(layered, pulled);
         }
     }
@@ -1911,40 +1878,6 @@ mod tests {
                 .iter()
                 .all(|each| *each == written[0] && each.contains("n9"))
         );
-    }
-
-    #[test]
-    fn writes_a_macrograph_of_declared_overlays_the_registry_lacks() {
-        let (_, written) = declared_written(&|_, _, _, _, _| {}, macrograph);
-        assert!(written.iter().all(|each| *each == written[0]));
-    }
-
-    #[test]
-    fn writes_a_macrograph_of_declared_overlays_the_registry_lacks_once_grown() {
-        let (_, written) = declared_written(&grown_declared, macrograph);
-        assert!(
-            written
-                .iter()
-                .all(|each| *each == written[0] && each.contains("n9"))
-        );
-    }
-
-    #[test]
-    fn refuses_to_write_on_without_the_overlays_a_macrograph_began_over() {
-        let (spec, document) = everywhere();
-        let (mut store, numbering, mut loaded, mut held, pairs) = loaded(&spec, &document);
-        let beneath = Beneath {
-            loaded: &mut loaded,
-            numbering: &numbering,
-            overlays: &pairs,
-        };
-        let meter = TreeMeter::new(f64::INFINITY);
-        let (mut text, _) = held
-            .macrograph(&mut store, meter, Some(beneath), None)
-            .expect("a macrograph");
-        let next = text.next(&mut held, None, 16).map(|_| ());
-        assert!(refusal(next).contains("which are not given"));
-        assert!(text.next(&mut held, Some(&mut loaded), 16).is_ok());
     }
 
     #[test]

@@ -107,17 +107,6 @@ struct Calls {
 
 thread_local! {
     static OWNER: RefCell<Option<(sys::napi_env, Arc<Owner>)>> = const { RefCell::new(None) };
-    static RUNNING: RefCell<Option<Arc<Owner>>> = const { RefCell::new(None) };
-}
-
-/// Whether the JS thread of the task running here is tearing down: a task
-/// that waits on it would keep that teardown waiting.
-pub(crate) fn leaving() -> bool {
-    RUNNING.with_borrow(|owner| {
-        owner
-            .as_ref()
-            .is_some_and(|owner| locked(&owner.calls).gone)
-    })
 }
 
 struct Entered<'a>(&'a Owner);
@@ -209,10 +198,8 @@ impl<T: Task + 'static> ToNapiValue for Queued<T> {
             let Some(entered) = owner.enter() else {
                 return Box::new(|| {});
             };
-            RUNNING.set(Some(owner.clone()));
             let computed = panic::catch_unwind(AssertUnwindSafe(|| task.compute()))
                 .unwrap_or_else(|cause| Err(failed("task", cause)));
-            RUNNING.set(None);
             drop(entered);
             Box::new(move || {
                 deferred.resolve(move |env| {

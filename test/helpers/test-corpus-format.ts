@@ -29,7 +29,7 @@ import { extensionCases, extensionLine } from './test-corpus-extension.js'
 import { MicroSBOMRecordError } from '../../src/store/store.js'
 import { GraphTextError } from '../../src/graph/graph-errors.js'
 import { graphCoreProblems } from '../../src/graph/graph-validate.js'
-import { RECORD_EXAMPLE, RECORD_EXAMPLE_AFFECTS, RECORD_EXAMPLE_MACROGRAPH } from './test-record-example.js'
+import { RECORD_EXAMPLE, RECORD_EXAMPLE_AFFECTS } from './test-record-example.js'
 
 import type { CorpusFrom, CorpusRegistryName } from './test-corpus.js'
 import type { GraphArity, GraphRecordBlock } from '../../src/graph/graph-spec.js'
@@ -733,7 +733,7 @@ function typesOfOneName(doc: Doc): Doc {
   }
 }
 
-// Declared overlays named as a built-in and as each other, so §3a keys them by declaration indices
+// Declared overlays named as a built-in and as each other, so they are keyed by declaration indices
 // that differ from the order their records are read in; declaration 4 repeats 2 (W8).
 function namesClash(doc: Doc): Doc {
   const { declarations, overlays } = MICRO_SBOM_SPEC
@@ -1262,7 +1262,7 @@ type RoundTrip = {
   readonly name: string
   readonly from: CorpusFrom
   readonly micrograph: string
-  readonly macrograph: string
+  readonly canonical: string
   readonly registry: CorpusRegistryName
 }
 
@@ -1327,36 +1327,29 @@ const EXAMPLES = ['single-project', 'workspace-modules', 'dependency-groups', 'r
 async function roundTrips(): Promise<{ cases: RoundTrip[]; files: Generated[] }> {
   const files: Generated[] = []
   const cases: RoundTrip[] = []
-  const add = async (name: string, from: CorpusFrom, registry: CorpusRegistryName, micrograph: string, macrograph: string | { of: string }) => {
+  const add = async (name: string, from: CorpusFrom, registry: CorpusRegistryName, micrograph: string, canonical = name) => {
     const problems = await validateMicroSBOM(compactDocument(micrograph), CORPUS_REGISTRIES[registry])
     if (problems.length) {
       throw new Error(`Round trip ${name} breaks ${problems.map(problem => problem.rule).join(', ')}`)
     }
     files.push({ path: `format/micrographs/${name}.json`, text: micrograph })
-    if (typeof macrograph === 'string') {
-      files.push({ path: `format/macrographs/${name}.json`, text: macrograph })
-    }
-    cases.push({ name, from, registry, micrograph: name, macrograph: typeof macrograph === 'string' ? name : macrograph.of })
+    cases.push({ name, from, registry, micrograph: name, canonical })
   }
-  await add('spec-example', 'docs', 'micro-sbom', documentLines(JSON.parse(RECORD_EXAMPLE)), RECORD_EXAMPLE_MACROGRAPH)
+  await add('spec-example', 'docs', 'micro-sbom', documentLines(JSON.parse(RECORD_EXAMPLE)))
   for (const name of EXAMPLES) {
     const read = (file: string) => readFileSync(new URL(`../../examples/${name}/${file}`, import.meta.url), 'utf8')
-    await add(`example-${name}`, 'snapshot', name === 'shared-type' || name === 'dependency-groups' ? 'example' : 'micro-sbom', read('micrograph.json'), read('macrograph.json'))
+    await add(`example-${name}`, 'snapshot', name === 'shared-type' || name === 'dependency-groups' ? 'example' : 'micro-sbom', read('micrograph.json'))
   }
   for (const seed of [1, 2, 3, 4]) {
     const overlays = await withValues((await lockfileDocument(seed, 1 + (seed % 2), seed % 2 === 0)).written, seed)
-    const micrograph = await exportedText(overlays, { encoding: 'micrograph' })
-    const macrograph = await exportedText(overlays, { encoding: 'macrograph' })
-    await add(`generated-${seed}`, 'snapshot', 'test', documentLines(JSON.parse(micrograph)), macrograph)
+    await add(`generated-${seed}`, 'snapshot', 'test', documentLines(JSON.parse(await exportedText(overlays))))
   }
   // One document with two runs' values: subjects valued differently keep both as claims.
   const { written } = await lockfileDocument(1, 2, false)
   const composed = await composeMicroSBOMOverlays(GENERATED_REGISTRY, identity, [await withValues(written, 1), await withValues(written, 5)])
-  const micrograph = await exportedText(composed, { encoding: 'micrograph' })
-  await add('generated-claims', 'snapshot', 'test', documentLines(JSON.parse(micrograph)), await exportedText(composed, { encoding: 'macrograph' }))
-  const located = await locationTexts()
-  await add('location-text', 'snapshot', 'micro-sbom', documentLines(JSON.parse(await exportedText(located, { encoding: 'micrograph' }))), await exportedText(located, { encoding: 'macrograph' }))
-  // Out of §6's order: written as their canonical documents are, and imported as them.
+  await add('generated-claims', 'snapshot', 'test', documentLines(JSON.parse(await exportedText(composed))))
+  await add('location-text', 'snapshot', 'micro-sbom', documentLines(JSON.parse(await exportedText(await locationTexts()))))
+  // Out of §6's order: written as their canonical micrographs are.
   const reordered = async (name: string, of: string, reorder: (doc: Doc) => Doc) => {
     const trip = cases.find(each => each.name === of)
     const file = files.find(({ path }) => path === `format/micrographs/${of}.json`)
@@ -1367,7 +1360,7 @@ async function roundTrips(): Promise<{ cases: RoundTrip[]; files: Generated[] }>
     if (!isObject(parsed)) {
       throw new TypeError(`Round trip ${of} is no object`)
     }
-    await add(name, 'construction', trip.registry, documentLines(reorder(parsed)), { of })
+    await add(name, 'construction', trip.registry, documentLines(reorder(parsed)), of)
   }
   await reordered('reordered-packages', 'generated-1', doc => dependenciesSwapped(doc, 2))
   await reordered('reordered-modules', 'generated-1', doc => dependenciesSwapped(doc, 1))
@@ -1451,7 +1444,7 @@ async function unreachedDelta(declared: boolean): Promise<Doc> {
   const overlays = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, CORPUS_REGISTRIES['micro-sbom'])
   const numbering = await overlays.store.numbering()
   overlays.set('declarations', [9, 8, 7, 5].map(position => numbering.node(position)), { file: 'app/build.file' })
-  return JSON.parse(await exportedText(overlays, { encoding: 'micrograph' }))
+  return JSON.parse(await exportedText(overlays))
 }
 
 async function lockfileFormCases(): Promise<ValidateCase[]> {
@@ -1489,8 +1482,8 @@ type LoadAnswer =
   | { readonly refused: string }
 
 // Each overlay's name, or, for a declared one sharing its name with a built-in
-// or another declared one, its name, `#` and its declaration's index (§3a).
-function macrographKeys(
+// or another declared one, its name, `#` and its declaration's index.
+function overlayKeys(
   owners: GraphOverlayOwners,
   keys: readonly string[],
   index: (declared: GraphDeclared) => number,
@@ -1522,7 +1515,7 @@ export async function corpusLoadAnswer(doc: unknown, registry: CorpusRegistryNam
     }
     throw error
   }
-  const keys = macrographKeys(loaded.owners, loaded.keys, firstDeclaration(documentDeclarations(doc)))
+  const keys = overlayKeys(loaded.owners, loaded.keys, firstDeclaration(documentDeclarations(doc)))
   const overlays = await Promise.all(
     [...keys]
       .sort(([, x], [, y]) => compareCodeUnits(x, y))
@@ -1578,7 +1571,7 @@ function firstDeclaration(declarations: ReadonlyMap<number, GraphDeclared>): (de
 
 // The micrograph a document's loaded overlays write again, with the nodes they were loaded for.
 export async function corpusRewritten(doc: unknown, registry: CorpusRegistryName): Promise<string> {
-  return exportedText(await MicroSBOMOverlays.load(JSON.stringify(doc), identity, CORPUS_REGISTRIES[registry]), { encoding: 'micrograph' })
+  return exportedText(await MicroSBOMOverlays.load(JSON.stringify(doc), identity, CORPUS_REGISTRIES[registry]))
 }
 
 // The text a rewrite writes, or its refusal for dropping what the reader does not know (E8).

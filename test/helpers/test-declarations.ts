@@ -5,7 +5,6 @@ import { GraphOverlayOwners, graphKeyedRecord } from '../../src/overlay/overlay-
 import { graphDeclarationsOf } from '../../src/overlay/overlay.js'
 
 import type { GraphRecordBlock } from '../../src/graph/graph-spec.js'
-import type { GraphDeclarationRecord } from '../../src/overlay/overlay-declarations.js'
 import type { GraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
 
 /** A record list (`test-record-list.ts`) declared as a writer of `registry` declares it. */
@@ -56,15 +55,6 @@ export function declaredIn<Values>(
         : record
     }),
   ]
-}
-
-export function macrographDeclarations<Values>(
-  registry: GraphOverlayRegistry<Values>,
-  names: Iterable<string>,
-): readonly GraphDeclarationRecord[] {
-  const owners = GraphOverlayOwners.of(registry, MICRO_SBOM_BUILT_INS)
-  const keys = [...names].filter(name => owners.owner(name)?.declared)
-  return graphDeclarationsOf(MICRO_SBOM_SPEC, owners, keys).records
 }
 
 /** A micrograph's declarations written anew, as a writer of `registry` declares its records. */

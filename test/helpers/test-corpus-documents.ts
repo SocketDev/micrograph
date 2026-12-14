@@ -124,6 +124,6 @@ export async function lockfileDocument(
       )
     }
   }
-  const doc: unknown = JSON.parse(await exportedText(overlays, { encoding: 'micrograph' }))
+  const doc: unknown = JSON.parse(await exportedText(overlays))
   return { doc: nodeListOf(MICRO_SBOM_SPEC, doc), written: doc }
 }

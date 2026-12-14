@@ -10,7 +10,7 @@ import type { GraphOverlayRule } from './overlay-forms.js'
 import type { GraphOverlayDeclaration, GraphOverlayRegistry } from './overlay-registry.js'
 
 export type GraphDocumentOverlay = {
-  // As §3a keys it: its name, or `name#i`, i its declaration's index, on a clash.
+  // Its name, or `name#i`, i its declaration's index, on a clash.
   readonly key: string
   readonly name: string
   readonly subject: string
@@ -79,7 +79,7 @@ export function graphOverlayEngineError(
 }
 
 /** An engine refusal of kind `overlay`, as `engineError` reads kinds other than its own. */
-export function graphOverlayRefusal(kind: string, rule: string | undefined, message: string): Error | undefined {
+function graphOverlayRefusal(kind: string, rule: string | undefined, message: string): Error | undefined {
   if (kind !== 'overlay' || rule === undefined || !isGraphOverlayRule(rule)) {
     return undefined
   }

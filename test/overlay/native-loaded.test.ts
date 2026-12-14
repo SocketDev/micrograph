@@ -267,22 +267,6 @@ describe('NativeLoaded', () => {
     }
   })
 
-  it('writes a macrograph beneath held values until the loaded ones close', async () => {
-    const text = textOf('spec-example')
-    const store = await storeOf(text)
-    const loaded = await loadedOn(store, text)
-    const held = heldOn(store)
-    const pairs = registered(loaded).flatMap(({ key, at }) => [held.overlay(key) ?? -1, at])
-    const macrograph = await engine().macrographOf(held, loaded, pairs, null)
-    try {
-      expect(await macrograph.next(16)).not.toBeNull()
-      loaded.close()
-      await expect(macrograph.next(16)).rejects.toThrow(/closed/)
-    } finally {
-      macrograph.close()
-    }
-  })
-
   it('copies loaded values of subjects the source does not hold', async () => {
     const text = textOf('spec-example')
     const store = await storeOf(text)

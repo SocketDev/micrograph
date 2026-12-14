@@ -1,13 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import {
-  macrographText,
-  microSBOMMacrograph,
-} from '@socketsecurity/micrograph/macrograph'
 import { MICRO_SBOM_SPEC } from '@socketsecurity/micrograph/document'
 import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
-import { exportMicroSBOM } from '@socketsecurity/micrograph/micro-sbom-export'
-import { importMicroSBOM } from '@socketsecurity/micrograph/micro-sbom-import'
 import { validateMicroSBOM } from '@socketsecurity/micrograph/validate'
 
 import { build as composition } from './composition/build.js'
@@ -43,24 +37,10 @@ async function matches<Values>(
   overlays: MicroSBOMOverlays<string, Values>,
 ): Promise<void> {
   const micrograph = await micrographText(overlays)
-  const macrograph = macrographText(await microSBOMMacrograph(overlays))
   await expect(micrograph).toMatchFileSnapshot(`./${name}/micrograph.json`)
-  await expect(macrograph).toMatchFileSnapshot(`./${name}/macrograph.json`)
-  const streamed: string[] = []
-  const chunks = exportMicroSBOM(overlays, { encoding: 'macrograph', size: 5 })
-  for await (const chunk of chunks) {
-    streamed.push(chunk)
-  }
-  expect(streamed.join('')).toBe(macrograph)
   expect(await validateMicroSBOM(micrograph, overlays.registry)).toEqual([])
-  const loaded = await MicroSBOMOverlays.load(
-    micrograph,
-    (id: string) => id,
-    overlays.registry,
-  )
-  expect(macrographText(await microSBOMMacrograph(loaded))).toBe(macrograph)
-  const imported = await importMicroSBOM(macrograph, (id: string) => id, overlays.registry)
-  expect(await micrographText(imported)).toBe(micrograph)
+  const loaded = await MicroSBOMOverlays.load(micrograph, (id: string) => id, overlays.registry)
+  expect(await micrographText(loaded)).toBe(micrograph)
 }
 
 function example<Values>(

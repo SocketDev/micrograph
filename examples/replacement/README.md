@@ -6,4 +6,3 @@ Members `app`, `cli` and `lib` all use alpha, which uses beta. beta brings in ga
 - `lib`'s group (group 1) lists a replacement (0): from beta on gamma 1.0.0 (dependency 1) to beta on gamma 2.0.0 (4). Reading `lib`'s tree, alpha's edge goes to 4 instead.
 - So alpha is recorded once, not copied for `lib` because of a difference two levels down.
 - `app` and `cli` have equal groups, so they share one group record (0).
-- In the macrograph the replacement reads `{ "from": 1, "to": 4 }`, by the workspace's dependency indices.

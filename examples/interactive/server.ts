@@ -9,8 +9,6 @@ import { brotliCompress } from 'node:zlib'
 import { MICRO_SBOM_SPEC, isObject } from '@socketsecurity/micrograph/document'
 import { GraphQueryEngine, Q } from '@socketsecurity/micrograph/graph-query'
 import { LockfileWorkspace, lockfileGraph } from '@socketsecurity/micrograph/lockfile'
-import { exportMicroSBOM } from '@socketsecurity/micrograph/micro-sbom-export'
-import { importMicroSBOM } from '@socketsecurity/micrograph/micro-sbom-import'
 import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
 import { MICRO_SBOM_OVERLAY_DECLARATIONS, defineGraphOverlayRegistry } from '@socketsecurity/micrograph/overlay-registry'
 import { MicroSBOMStore, microSBOMNodesOf } from '@socketsecurity/micrograph/store'
@@ -239,7 +237,7 @@ export async function syntheticDocument(seed: number, scale = 1): Promise<string
     overlays.set(DEVELOPMENT, [node(producer), lockfile.workspace, at(lockfile.members, member), at(at(lockfile.groups, member), group)], true)
   }
   const chunks: string[] = []
-  for await (const chunk of exportMicroSBOM(overlays, { encoding: 'micrograph' })) {
+  for await (const chunk of overlays.chunks()) {
     chunks.push(chunk)
   }
   return chunks.join('')
@@ -856,7 +854,7 @@ async function readInput(bytes: Uint8Array) {
     throw new RefusedInput('The file is not UTF-8 text, so no MicroSBOM')
   }
   try {
-    return await importMicroSBOM(text, (id: string) => id, REGISTRY)
+    return await MicroSBOMOverlays.load(text, (id: string) => id, REGISTRY)
   } catch (error) {
     throw new RefusedInput(`Not a MicroSBOM this explorer reads: ${error instanceof Error ? error.message : String(error)}`)
   }
@@ -982,7 +980,7 @@ export class Scan {
     const encoder = new TextEncoder()
     const pieces: Uint8Array[] = []
     let length = 0
-    for await (const chunk of exportMicroSBOM(this.composed, { encoding: 'micrograph' })) {
+    for await (const chunk of this.composed.chunks()) {
       const piece = encoder.encode(chunk)
       pieces.push(piece)
       length += piece.length

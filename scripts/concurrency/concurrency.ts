@@ -7,7 +7,6 @@ import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 
 import { MICRO_SBOM_SPEC } from '@socketsecurity/micrograph/document'
-import { exportMicroSBOM } from '@socketsecurity/micrograph/micro-sbom-export'
 import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
 import { graphDeclarationRecords } from '@socketsecurity/micrograph/overlay-declarations'
 import { graphOverlayNames } from '@socketsecurity/micrograph/overlay-registry'
@@ -30,7 +29,7 @@ export async function prepareConcurrency(dir: string, size: number, seed: number
   const built = (await buildStressGraph(shape)).overlays
   const path = join(dir, 'doc.json')
   try {
-    await pipeline(exportMicroSBOM(built, { encoding: 'micrograph', size: 1 << 20 }), createWriteStream(path))
+    await pipeline(built.chunks(1 << 20), createWriteStream(path))
   } finally {
     built.close()
   }

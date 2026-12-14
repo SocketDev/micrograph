@@ -28,7 +28,6 @@ import { identity, rejection } from '../helpers/test-utils.js'
 import { storeAnswer, storeCaseOf } from '../helpers/test-corpus-store.js'
 import { corpusExtensionAnswer } from '../helpers/test-corpus-extension.js'
 import { valueCoreProblems } from '../helpers/test-corpus-core.js'
-import { importMicroSBOM } from '../../src/format/micro-sbom-import.js'
 import { validateMicroSBOM } from '../../src/format/validate.js'
 
 import type { MicroSBOMNodeInput } from '../../src/format/micro-sbom.generated.js'
@@ -236,24 +235,18 @@ describe('the format corpus: writing', () => {
     for (const value of list(input, 'values')) {
       overlays.set(text(value, 'overlay'), positions(field(value, 'subject')).map(handle), field(value, 'value'))
     }
-    const written = await exportedText(overlays, { encoding: 'micrograph' })
+    const written = await exportedText(overlays)
     expect(written).toBe(field(each, 'expected'))
     expect(await validateMicroSBOM(written, registry)).toEqual([])
   })
 })
 
-describe('the format corpus: micrograph and macrograph', () => {
+describe('the format corpus: round trips', () => {
   const cases = corpusLines('format/roundtrip.jsonl')
   it.each(cases.map(each => [text(each, 'name'), each] as const))('%s', async (_, each) => {
-    const registry = registryOf(each)
-    const micrographOf = (field: string) => compactDocument(readCorpus(`format/micrographs/${text(each, field)}.json`))
-    const canonical = micrographOf('macrograph')
-    const macrograph = readCorpus(`format/macrographs/${text(each, 'macrograph')}.json`)
-    const loaded = await MicroSBOMOverlays.load(micrographOf('micrograph'), identity, registry)
-    expect(await exportedText(loaded, { encoding: 'micrograph' })).toBe(canonical)
-    expect(await exportedText(loaded, { encoding: 'macrograph' })).toBe(macrograph)
-    const imported = await importMicroSBOM(macrograph, identity, registry)
-    expect(await exportedText(imported, { encoding: 'micrograph' })).toBe(canonical)
+    const textOf = (field: string) => compactDocument(readCorpus(`format/micrographs/${text(each, field)}.json`))
+    const loaded = await MicroSBOMOverlays.load(textOf('micrograph'), identity, registryOf(each))
+    expect(await exportedText(loaded)).toBe(textOf('canonical'))
   })
 })
 

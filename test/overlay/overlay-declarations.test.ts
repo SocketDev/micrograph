@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest'
 
-import { microSBOMMacrograph, macrographText } from '../../src/format/macrograph.js'
-import { importMicroSBOM } from '../../src/format/micro-sbom-import.js'
 import { MICRO_SBOM_BUILT_INS } from '../../src/format/micro-sbom-built-ins.js'
 import { validateMicroSBOM } from '../../src/format/validate.js'
 import { graphDeclarationOf, graphKeyedRecord, placeGraphDeclarations } from '../../src/overlay/overlay-declarations.js'
@@ -14,7 +12,7 @@ import {
 import { MicroSBOMOverlays, composeMicroSBOMOverlays } from '../../src/overlay/overlay.js'
 import { collected, GUAVA, identity, newStore, reactor } from '../helpers/test-utils.js'
 
-import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
+import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
 
 import type { MicroSBOM } from '../../src/format/document.js'
 import type { MicroSBOMStore } from '../../src/store/store.js'
@@ -239,13 +237,6 @@ describe('Declared overlays', () => {
     expect(read.all('example.x', guava)).toEqual(['one', 'two'])
     expect(() => read.get('example.x', guava)).toThrow(/^Overlay example\.x of declaration 0 has 2 claims of the subject$/)
     read.set('example.x', guava, 'two')
-    const macrograph = await microSBOMMacrograph(read)
-    expect(macrograph.packages?.find(({ package: { id } }) => id === GUAVA)).toEqual({
-      package: { id: GUAVA },
-      claims: { example: { x: ['one', 'two'] } },
-    })
-    const imported = await importMicroSBOM(macrographText(macrograph), identity, AS_TEXT)
-    expect(await imported.document()).toEqual(doc)
     read.set('example.x', guava, 'three')
     expect(read.all('example.x', guava)).toEqual(['one', 'three', 'two'])
   })
@@ -314,17 +305,5 @@ describe('Declared overlays', () => {
     }
     expect(await rewritten(AS_TEXT)).toEqual(doc)
     expect(await rewritten(MICRO_SBOM_OVERLAYS)).toEqual(doc)
-  })
-
-  it('key a macrograph by name and declaration where names clash, and read back', async () => {
-    const read = await MicroSBOMOverlays.load(JSON.stringify(await clashing()), identity, AS_TEXT)
-    const macrograph = await microSBOMMacrograph(read)
-    expect(macrograph.declarations?.map(({ name }) => name)).toEqual(['example.x', 'example.x'])
-    const [values] = macrograph.packages ?? []
-    const example = isObject(values?.overlays) ? values.overlays['example'] : undefined
-    expect(isObject(example) && Object.keys(example).sort()).toEqual(['x#0', 'x#1'])
-    const text = macrographText(macrograph)
-    const back = await importMicroSBOM(text, identity, AS_TEXT)
-    expect(await back.document()).toEqual(await read.document())
   })
 })

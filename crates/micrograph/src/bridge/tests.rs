@@ -18,10 +18,7 @@ use crate::graph::records::Records;
 use crate::overlay::error::Refusal;
 use crate::overlay::load::{LoadOptions, Loaded, load};
 use crate::overlay::registry::{Declaration, Registry};
-use crate::overlay::trees::TreeMeter;
 use crate::overlay::types::{Type, ValueType};
-use crate::overlay::write::beneath::Beneath;
-use crate::overlay::write::held::Held;
 use crate::query::overlays::{Overlays, ValuesBuilder};
 use crate::spec::Spec;
 use crate::store::{Numbering, Store};
@@ -493,224 +490,8 @@ fn rendered(listings: [&Listing; 2]) -> [(BTreeSet<String>, Vec<Vec<String>>); 2
     })
 }
 
-// The facts a macrograph states (§3a), read from its JSON alone.
-struct Reference<'a> {
-    sink: &'a mut Listing,
-    keys: HashMap<String, (PredicateId, bool)>,
-    packages: Option<u32>,
-}
-
 fn texts(value: &Json) -> &str {
     value.as_str().expect("a string")
-}
-
-fn list(value: &Json) -> &[Json] {
-    value.as_array().map_or(&[], Vec::as_slice)
-}
-
-impl Reference<'_> {
-    fn of(macrograph: &Json, built_ins: &Registry, sink: &mut Listing) {
-        let mut keys = HashMap::default();
-        for (name, declaration) in &built_ins.entries {
-            if let Declaration::Overlay { repeatable, .. } = declaration {
-                let named = predicate_of(name);
-                let predicate = sink.predicate(named).expect("a built-in");
-                keys.insert(name.clone(), (predicate, *repeatable));
-            }
-        }
-        let declarations = list(&macrograph["declarations"]);
-        let overlay = |at: usize| declarations[at].get("subject").is_some();
-        for (at, declared) in declarations.iter().enumerate() {
-            if !overlay(at) {
-                continue;
-            }
-            let name = texts(&declared["name"]);
-            let alike = (0..declarations.len())
-                .filter(|&other| overlay(other) && texts(&declarations[other]["name"]) == name)
-                .count();
-            let key = match keys.contains_key(name) || alike > 1 {
-                true => format!("{name}#{at}"),
-                false => name.to_string(),
-            };
-            let uses = Reference::types(declarations, &declared["uses"], sink);
-            let columns = context(texts(&declared["subject"]));
-            let predicate = sink
-                .declare(name, &columns, &declared["value"], &uses)
-                .expect("a declared predicate");
-            let repeatable = declared["repeatable"].as_bool().unwrap_or(false);
-            keys.insert(key, (predicate, repeatable));
-        }
-        let mut reference = Reference {
-            sink,
-            keys,
-            packages: None,
-        };
-        for producer in list(&macrograph["producers"]) {
-            reference.producer(producer);
-        }
-        for package in list(&macrograph["packages"]) {
-            let graph = match reference.packages {
-                Some(graph) => graph,
-                None => *reference.packages.insert(reference.sink.graph()),
-            };
-            let id = reference.word(&package["package"]["id"]);
-            reference.values(package, graph, &[Of::Word(id)]);
-        }
-    }
-
-    fn types(declarations: &[Json], uses: &Json, sink: &mut Listing) -> Vec<TypeId> {
-        list(uses)
-            .iter()
-            .map(|at| {
-                let declared = &declarations[at.as_u64().expect("an index") as usize];
-                let uses = Reference::types(declarations, &declared["uses"], sink);
-                sink.declare_type(texts(&declared["name"]), &declared["value"], &uses)
-                    .expect("a type")
-            })
-            .collect()
-    }
-
-    fn word(&mut self, text: &Json) -> u32 {
-        self.sink.word(texts(text)).expect("a word")
-    }
-
-    fn state(&mut self, graph: u32, predicate: &str, terms: &[Of<'_, u32>]) {
-        let predicate = self.sink.predicate(predicate).expect("a predicate");
-        self.sink.state(graph, predicate, terms).expect("a fact");
-    }
-
-    fn define(&mut self, predicate: &str, terms: &[Of<'_, u32>]) {
-        let predicate = self.sink.predicate(predicate).expect("a predicate");
-        self.sink.define(predicate, terms).expect("a fact");
-    }
-
-    fn flags(&mut self, object: &Json, node: BNode) {
-        for flag in ["unresolved", "incomplete"] {
-            if object.get(flag).is_some() {
-                self.define(flag, &[Of::Node(node)]);
-            }
-        }
-    }
-
-    fn values(&mut self, object: &Json, graph: u32, context: &[Of<'_, u32>]) {
-        for (member, claims) in [("overlays", false), ("claims", true)] {
-            if let Some(Json::Object(values)) = object.get(member) {
-                self.keyed(values, "", claims, graph, context);
-            }
-        }
-    }
-
-    fn keyed(
-        &mut self,
-        values: &serde_json::Map<String, Json>,
-        namespace: &str,
-        claims: bool,
-        graph: u32,
-        context: &[Of<'_, u32>],
-    ) {
-        for (key, value) in values {
-            let key = format!("{namespace}{key}");
-            let Some(&(predicate, repeatable)) = self.keys.get(&key) else {
-                let Json::Object(inner) = value else {
-                    panic!("no overlay {key}");
-                };
-                self.keyed(inner, &format!("{key}."), claims, graph, context);
-                continue;
-            };
-            let each: Vec<&Json> = match claims || repeatable {
-                true => list(value).iter().collect(),
-                false => vec![value],
-            };
-            for value in each {
-                let mut terms = context.to_vec();
-                terms.push(Of::Value(value));
-                self.sink.state(graph, predicate, &terms).expect("a fact");
-            }
-        }
-    }
-
-    fn producer(&mut self, producer: &Json) {
-        let graph = self.sink.graph();
-        for field in ["tool", "source", "run"] {
-            if let Some(text) = producer.get(field) {
-                let word = self.word(text);
-                self.state(graph, field, &[Of::Word(word)]);
-            }
-        }
-        for workspace in list(&producer["workspaces"]) {
-            self.workspace(workspace, graph);
-        }
-        self.values(producer, graph, &[]);
-    }
-
-    fn package(&mut self, package: &Json, graph: u32) -> Of<'static, u32> {
-        let id = self.word(&package["id"]);
-        self.values(package, graph, &[Of::Word(id)]);
-        Of::Word(id)
-    }
-
-    fn workspace(&mut self, workspace: &Json, graph: u32) {
-        let local = Of::Workspace(self.sink.workspace(graph));
-        let entries = list(&workspace["dependencies"]);
-        let nodes: Vec<BNode> = entries
-            .iter()
-            .map(|_| self.sink.dependency().expect("a node"))
-            .collect();
-        let node = |index: &Json| Of::Node(nodes[index.as_u64().expect("an index") as usize]);
-        for (entry, &dependency) in entries.iter().zip(&nodes) {
-            let of = Of::Node(dependency);
-            if let Some(package) = entry.get("package") {
-                let id = self.package(package, graph);
-                self.define("package", &[of, id]);
-            }
-            if let Some(key) = entry.get("member") {
-                let key = Of::Word(self.word(key));
-                self.define("module", &[of, key]);
-            }
-            for child in list(&entry["dependsOn"]) {
-                self.define("dependsOn", &[of, node(child)]);
-            }
-            self.flags(entry, dependency);
-        }
-        let root = Of::Word(self.word(&workspace["root"]));
-        self.state(graph, "root", &[local, root]);
-        for member in list(&workspace["members"]) {
-            let key = Of::Word(self.word(&member["key"]));
-            self.state(graph, "member", &[local, key]);
-            if let Some(package) = member.get("package") {
-                let id = self.package(package, graph);
-                self.state(graph, "memberPackage", &[local, key, id]);
-            }
-            for group in list(&member["dependencyGroups"]) {
-                let at = self.sink.group().expect("a node");
-                let of = Of::Node(at);
-                let name = Of::Word(self.word(&group["name"]));
-                self.define("name", &[of, name]);
-                for direct in list(&group["direct"]) {
-                    self.define("direct", &[of, node(direct)]);
-                }
-                for replacement in list(&group["replacements"]) {
-                    let ends = [node(&replacement["from"]), node(&replacement["to"])];
-                    self.define("replaced", &[of, ends[0], ends[1]]);
-                }
-                self.flags(group, at);
-                self.state(graph, "group", &[local, key, of]);
-                self.values(group, graph, &[local, key, of]);
-                for used in list(&group["uses"]) {
-                    self.values(used, graph, &[local, key, of, node(&used["dependency"])]);
-                }
-            }
-            self.values(member, graph, &[local, key]);
-            for dependency in list(&member["dependencies"]) {
-                let terms = [local, key, node(&dependency["dependency"])];
-                self.values(dependency, graph, &terms);
-            }
-        }
-        for unreached in list(&workspace["unreached"]) {
-            self.state(graph, "unreached", &[local, node(unreached)]);
-        }
-        self.values(workspace, graph, &[local]);
-    }
 }
 
 fn root() -> PathBuf {
@@ -792,61 +573,6 @@ fn opened(spec: &Arc<Spec>, document: &str, registry: &Registry) -> Opened {
         records,
         loaded,
     }
-}
-
-fn macrograph(spec: &Spec, document: &str, registry: &Registry, opened: &mut Opened) -> Json {
-    let mut held = Held::new(registry, built_ins()).expect("overlays");
-    let named = |record: &Json| -> Json {
-        let record = record.as_object().expect("a declaration");
-        let names = &spec.declarations.keys;
-        let named = record.iter().map(|(key, value)| {
-            let (name, _) = names.iter().find(|(_, of)| of == key).expect("a member");
-            (name.clone(), value.clone())
-        });
-        Json::Object(named.collect())
-    };
-    let json: Json = serde_json::from_str(document).expect("JSON");
-    let block = match &json[&spec.declarations.key] {
-        Json::Array(records) => Json::Array(records.iter().map(named).collect()).to_string(),
-        _ => "[]".to_string(),
-    };
-    let loaded = &mut opened.loaded;
-    let mut pairs = Vec::new();
-    for at in 0..loaded.overlays.len() {
-        let key = loaded.overlays[at].key.clone();
-        let owner = loaded.owners.owner(&key).expect("an owner");
-        let overlay = match owner.registered {
-            true => held.overlay(&key).expect("an overlay"),
-            false => {
-                let index = owner
-                    .declared
-                    .as_ref()
-                    .and_then(|declared| loaded.owners.declaration_index(declared));
-                let name = owner.name.clone();
-                let declaration = index.map(|at| (block.as_str(), at));
-                held.own(&key, &name, declaration, &opened.store)
-                    .expect("an overlay")
-            }
-        };
-        pairs.push((overlay, at));
-    }
-    let beneath = Beneath {
-        loaded,
-        numbering: &opened.numbering,
-        overlays: &pairs,
-    };
-    let (mut text, _) = held
-        .macrograph(
-            &mut opened.store,
-            TreeMeter::new(f64::INFINITY),
-            Some(beneath),
-            None,
-        )
-        .unwrap_or_else(|refusal| panic!("a macrograph: {refusal:?}"));
-    let text = text
-        .text(&mut held, Some(&mut opened.loaded))
-        .unwrap_or_else(|refusal| panic!("a macrograph: {refusal:?}"));
-    serde_json::from_str(&text).expect("a macrograph is JSON")
 }
 
 // The overlays the registry declares, as an engine holds them:
@@ -943,13 +669,13 @@ fn differs(found: &Listing, expected: &Listing) -> Option<String> {
     let only = |x: &BTreeSet<String>, y: &BTreeSet<String>| x.difference(y).next().cloned();
     if found.0 != expected.0 {
         return Some(format!(
-            "define: bridged only {:?}, macrograph only {:?}",
+            "define: bridged only {:?}, listed only {:?}",
             only(&found.0, &expected.0),
             only(&expected.0, &found.0)
         ));
     }
     Some(format!(
-        "graphs:\n  bridged    {:?}\n  macrograph {:?}",
+        "graphs:\n  bridged {:?}\n  listed  {:?}",
         found.1, expected.1
     ))
 }
@@ -958,18 +684,10 @@ fn differs(found: &Listing, expected: &Listing) -> Option<String> {
 fn check(name: &str, document: &str, registry: &Registry, failed: &mut Vec<String>) -> usize {
     let spec = spec();
     let mut opened = opened(&spec, document, registry);
-    let macrograph = macrograph(&spec, document, registry, &mut opened);
     let built_ins = built_ins();
-    let mut expected = Listing::new(&built_ins);
-    Reference::of(&macrograph, &built_ins, &mut expected);
-    match listing_of(&spec, &opened.records, &mut opened.loaded) {
-        Ok(found) => {
-            if let Some(difference) = differs(&found, &expected) {
-                failed.push(format!("{name}: {difference}"));
-            }
-        }
-        Err(refusal) => failed.push(format!("{name} listed: {refusal}")),
-    }
+    let expected = listing_of(&spec, &opened.records, &mut opened.loaded)
+        .map_err(|refusal| failed.push(format!("{name} listed: {refusal}")))
+        .ok();
     let runs = [
         (
             "built",
@@ -992,7 +710,10 @@ fn check(name: &str, document: &str, registry: &Registry, failed: &mut Vec<Strin
                     failed.push(format!("{name} {via} numbered: {broken}"));
                 }
                 let built = listed(&bridged.document, &built_ins);
-                if let Some(difference) = differs(&built, &expected) {
+                if let Some(difference) = expected
+                    .as_ref()
+                    .and_then(|expected| differs(&built, expected))
+                {
                     failed.push(format!("{name} {via}: {difference}"));
                 }
             }
@@ -1120,7 +841,7 @@ fn lines(path: &str) -> Vec<Json> {
 }
 
 #[test]
-fn bridges_the_corpus_as_its_macrographs_state() {
+fn bridges_the_corpus_built_and_stored_as_listed() {
     #[derive(serde::Deserialize)]
     struct Raw {
         name: String,

@@ -537,47 +537,6 @@ impl Breaks {
     }
 }
 
-/// Whether bytes given a piece at a time are UTF-8.
-#[derive(Default)]
-pub(crate) struct Utf8 {
-    broken: bool,
-    // A character's first bytes, ending the last piece.
-    carry: Vec<u8>,
-}
-
-impl Utf8 {
-    pub(crate) fn feed(&mut self, mut bytes: &[u8]) {
-        if self.broken {
-            return;
-        }
-        while !self.carry.is_empty() {
-            let Some((&byte, rest)) = bytes.split_first() else {
-                return;
-            };
-            self.carry.push(byte);
-            bytes = rest;
-            match std::str::from_utf8(&self.carry) {
-                Ok(_) => self.carry.clear(),
-                Err(problem) if problem.error_len().is_none() => {}
-                Err(_) => {
-                    self.broken = true;
-                    return;
-                }
-            }
-        }
-        if let Err(problem) = std::str::from_utf8(bytes) {
-            match problem.error_len() {
-                Some(_) => self.broken = true,
-                None => self.carry = bytes[problem.valid_up_to()..].to_vec(),
-            }
-        }
-    }
-
-    pub(crate) fn finish(&self) -> bool {
-        !self.broken && self.carry.is_empty()
-    }
-}
-
 fn unit_digits(digits: &[u8]) -> Option<u32> {
     let digits: &[u8; 4] = digits.try_into().ok()?;
     u32::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
@@ -640,7 +599,7 @@ fn unescaped(raw: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Breaks, GRAPH_MAX_DEPTH, Utf8, i_json_census, i_json_text};
+    use super::{Breaks, GRAPH_MAX_DEPTH, i_json_census, i_json_text};
 
     #[test]
     fn counts_each_blocks_records_and_the_numbers_under_their_members() {
@@ -663,14 +622,13 @@ mod tests {
     }
 
     fn streamed(json: &[u8], pieces: impl Iterator<Item = usize>) -> Option<String> {
-        let (mut breaks, mut utf8) = (Breaks::default(), Utf8::default());
+        let mut breaks = Breaks::default();
         let mut from = 0;
         for cut in pieces.chain([json.len()]) {
             breaks.feed(&json[from..cut]);
-            utf8.feed(&json[from..cut]);
             from = cut;
         }
-        if !utf8.finish() {
+        if std::str::from_utf8(json).is_err() {
             return Some("is not UTF-8".into());
         }
         breaks.finish().err()
