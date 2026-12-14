@@ -3,7 +3,7 @@ mod read;
 mod tests;
 mod write;
 
-pub use read::read;
+pub use read::{read, read_from};
 pub use write::write;
 
 use crate::facts::codec::{DeclarationKeys, numbered};

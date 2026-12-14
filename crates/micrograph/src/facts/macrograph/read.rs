@@ -1,63 +1,116 @@
 use std::fmt::{self, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::rc::Rc;
 
 use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
-use serde_json::value::RawValue;
 
 use crate::facts::build::Builder;
 use crate::facts::codec::declare;
 use crate::facts::macrograph::{DECLARATION_KEYS, MEMBERS, Nest, WORKSPACES, keys};
 use crate::facts::model::{Document, PredicateId, Skipped, Sort};
-use crate::util::i_json::{text_break, whole};
+use crate::util::i_json::{Breaks, Utf8, text_break, text_refused, whole};
 use crate::util::seeded::{HashMap, HashSet};
 use crate::work::{Done, Fail, Work, error};
 
-const ROOT: [&str; 7] = [
-    "spec",
-    "encoding",
-    "version",
-    DECLARATION_KEYS.block,
-    "dependencies",
-    "groups",
-    "graphs",
-];
-
+/// Reads in two passes, so `declarations` is read before the facts whatever the order.
 pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
     let text = text_break(bytes)?;
-    let members = whole(text, |json| json.deserialize_map(Members))?;
-    let member = |name: &str| {
-        members
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|&(_, raw)| raw)
+    let head = whole(text, |json| json.deserialize_map(Head::default()))?;
+    body(head, serde_json::Deserializer::from_str(text), work)
+}
+
+/// As `read`, holding a piece of the text at a time.
+pub fn read_from(mut input: impl Read + Seek, work: &mut Work) -> Done<Document> {
+    let start = input.stream_position().or_else(unreadable)?;
+    let mut scanned = Scanned {
+        input: &mut input,
+        len: 0,
+        checks: Some((Utf8::default(), Breaks::default())),
     };
-    let value = |name: &str| -> Done<serde_json::Value> {
-        member(name).map_or(Ok(serde_json::Value::Null), |raw| {
-            shaped(raw, |json| serde::Deserialize::deserialize(json))
-        })
+    let head = {
+        let mut json =
+            serde_json::Deserializer::from_reader(BufReader::with_capacity(1 << 16, &mut scanned));
+        json.deserialize_map(Head::default())
+            .and_then(|head| json.end().map(|()| head))
     };
-    for (name, expected) in [("spec", "micro-sbom"), ("encoding", "macrograph")] {
-        if value(name)?.as_str() != Some(expected) {
+    io::copy(&mut scanned, &mut io::sink()).or_else(unreadable)?;
+    let (len, Some((utf8, breaks))) = (scanned.len, scanned.checks) else {
+        unreachable!("the first pass checks the text");
+    };
+    if !utf8.finish() {
+        return Err(text_refused("is not UTF-8"));
+    }
+    breaks.finish().map_err(text_refused)?;
+    let head = head.map_err(|problem| match problem.io_error_kind() {
+        Some(_) => Fail::Error(format!("The macrograph cannot be read: {problem}")),
+        None => text_refused(format!("is no JSON: {problem}")),
+    })?;
+    input.seek(SeekFrom::Start(start)).or_else(unreadable)?;
+    let mut counted = Scanned {
+        input,
+        len: 0,
+        checks: None,
+    };
+    let document = body(
+        head,
+        serde_json::Deserializer::from_reader(BufReader::with_capacity(1 << 16, &mut counted)),
+        work,
+    );
+    io::copy(&mut counted, &mut io::sink()).or_else(unreadable)?;
+    if counted.len != len {
+        return error("The macrograph changed while it was read");
+    }
+    document
+}
+
+fn unreadable<T>(problem: io::Error) -> Done<T> {
+    error(format!("The macrograph cannot be read: {problem}"))
+}
+
+struct Scanned<R> {
+    input: R,
+    len: u64,
+    checks: Option<(Utf8, Breaks)>,
+}
+
+impl<R: Read> Read for Scanned<R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let read = self.input.read(into)?;
+        self.len += read as u64;
+        if let Some((utf8, breaks)) = &mut self.checks {
+            utf8.feed(&into[..read]);
+            breaks.feed(&into[..read]);
+        }
+        Ok(read)
+    }
+}
+
+fn body<'de, R: serde_json::de::Read<'de>>(
+    head: Head,
+    mut json: serde_json::Deserializer<R>,
+    work: &mut Work,
+) -> Done<Document> {
+    let text = |value: &Option<serde_json::Value>| {
+        value
+            .as_ref()
+            .and_then(|value| value.as_str().map(str::to_string))
+    };
+    for (name, value, expected) in [
+        ("spec", text(&head.spec), "micro-sbom"),
+        ("encoding", text(&head.encoding), "macrograph"),
+    ] {
+        if value.as_deref() != Some(expected) {
             return error(format!("The macrograph's {name} is not {expected}"));
         }
     }
-    if value("version")?.as_u64() != Some(1) {
+    if head.version.as_ref().and_then(serde_json::Value::as_u64) != Some(1) {
         return error("The macrograph's version is not 1");
     }
-    let mut skipped: Vec<Skipped> = members
-        .iter()
-        .filter(|(key, _)| !ROOT.contains(&key.as_str()))
-        .map(|(key, _)| Skipped {
-            at: key.as_str().into(),
-        })
-        .collect();
+    let mut skipped = head.skipped;
     let mut builder = Builder::new(work);
-    let declarations = member(DECLARATION_KEYS.block)
-        .map(|_| value(DECLARATION_KEYS.block))
-        .transpose()?;
     let declared = declare(
         &mut builder,
-        declarations.as_ref(),
+        head.declarations.as_ref(),
         &DECLARATION_KEYS,
         &mut skipped,
     )?;
@@ -92,26 +145,21 @@ pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
         failed: None,
         at: String::new(),
     };
-    for (name, nest) in [("dependencies", Nest::Dependency), ("groups", Nest::Group)] {
-        if let Some(raw) = member(name) {
-            reader.at.push_str(name);
-            let count = reader.parse(raw, |reader, json| {
-                json.deserialize_seq(Places { reader, nest })
-            })?;
-            reader.at.clear();
-            match nest {
-                Nest::Dependency => reader.dependencies.count = count,
-                _ => reader.groups.count = count,
-            }
-        }
+    let read = json
+        .deserialize_map(Body {
+            reader: &mut reader,
+        })
+        .and_then(|()| json.end());
+    if let Err(problem) = read {
+        return Err(match (reader.failed.take(), problem.io_error_kind()) {
+            (Some(fail), _) => fail,
+            (None, Some(_)) => Fail::Error(format!("The macrograph cannot be read: {problem}")),
+            (None, None) => Fail::Error(format!("{}: {problem}", reader.at)),
+        });
     }
-    let Some(graphs) = member("graphs") else {
+    if !head.graphs {
         return error("A macrograph has graphs");
-    };
-    reader.at.push_str("graphs");
-    reader.parse(graphs, |reader, json| {
-        json.deserialize_seq(Graphs { reader })
-    })?;
+    }
     for (named, sort) in [
         (&reader.dependencies, "dependency"),
         (&reader.groups, "group"),
@@ -128,14 +176,97 @@ pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
     Ok(document)
 }
 
-fn shaped<'t, T>(
-    raw: &'t RawValue,
-    read: impl FnOnce(
-        &mut serde_json::Deserializer<serde_json::de::StrRead<'t>>,
-    ) -> serde_json::Result<T>,
-) -> Done<T> {
-    let mut json = serde_json::Deserializer::from_str(raw.get());
-    read(&mut json).or_else(|problem| error(problem.to_string()))
+#[derive(Default)]
+struct Head {
+    spec: Option<serde_json::Value>,
+    encoding: Option<serde_json::Value>,
+    version: Option<serde_json::Value>,
+    declarations: Option<serde_json::Value>,
+    graphs: bool,
+    skipped: Vec<Skipped>,
+}
+
+impl<'de> Visitor<'de> for Head {
+    type Value = Head;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("an object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<Head, A::Error> {
+        while let Some(key) = map.next_key_seed(Key)? {
+            let slot = match &*key {
+                "spec" => &mut self.spec,
+                "encoding" => &mut self.encoding,
+                "version" => &mut self.version,
+                key if key == DECLARATION_KEYS.block => &mut self.declarations,
+                key => {
+                    self.graphs |= key == "graphs";
+                    if !matches!(key, "dependencies" | "groups" | "graphs") {
+                        self.skipped.push(Skipped { at: key.into() });
+                    }
+                    map.next_value::<IgnoredAny>()?;
+                    continue;
+                }
+            };
+            *slot = Some(map.next_value()?);
+        }
+        Ok(self)
+    }
+}
+
+struct Body<'r> {
+    reader: &'r mut Reader,
+}
+
+impl<'de> Visitor<'de> for Body<'_> {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("an object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        let reader = self.reader;
+        let mut found: [Vec<Skipped>; 3] = Default::default();
+        while let Some(key) = map.next_key_seed(Key)? {
+            reader.at.clear();
+            reader.at.push_str(&key);
+            let before = reader.skipped.len();
+            let at = match &*key {
+                "dependencies" | "groups" => {
+                    let nest = match &*key {
+                        "dependencies" => Nest::Dependency,
+                        _ => Nest::Group,
+                    };
+                    reader.graph = None;
+                    let count = map.next_value_seed(Places {
+                        reader: &mut *reader,
+                        nest,
+                    })?;
+                    match nest {
+                        Nest::Dependency => reader.dependencies.count = count,
+                        _ => reader.groups.count = count,
+                    }
+                    usize::from(nest == Nest::Group)
+                }
+                "graphs" => {
+                    map.next_value_seed(Graphs {
+                        reader: &mut *reader,
+                    })?;
+                    2
+                }
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                    continue;
+                }
+            };
+            found[at] = reader.skipped.split_off(before);
+        }
+        reader.skipped.extend(found.into_iter().flatten());
+        reader.at.clear();
+        Ok(())
+    }
 }
 
 fn node_number(at: u32, group: bool) -> Option<u32> {
@@ -186,22 +317,6 @@ struct Reader {
 }
 
 impl Reader {
-    fn parse<'t, T>(
-        &mut self,
-        raw: &'t RawValue,
-        read: impl FnOnce(
-            &mut Reader,
-            &mut serde_json::Deserializer<serde_json::de::StrRead<'t>>,
-        ) -> serde_json::Result<T>,
-    ) -> Done<T> {
-        let mut json = serde_json::Deserializer::from_str(raw.get());
-        read(self, &mut json).map_err(|problem| {
-            self.failed
-                .take()
-                .unwrap_or_else(|| Fail::Error(format!("{}: {problem}", self.at)))
-        })
-    }
-
     fn refuse<E: de::Error>(&mut self, fail: Fail) -> E {
         self.failed = Some(match fail {
             Fail::Error(detail) => Fail::Error(format!("{}: {detail}", self.at)),
@@ -243,25 +358,6 @@ impl Reader {
             self.numbered.push(number);
         }
         self.builder.raw(self.graph, predicate, &self.numbered)
-    }
-}
-
-/// Members kept as text, so `declarations` is read before the facts whatever the order.
-struct Members;
-
-impl<'de> Visitor<'de> for Members {
-    type Value = Vec<(String, &'de RawValue)>;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        formatter.write_str("an object")
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut members = Vec::new();
-        while let Some(member) = map.next_entry::<String, &'de RawValue>()? {
-            members.push(member);
-        }
-        Ok(members)
     }
 }
 
@@ -313,6 +409,14 @@ impl<'de> Visitor<'de> for Places<'_> {
 
 struct Graphs<'r> {
     reader: &'r mut Reader,
+}
+
+impl<'de> DeserializeSeed<'de> for Graphs<'_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, json: D) -> Result<(), D::Error> {
+        json.deserialize_seq(self)
+    }
 }
 
 impl<'de> Visitor<'de> for Graphs<'_> {

@@ -1,3 +1,5 @@
+use std::io::{Cursor, Read, Seek, SeekFrom};
+
 use serde_json::json;
 
 use crate::facts::predicates::{
@@ -21,8 +23,58 @@ fn micrograph(document: &Document) -> String {
     String::from_utf8(out).unwrap()
 }
 
+/// Hands out a few bytes a read, so text is checked across piece boundaries.
+struct Pieces(Cursor<Vec<u8>>);
+
+impl Read for Pieces {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        let most = into.len().min(7);
+        self.0.read(&mut into[..most])
+    }
+}
+
+impl Seek for Pieces {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.0.seek(to)
+    }
+}
+
+/// `read`, checked against `read_from` on the text after a prefix it must not read.
 fn read(text: &str) -> Done<Document> {
-    super::read(text.as_bytes(), &mut unmetered())
+    let whole = super::read(text.as_bytes(), &mut unmetered());
+    let mut input = Pieces(Cursor::new(format!("no json{text}").into_bytes()));
+    input.seek(SeekFrom::Start(7)).unwrap();
+    let streamed = super::read_from(input, &mut unmetered());
+    match (&whole, &streamed) {
+        (Ok(whole), Ok(streamed)) => {
+            assert_eq!(micrograph(whole), micrograph(streamed));
+            let at = |document: &Document| -> Vec<Box<str>> {
+                document
+                    .skipped()
+                    .iter()
+                    .map(|skip| skip.at.clone())
+                    .collect()
+            };
+            assert_eq!(at(whole), at(streamed));
+        }
+        (Err(whole), Err(streamed)) => {
+            let unplaced = |fail: &crate::work::Fail| {
+                let message = format!("{fail:?}");
+                message
+                    .split(" at line ")
+                    .next()
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            assert_eq!(unplaced(whole), unplaced(streamed));
+        }
+        (whole, streamed) => panic!(
+            "{:?} read whole, {:?} read in pieces",
+            whole.as_ref().err(),
+            streamed.as_ref().err()
+        ),
+    }
+    whole
 }
 
 fn round_trips(document: &Document) -> String {
@@ -687,4 +739,23 @@ fn covered_facts_are_written_in_full() {
         text.contains("\"test.used\": [[0, 0, \"v\"], [0, 1, \"v\"]]"),
         "{text}"
     );
+}
+
+#[test]
+fn a_text_that_changes_between_passes_is_refused() {
+    struct Growing(Cursor<Vec<u8>>);
+    impl Read for Growing {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read(into)
+        }
+    }
+    impl Seek for Growing {
+        fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+            self.0.get_mut().push(b' ');
+            self.0.seek(to)
+        }
+    }
+    let input = Growing(Cursor::new(SPEC_EXAMPLE.as_bytes().to_vec()));
+    let message = format!("{:?}", super::read_from(input, &mut unmetered()).err());
+    assert!(message.contains("changed while it was read"), "{message}");
 }
