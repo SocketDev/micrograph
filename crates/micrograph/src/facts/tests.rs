@@ -372,3 +372,102 @@ fn numbering_maps_what_was_staged() {
     assert_eq!(document.dependencies(), 2);
     let _ = (a, b);
 }
+
+fn shape(document: &Document) -> String {
+    let mut graphs: Vec<String> = document
+        .graphs()
+        .iter()
+        .map(|graph| {
+            let relations: Vec<String> = graph
+                .relations()
+                .map(|(predicate, relation)| {
+                    let tuples: Vec<Vec<u32>> = (0..relation.len())
+                        .map(|at| relation.tuple(at).collect())
+                        .collect();
+                    format!("{predicate}{tuples:?}")
+                })
+                .collect();
+            format!("{}{relations:?}", graph.workspaces())
+        })
+        .collect();
+    graphs.sort();
+    let define: Vec<Vec<Vec<u32>>> = (0..document.predicates().len() as u32)
+        .map(|predicate| rows(document, predicate))
+        .collect();
+    let words: Vec<&str> = document.words().iter().collect();
+    let values: Vec<String> = (0..document.values().len() as u32)
+        .map(|value| document.values().canonical(value))
+        .collect();
+    format!("{words:?}{define:?}{graphs:?}{values:?}")
+}
+
+fn producer(tool: &str, child: &str, note: &str) -> Document {
+    let mut builder = Builder::new(&mut unmetered());
+    let parent = package(&mut builder, "parent");
+    let child = package(&mut builder, child);
+    edge(&mut builder, parent, child);
+    let declared = builder
+        .declare(
+            "test.note",
+            &[Sort::Workspace],
+            Some(&json!({"type": "string"})),
+            &[],
+        )
+        .unwrap();
+    let tool = builder.word(tool).unwrap();
+    let mut graph = builder.graph();
+    let workspace = graph.workspace();
+    graph
+        .state(crate::facts::predicates::TOOL, &[Term::Word(tool)])
+        .unwrap();
+    graph
+        .state(
+            declared,
+            &[Term::Workspace(workspace), Term::Value(&json!(note))],
+        )
+        .unwrap();
+    builder.finish(&mut unmetered()).unwrap()
+}
+
+#[test]
+fn composition_is_a_union() {
+    let (x, y, z) = (
+        producer("one", "child", "x"),
+        producer("two", "child", "y"),
+        producer("one", "other", "x"),
+    );
+    let compose =
+        |documents: &[&Document]| crate::facts::compose(documents, &mut unmetered()).unwrap();
+    let xy = compose(&[&x, &y]);
+    assert_eq!(xy.dependencies(), 2);
+    assert_eq!(xy.graphs().len(), 2);
+    assert_eq!(shape(&compose(&[&x, &x])), shape(&compose(&[&x])));
+    assert_eq!(shape(&xy), shape(&compose(&[&y, &x])));
+    assert_eq!(
+        shape(&compose(&[&compose(&[&x, &y]), &z])),
+        shape(&compose(&[&x, &compose(&[&y, &z])]))
+    );
+    assert_eq!(compose(&[&x, &z]).dependencies(), 4);
+}
+
+#[test]
+fn built_ins_cover_the_three_registries() {
+    let builder = Builder::new(&mut unmetered());
+    let names: Vec<&str> = builder.predicates().iter().map(|p| &*p.name).collect();
+    assert_eq!(
+        names[crate::facts::predicates::PRODUCER as usize],
+        "producer"
+    );
+    assert_eq!(
+        names[crate::facts::predicates::DECLARED_AT as usize],
+        "declaredAt"
+    );
+    assert_eq!(names[WRITTEN_AT as usize], "writtenAt");
+    let mime = builder.predicate("cyclonedx.mime-type").unwrap();
+    assert!(matches!(
+        &*builder.predicates()[mime as usize].columns,
+        [Sort::Word, Sort::Value(_)]
+    ));
+    assert!(builder.predicate("spdx.relationships").is_some());
+    assert!(builder.predicates().iter().all(|p| p.built_in));
+}

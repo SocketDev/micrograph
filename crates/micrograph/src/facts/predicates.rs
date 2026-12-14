@@ -29,22 +29,69 @@ pub const WRITTEN_AT: PredicateId = 20;
 /// Where `unresolved` and `incomplete` are stated: `Define` makes them identifying.
 pub const OPEN_LISTS: Place = Place::Define;
 
-const TYPES: &str = include_str!("../../../../src/overlay/micro-sbom-overlays.json");
+const REGISTRIES: [&str; 3] = [
+    include_str!("../../../../src/overlay/micro-sbom-overlays.json"),
+    include_str!("../../../../src/cyclonedx/cyclonedx-overlays.json"),
+    include_str!("../../../../src/spdx/spdx-overlays.json"),
+];
 
-fn named_type(name: &str) -> Type {
-    let registry: Json = serde_json::from_str(TYPES).expect("the built-in registry is JSON");
-    let Some(found) = registry.get("types").and_then(|types| types.get(name)) else {
-        panic!("the built-in registry has no type {name}");
+fn named_type(types: &Json, name: &str, place: &str) -> Result<Type, TypeError> {
+    let Some(found) = types.get(name) else {
+        return fail(place, &format!("names no type {name}"));
     };
-    let none = |name: &str, place: &str| -> Result<Type, TypeError> {
-        fail(place, &format!("names no type {name}"))
-    };
-    let value = value_type(found, &none, name, true).expect("a built-in type compiles");
-    Arc::new(ValueType::Named {
+    let named = |name: &str, place: &str| named_type(types, name, place);
+    Ok(Arc::new(ValueType::Named {
         name: name.to_string(),
         shared: false,
-        value,
-    })
+        value: value_type(found, &named, name, true)?,
+    }))
+}
+
+fn context(subject: &str) -> Vec<Sort> {
+    use Sort::{Dependency, Group, Word, Workspace};
+    match subject {
+        "package" | "producerPackage" => vec![Word],
+        "producer" => vec![],
+        "workspace" => vec![Workspace],
+        "member" => vec![Workspace, Word],
+        "group" => vec![Workspace, Word, Group],
+        "use" => vec![Workspace, Word, Group, Dependency],
+        "memberDependency" => vec![Workspace, Word, Dependency],
+        _ => panic!("a built-in registry names subject {subject}"),
+    }
+}
+
+fn registered(text: &str) -> Vec<Predicate> {
+    let registry: Json = serde_json::from_str(text).expect("a built-in registry is JSON");
+    let types = registry
+        .get("types")
+        .cloned()
+        .unwrap_or(Json::Object(Vec::new()));
+    let named = |name: &str, place: &str| named_type(&types, name, place);
+    let Some(Json::Array(overlays)) = registry.get("overlays") else {
+        panic!("a built-in registry lists overlays");
+    };
+    overlays
+        .iter()
+        .map(|overlay| {
+            let text = |member: &str| {
+                overlay
+                    .get(member)
+                    .and_then(Json::as_str)
+                    .expect("a built-in's name and subject")
+            };
+            let name = match text("name") {
+                "declarations" => "declaredAt",
+                name => name,
+            };
+            let value = overlay.get("value").expect("a built-in's value type");
+            let mut columns = context(text("subject"));
+            columns.push(Sort::Value(
+                value_type(value, &named, name, true).expect("a built-in type compiles"),
+            ));
+            predicate(name, columns, Place::Graph)
+        })
+        .collect()
 }
 
 fn predicate(name: &str, columns: Vec<Sort>, place: Place) -> Predicate {
@@ -58,13 +105,8 @@ fn predicate(name: &str, columns: Vec<Sort>, place: Place) -> Predicate {
 
 static BUILT_INS: LazyLock<Vec<Predicate>> = LazyLock::new(|| {
     use Place::{Define, Graph};
-    use Sort::{Dependency, Group, Node, Value, Word, Workspace};
-    let location = named_type("location");
-    let environment = Arc::new(ValueType::Map {
-        values: Arc::new(ValueType::String),
-        min_items: 0.0,
-    });
-    vec![
+    use Sort::{Dependency, Group, Node, Word, Workspace};
+    let mut predicates = vec![
         predicate("package", vec![Dependency, Word], Define),
         predicate("module", vec![Dependency, Word], Define),
         predicate("dependsOn", vec![Dependency, Dependency], Define),
@@ -81,24 +123,11 @@ static BUILT_INS: LazyLock<Vec<Predicate>> = LazyLock::new(|| {
         predicate("memberPackage", vec![Workspace, Word, Word], Graph),
         predicate("group", vec![Workspace, Word, Group], Graph),
         predicate("unreached", vec![Workspace, Dependency], Graph),
-        predicate("producer", vec![Value(named_type("generatedBy"))], Graph),
-        predicate("environment", vec![Workspace, Value(environment)], Graph),
-        predicate(
-            "definedAt",
-            vec![Workspace, Word, Value(location.clone())],
-            Graph,
-        ),
-        predicate(
-            "declaredAt",
-            vec![Workspace, Word, Dependency, Value(location.clone())],
-            Graph,
-        ),
-        predicate(
-            "writtenAt",
-            vec![Workspace, Word, Dependency, Value(location)],
-            Graph,
-        ),
-    ]
+    ];
+    for registry in REGISTRIES {
+        predicates.extend(registered(registry));
+    }
+    predicates
 });
 
 pub fn built_ins() -> Vec<Predicate> {
