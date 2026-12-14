@@ -36,6 +36,9 @@ pub(crate) struct Defined<'d> {
     package: Relation<'d>,
     module: Relation<'d>,
     depends_on: Relation<'d>,
+    // Where each dependency's `dependsOn` facts start, for a reader of every
+    // workspace; empty for one that reads a few.
+    children_at: Vec<u32>,
     name: Relation<'d>,
     direct: Relation<'d>,
     replaced: Relation<'d>,
@@ -50,6 +53,7 @@ impl<'d> Defined<'d> {
             package: doc.define(built_in::PACKAGE),
             module: doc.define(built_in::MODULE),
             depends_on: doc.define(built_in::DEPENDS_ON),
+            children_at: Vec::new(),
             name: doc.define(built_in::NAME),
             direct: doc.define(built_in::DIRECT),
             replaced: doc.define(built_in::REPLACED),
@@ -58,12 +62,30 @@ impl<'d> Defined<'d> {
         }
     }
 
+    pub fn indexed(doc: &'d Document) -> Defined<'d> {
+        let mut defined = Defined::of(doc);
+        let parents = defined.depends_on.column(0);
+        let mut at = 0;
+        for dependency in 0..=doc.dependencies() {
+            while parents.get(at).is_some_and(|&parent| parent < dependency) {
+                at += 1;
+            }
+            defined.children_at.push(at as u32);
+        }
+        defined
+    }
+
     pub fn is_group(&self, node: NodeId) -> bool {
         node >= self.doc.dependencies()
     }
 
     pub fn children(&self, dependency: NodeId) -> &'d [NodeId] {
-        &self.depends_on.column(1)[within(self.depends_on, &[dependency])]
+        let at = dependency as usize;
+        let range = match self.children_at.get(at..at + 2) {
+            Some(&[from, to]) => from as usize..to as usize,
+            _ => within(self.depends_on, &[dependency]),
+        };
+        &self.depends_on.column(1)[range]
     }
 
     pub fn packages(&self, dependency: NodeId) -> &'d [WordId] {
