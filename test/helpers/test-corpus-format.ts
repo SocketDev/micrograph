@@ -40,14 +40,6 @@ import type { GraphDeclarationMembers, GraphDeclared, GraphOverlayOwners } from 
 
 export type Generated = { readonly path: string; readonly text: string }
 
-function matched(pattern: RegExp, text: string): string {
-  const [, found] = pattern.exec(text) ?? []
-  if (found === undefined) {
-    throw new Error(`The docs have no ${pattern}`)
-  }
-  return found
-}
-
 type BuilderNode = Readonly<Record<string, unknown>>
 
 type BuilderValue = { readonly overlay: string; readonly subject: readonly number[]; readonly value: unknown }

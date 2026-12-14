@@ -1,14 +1,28 @@
 import { readFileSync } from 'node:fs'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, expectTypeOf, it } from 'vitest'
 
-import { MicroSBOMBuilder } from '@socketsecurity/micrograph/fact-builder'
+import { MicroSBOMBuilder, MicroSBOMUnreachedError } from '@socketsecurity/micrograph/fact-builder'
 import { composeMicroSBOM, exportMicroSBOM, importMicroSBOM } from '@socketsecurity/micrograph/fact-document'
+import { GraphTextError } from '@socketsecurity/micrograph/graph-errors'
 import { MICRO_SBOM_DECLARATIONS, microSBOMBuilder } from '@socketsecurity/micrograph/micro-sbom-facts'
 
 import { DECLARATIONS, Statements, builder } from '../helpers/example-facts.generated.js'
 
-import type { MicroSBOMProducer, MicroSBOMSubject } from '@socketsecurity/micrograph/fact-builder'
+import type {
+  MicroSBOMGroup,
+  MicroSBOMGroupDependency,
+  MicroSBOMHandleFor,
+  MicroSBOMMember,
+  MicroSBOMMemberDependency,
+  MicroSBOMProducer,
+  MicroSBOMSort,
+  MicroSBOMSubject,
+  MicroSBOMSubjectFor,
+  MicroSBOMTerms,
+  MicroSBOMTermsFor,
+  MicroSBOMWorkspace,
+} from '@socketsecurity/micrograph/fact-builder'
 
 type Builder = MicroSBOMBuilder<Statements>
 
@@ -168,7 +182,9 @@ describe('the fact builder', () => {
     b.state.example.scope(app.group('main').dependency(stray), 'test')
     b.state.example.scope(app.group('main').dependency(alpha), 'test')
     b.state.definedAt(app, { file: 'package.json' })
-    await expect(workspace.commit()).rejects.toThrow('Group main of member app reaches no entry 1 (stray@1.0.0)')
+    const refused = workspace.commit()
+    await expect(refused).rejects.toThrow(MicroSBOMUnreachedError)
+    await expect(refused).rejects.toMatchObject({ unreached: ['example.scope: Group main of member app reaches no entry 1 (stray@1.0.0)'] })
     const text = await written(b)
     expect(text).toContain('"test"')
     expect(text).toContain('"package.json"')
@@ -180,8 +196,9 @@ describe('the fact builder', () => {
     const app = workspace.member('app')
     app.group('main').direct(workspace.dependency('alpha@1.0.0'))
     b.state.definedAt(app, { file: 'package.json', start: -1 })
-    await expect(workspace.commit()).rejects.toThrow()
-    await expect(b.finish()).rejects.toThrow()
+    const refused = /^Producer 0 \(example-tool\): Member "app": definedAt does not take /
+    await expect(workspace.commit()).rejects.toThrow(refused)
+    await expect(b.finish()).rejects.toThrow(refused)
   })
 
   it('refuses a statement with too few, too many or unwritable values', async () => {
@@ -189,7 +206,7 @@ describe('the fact builder', () => {
     const producer = b.producer({ tool: 'example-tool' })
     const alpha = producer.package('alpha@1.0.0')
     expect(() => b.state('example.registry', alpha, [Symbol('a')])).toThrow('is no JSON value')
-    expect(() => b.state('example.registry', alpha, [1n])).toThrow()
+    expect(() => b.state('example.registry', alpha, [1n])).toThrow('BigInt')
     b.state('example.registry', alpha, ['https://registry.example'])
     b.state('example.registry', alpha, [])
     b.state('example.registry', alpha, ['a', 'b'])
@@ -342,5 +359,122 @@ describe('the fact builder', () => {
     const b = microSBOMBuilder()
     b.producer({ tool: 'example-tool' }).workspace().member('app')
     await expect(b.finish()).rejects.toThrow('1 workspaces are not committed')
+  })
+
+  it('refuses text and declarations with the errors of the graph API', async () => {
+    await expect(importMicroSBOM('{"a":"\ud800"}')).rejects.toThrow(GraphTextError)
+    await expect(importMicroSBOM('{"a":1,"a":2}')).rejects.toThrow(GraphTextError)
+    expect(() => new MicroSBOMBuilder(MICRO_SBOM_DECLARATIONS, { 'example.bad': { context: [['word', 'word']] } }, (state) => state)).toThrow(
+      new Error('Predicate example.bad has a union of ["word","word"], not of two or more distinct sorts'),
+    )
+  })
+
+  it('leaves nothing of a call refused for a handle of another workspace', async () => {
+    const build = async (refused: boolean) => {
+      const b = microSBOMBuilder()
+      const producer = b.producer({ tool: 'example-tool' })
+      const [one, two] = [producer.workspace(), producer.workspace()]
+      const app = one.member('app').root()
+      const lib = one.member('lib')
+      const alpha = one.dependency('alpha@1.0.0')
+      const main = app.group('main').direct(alpha)
+      const foreign = two.dependency('beta@2.0.0')
+      if (refused) {
+        expect(() => alpha.dependsOn(lib, foreign)).toThrow("The entry is another workspace's")
+        expect(() => main.direct(lib, foreign)).toThrow("The entry is another workspace's")
+      }
+      await Promise.all([one.commit(), two.commit()])
+      return written(b)
+    }
+    expect(await build(true)).toBe(await build(false))
+  })
+
+  it('refuses numbers and list items JSON would write as null', async () => {
+    const b = new MicroSBOMBuilder(MICRO_SBOM_DECLARATIONS, { 'example.any': { context: ['word'], value: { type: 'json' } } }, (state) => state)
+    const alpha = b.producer({ tool: 'example-tool' }).package('alpha@1.0.0')
+    expect(() => b.state('example.any', alpha, [NaN])).toThrow(new TypeError('NaN is no JSON value'))
+    expect(() => b.state('example.any', alpha, [{ a: [Infinity] }])).toThrow(new TypeError('Infinity is no JSON value'))
+    expect(() => b.state('example.any', alpha, [[undefined]])).toThrow(new TypeError('undefined is no JSON value'))
+    expect(() => b.state('example.any', alpha, [[() => 1]])).toThrow(new TypeError('function is no JSON value'))
+    expect(() => b.state('example.any', alpha, [{ at: new Date(NaN) }])).toThrow(new TypeError('object is no JSON value'))
+    expect(() => b.state('example.any', alpha, [new Number(NaN)])).toThrow(new TypeError('NaN is no JSON value'))
+    b.state('example.any', alpha, [[null, { a: null }]])
+    b.state('example.any', alpha, [{ a: undefined, b: 1 }])
+    const text = await written(b)
+    expect(text).toContain('{"b":1}')
+    expect(text).toContain('[null,{"a":null}]')
+  })
+
+  it('writes the same text however statements fall into producer batches', async () => {
+    const PAST_A_BATCH = 70_000
+    const build = async (order: readonly number[]) => {
+      const b = builder()
+      const producer = b.producer({ tool: 'example-tool' })
+      for (const at of order) {
+        b.state.example.registry(producer.package(`p${at}@1.0.0`), `https://r.example/${at}`)
+      }
+      return written(b)
+    }
+    const order = Array.from({ length: PAST_A_BATCH }, (_, at) => at)
+    const text = await build(order)
+    const turned = order.map((at) => (at * 7919) % PAST_A_BATCH)
+    expect(await build(turned)).toBe(text)
+    const stated = text.match(/https:\/\/r\.example\/\d+/g) ?? []
+    expect(stated.length).toBe(PAST_A_BATCH)
+    expect(new Set(stated).size).toBe(PAST_A_BATCH)
+  })
+
+  it('fails finish with a refusal from a later producer batch', async () => {
+    const b = new MicroSBOMBuilder(MICRO_SBOM_DECLARATIONS, DECLARATIONS, (state) => state)
+    const producer = b.producer({ tool: 'example-tool' })
+    for (let at = 0; at < 1 << 16; at++) {
+      b.state('example.registry', producer.package(`p${at}@1.0.0`), ['https://registry.example'])
+    }
+    b.state('example.registry', producer.package('refused@1.0.0'), [])
+    for (let at = 0; at < 1 << 16; at++) {
+      b.state('example.registry', producer.package(`q${at}@1.0.0`), ['https://registry.example'])
+    }
+    await expect(b.finish()).rejects.toThrow('example.registry takes 1 values, not 0')
+  })
+
+  it('tells what a member reaches from what one of its groups does', async () => {
+    const b = builder()
+    const producer = b.producer({ tool: 'example-tool' })
+    const workspace = producer.workspace()
+    const app = workspace.member('app').root()
+    const alpha = workspace.dependency('alpha@1.0.0')
+    const beta = workspace.dependency('beta@2.0.0')
+    const main = app.group('main').direct(alpha)
+    app.group('test').direct(beta)
+    b.state.declaredAt(app.dependency(beta), { file: 'package.json' })
+    b.state.example.scope(main.dependency(beta), 'test')
+    b.state.example.uses(producer.terms(main.dependency(alpha), app.dependency(beta)))
+    b.state.example.uses(producer.terms(main.dependency(beta), app.dependency(alpha)))
+    await expect(workspace.commit()).rejects.toMatchObject({
+      unreached: [
+        'example.scope: Group main of member app reaches no entry 1 (beta@2.0.0)',
+        'example.uses: Group main of member app reaches no entry 1 (beta@2.0.0)',
+      ],
+    })
+  })
+
+  it('types each subject by its predicate context', () => {
+    type Member = readonly ['workspace', 'word']
+    type GroupDependency = readonly ['workspace', 'word', 'group', 'dependency']
+    expectTypeOf<MicroSBOMHandleFor<readonly ['workspace']>>().toEqualTypeOf<MicroSBOMWorkspace>()
+    expectTypeOf<MicroSBOMHandleFor<Member>>().toEqualTypeOf<MicroSBOMMember>()
+    expectTypeOf<MicroSBOMHandleFor<GroupDependency>>().toEqualTypeOf<MicroSBOMGroup | MicroSBOMGroupDependency>()
+    expectTypeOf<MicroSBOMTermsFor<readonly [readonly ['word', 'group']]>>().toEqualTypeOf<readonly [string | MicroSBOMGroup]>()
+    expectTypeOf<MicroSBOMSubjectFor<Member>>().toEqualTypeOf<MicroSBOMTerms<readonly [MicroSBOMWorkspace, string]> | MicroSBOMMember>()
+    const b = builder()
+    expectTypeOf(b.state.declaredAt).parameter(0).toEqualTypeOf<MicroSBOMMemberDependency>()
+    expectTypeOf<MicroSBOMTerms<readonly [MicroSBOMWorkspace, string, MicroSBOMMemberDependency]>>().not.toExtend<
+      Parameters<typeof b.state.declaredAt>[0]
+    >()
+    expectTypeOf<MicroSBOMTerms<readonly [string]>>().toExtend<Parameters<typeof b.state.example.registry>[0]>()
+    expectTypeOf(b.state.example.pair).parameters.toEqualTypeOf<[MicroSBOMSubjectFor<readonly ['word', 'word']>, string, number]>()
+    expectTypeOf<readonly ['word']>().not.toExtend<MicroSBOMSort>()
+    expectTypeOf<readonly []>().not.toExtend<MicroSBOMSort>()
+    expectTypeOf<typeof MicroSBOMMember>().not.toExtend<new (...args: never) => unknown>()
   })
 })

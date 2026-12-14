@@ -1,4 +1,5 @@
 import { engine } from '../engine/engine.js'
+import { engineCall, engineCallNow } from '../graph/graph-errors.js'
 import { IntColumn } from '../util/int-column.js'
 import { MicroSBOMDocument } from './document.js'
 
@@ -10,7 +11,7 @@ import type { FactDeclared } from './query.js'
 export type MicroSBOMTermSort = 'word' | 'workspace' | 'group' | 'dependency'
 
 /** A sort of term a predicate's column takes (§0); a list of two or more is a column taking any of them. */
-export type MicroSBOMSort = MicroSBOMTermSort | readonly MicroSBOMTermSort[]
+export type MicroSBOMSort = MicroSBOMTermSort | readonly [MicroSBOMTermSort, MicroSBOMTermSort, ...MicroSBOMTermSort[]]
 
 /** A predicate's signature (§8): the sorts of its term columns, then the type of its one value column as `value`, or of each as `values`; `written: false` keeps its facts out of the text. */
 export type MicroSBOMPredicateDeclaration = {
@@ -60,6 +61,25 @@ function unsigned(column: IntColumn): Uint32Array {
 
 const encoder = new TextEncoder()
 
+function unwritable(value: unknown): TypeError {
+  return new TypeError(`${typeof value === 'number' ? value : typeof value} is no JSON value`)
+}
+
+// JSON.stringify would write these as null.
+function writable(this: unknown, key: string, value: unknown): unknown {
+  const given: unknown = typeof this === 'object' && this !== null ? Reflect.get(this, key) : value
+  if ((typeof value === 'number' || value instanceof Number) && !Number.isFinite(Number(value))) {
+    throw unwritable(Number(value))
+  }
+  if (value === null && given !== null) {
+    throw unwritable(given)
+  }
+  if (Array.isArray(this) && (value === undefined || typeof value === 'function' || typeof value === 'symbol')) {
+    throw unwritable(value)
+  }
+  return value
+}
+
 class Statements {
   readonly rows = new IntColumn()
   readonly terms = new IntColumn()
@@ -69,9 +89,9 @@ class Statements {
 
   push(predicate: number, shape: number, a: number, b: number, values: readonly unknown[]): void {
     const texts = values.map((value) => {
-      const text: string | undefined = JSON.stringify(value)
+      const text: string | undefined = typeof value === 'string' ? JSON.stringify(value) : JSON.stringify(value, writable)
       if (text === undefined) {
-        throw new Error(`${String(value)} is no JSON value`)
+        throw unwritable(value)
       }
       return text
     })
@@ -134,12 +154,26 @@ class WorkspaceInput {
 
 type Builder = MicroSBOMBuilder<unknown>
 
+/** A commit's refusal of the statements whose subject reaches nothing; it states the rest. */
+export class MicroSBOMUnreachedError extends Error {
+  constructor(readonly unreached: readonly string[]) {
+    super(unreached.join('\n'))
+  }
+}
+
 type Settled = { readonly writer: NativeFactWriter; settle(promise: Promise<unknown>): void; opened(by: number): void }
 
 let settledOf: (builder: Builder) => Settled
 let stateOn: (subject: MicroSBOMSubject, predicate: number, values: readonly unknown[]) => void
 let inputOf: (workspace: MicroSBOMWorkspace) => WorkspaceInput
 let entryOf: (entry: MicroSBOMEntry, workspace: MicroSBOMWorkspace) => number
+let owned: (entry: MicroSBOMEntry, workspace: MicroSBOMWorkspace) => void
+let newProducer: (builder: Builder, graph: number) => MicroSBOMProducer
+let newDependency: (workspace: MicroSBOMWorkspace, entry: number) => MicroSBOMDependency
+let newMember: (workspace: MicroSBOMWorkspace, member: number) => MicroSBOMMember
+let newGroup: (workspace: MicroSBOMWorkspace, group: number) => MicroSBOMGroup
+let newMemberDependency: (workspace: MicroSBOMWorkspace, member: number, entry: number) => MicroSBOMMemberDependency
+let newGroupDependency: (workspace: MicroSBOMWorkspace, group: number, entry: number) => MicroSBOMGroupDependency
 let flush: (producer: MicroSBOMProducer, past: number) => void
 let statePackage: (producer: MicroSBOMProducer, predicate: number, id: string, values: readonly unknown[]) => void
 let stateTerms: (producer: MicroSBOMProducer, predicate: number, values: readonly unknown[], encode: Encode) => void
@@ -180,7 +214,7 @@ export class MicroSBOMProducer extends MicroSBOMSubject {
   #words: string[] = []
   #statements = new Statements()
 
-  constructor(builder: Builder, graph: number) {
+  private constructor(builder: Builder, graph: number) {
     super(builder)
     this.#graph = graph
   }
@@ -215,21 +249,18 @@ export class MicroSBOMProducer extends MicroSBOMSubject {
       return
     }
     const { writer, settle } = settledOf(builderOf(this))
-    settle(
-      writer.state(
-        this.#graph,
-        this.#words,
-        unsigned(this.#statements.rows),
-        unsigned(this.#statements.terms),
-        this.#statements.texts,
-        unsigned(this.#statements.ends),
-      ),
+    const words = this.#words
+    const statements = this.#statements
+    const stated = engineCallNow(() =>
+      writer.state(this.#graph, words, unsigned(statements.rows), unsigned(statements.terms), statements.texts, unsigned(statements.ends)),
     )
+    settle(engineCall(() => stated))
     this.#words = []
     this.#statements = new Statements()
   }
 
   static {
+    newProducer = (builder, graph) => new MicroSBOMProducer(builder, graph)
     flush = (producer, past) => producer.#flush(past)
     statePackage = (producer, predicate, id, values) => producer.#push(predicate, ONE, producer.#words.push(id) - 1, values)
     stateTerms = (producer, predicate, values, encode) => {
@@ -283,28 +314,30 @@ export class MicroSBOMWorkspace extends MicroSBOMSubject {
   /** Its member keyed `key`. */
   member(key: string): MicroSBOMMember {
     const input = inputOf(this)
-    return new MicroSBOMMember(this, input.members.push(input.word(key)))
+    return newMember(this, input.members.push(input.word(key)))
   }
 
   /** A lockfile entry resolved to package `id`; each call is an entry of its own. */
   dependency(id: string): MicroSBOMDependency {
     const input = inputOf(this)
-    return new MicroSBOMDependency(this, input.entry(input.word(id)))
+    return newDependency(this, input.entry(input.word(id)))
   }
 
   /** A lockfile entry for `member` as another member's dependency; each call is an entry of its own. */
   module(member: MicroSBOMMember): MicroSBOMDependency {
-    return new MicroSBOMDependency(this, inputOf(this).entry(~memberIndex(member, this)))
+    return newDependency(this, inputOf(this).entry(~memberIndex(member, this)))
   }
 
-  /** Encodes the workspace and states its facts; rejects naming each statement whose subject reaches nothing, the rest stated. */
+  /**
+   * Encodes the workspace and states its facts. Rejects with a `MicroSBOMUnreachedError` naming each statement whose subject
+   * reaches nothing, the rest stated; any other rejection states nothing of the workspace and fails `finish` too.
+   */
   async commit(): Promise<void> {
     const input = inputOf(this)
     this.#input = undefined
     const { writer, settle, opened } = settledOf(builderOf(this))
-    let committed: Promise<string[]>
-    try {
-      committed = writer.commit(
+    const committed = engineCall(() =>
+      writer.commit(
         this.#graph,
         input.words,
         input.entries.view(0, input.entries.length),
@@ -320,15 +353,13 @@ export class MicroSBOMWorkspace extends MicroSBOMSubject {
         unsigned(input.statements.terms),
         input.statements.texts,
         unsigned(input.statements.ends),
-      )
-    } catch (error: unknown) {
-      committed = Promise.reject(error)
-    }
+      ),
+    )
     settle(committed)
     opened(-1)
-    const unnamed = await committed
-    if (unnamed.length > 0) {
-      throw new Error(unnamed.join('\n'))
+    const unreached = await committed
+    if (unreached.length > 0) {
+      throw new MicroSBOMUnreachedError(unreached)
     }
   }
 
@@ -350,7 +381,7 @@ export class MicroSBOMDependency {
   readonly #workspace: MicroSBOMWorkspace
   readonly #entry: number
 
-  constructor(workspace: MicroSBOMWorkspace, entry: number) {
+  private constructor(workspace: MicroSBOMWorkspace, entry: number) {
     this.#workspace = workspace
     this.#entry = entry
   }
@@ -358,6 +389,9 @@ export class MicroSBOMDependency {
   /** States that it depends on each of `entries`. */
   dependsOn(...entries: MicroSBOMEntry[]): this {
     const { dependsOn } = inputOf(this.#workspace)
+    for (const entry of entries) {
+      owned(entry, this.#workspace)
+    }
     for (const entry of entries) {
       dependsOn.push(this.#entry)
       dependsOn.push(entryOf(entry, this.#workspace))
@@ -376,14 +410,17 @@ export class MicroSBOMDependency {
   }
 
   static {
-    entryOf = (entry, workspace) => {
-      if (entry instanceof MicroSBOMDependency) {
-        if (entry.#workspace !== workspace) {
-          throw new Error("The entry is another workspace's")
-        }
-        return entry.#entry
+    newDependency = (workspace, entry) => new MicroSBOMDependency(workspace, entry)
+    owned = (entry, workspace) => {
+      if (!(entry instanceof MicroSBOMDependency)) {
+        memberIndex(entry, workspace)
+      } else if (entry.#workspace !== workspace) {
+        throw new Error("The entry is another workspace's")
       }
-      return memberEntry(entry, workspace)
+    }
+    entryOf = (entry, workspace) => {
+      owned(entry, workspace)
+      return entry instanceof MicroSBOMDependency ? entry.#entry : memberEntry(entry, workspace)
     }
   }
 }
@@ -395,13 +432,14 @@ export class MicroSBOMMember extends MicroSBOMSubject {
   #entry = -1
   #groups: Map<string, MicroSBOMGroup> | undefined
 
-  constructor(workspace: MicroSBOMWorkspace, member: number) {
+  private constructor(workspace: MicroSBOMWorkspace, member: number) {
     super(builderOf(workspace))
     this.#workspace = workspace
     this.#member = member
   }
 
   static {
+    newMember = (workspace, member) => new MicroSBOMMember(workspace, member)
     memberIndex = (member, workspace) => {
       if (member.#workspace !== workspace) {
         throw new Error("The member is another workspace's")
@@ -438,7 +476,7 @@ export class MicroSBOMMember extends MicroSBOMSubject {
       const input = inputOf(this.#workspace)
       input.groups.push(this.#member)
       input.groups.push(input.word(name))
-      group = new MicroSBOMGroup(this.#workspace, input.groupFlags.push(0))
+      group = newGroup(this.#workspace, input.groupFlags.push(0))
       this.#groups.set(name, group)
     }
     return group
@@ -446,7 +484,7 @@ export class MicroSBOMMember extends MicroSBOMSubject {
 
   /** What `entry` brings into it, as the subject of statements. */
   dependency(entry: MicroSBOMEntry): MicroSBOMMemberDependency {
-    return new MicroSBOMMemberDependency(this.#workspace, this.#member, entryOf(entry, this.#workspace))
+    return newMemberDependency(this.#workspace, this.#member, entryOf(entry, this.#workspace))
   }
 
   protected override stated(predicate: number, values: readonly unknown[]): void {
@@ -460,15 +498,22 @@ export class MicroSBOMGroup extends MicroSBOMSubject {
   readonly #workspace: MicroSBOMWorkspace
   readonly #group: number
 
-  constructor(workspace: MicroSBOMWorkspace, group: number) {
+  private constructor(workspace: MicroSBOMWorkspace, group: number) {
     super(builderOf(workspace))
     this.#workspace = workspace
     this.#group = group
   }
 
+  static {
+    newGroup = (workspace, group) => new MicroSBOMGroup(workspace, group)
+  }
+
   /** States each of `entries` as a direct dependency. */
   direct(...entries: MicroSBOMEntry[]): this {
     const { direct } = inputOf(this.#workspace)
+    for (const entry of entries) {
+      owned(entry, this.#workspace)
+    }
     for (const entry of entries) {
       direct.push(this.#group)
       direct.push(entryOf(entry, this.#workspace))
@@ -488,7 +533,7 @@ export class MicroSBOMGroup extends MicroSBOMSubject {
 
   /** What `entry` brings into it, as the subject of statements. */
   dependency(entry: MicroSBOMEntry): MicroSBOMGroupDependency {
-    return new MicroSBOMGroupDependency(this.#workspace, this.#group, entryOf(entry, this.#workspace))
+    return newGroupDependency(this.#workspace, this.#group, entryOf(entry, this.#workspace))
   }
 
   protected override stated(predicate: number, values: readonly unknown[]): void {
@@ -507,11 +552,15 @@ export class MicroSBOMMemberDependency extends MicroSBOMSubject {
   readonly #member: number
   readonly #entry: number
 
-  constructor(workspace: MicroSBOMWorkspace, member: number, entry: number) {
+  private constructor(workspace: MicroSBOMWorkspace, member: number, entry: number) {
     super(builderOf(workspace))
     this.#workspace = workspace
     this.#member = member
     this.#entry = entry
+  }
+
+  static {
+    newMemberDependency = (workspace, member, entry) => new MicroSBOMMemberDependency(workspace, member, entry)
   }
 
   protected override stated(predicate: number, values: readonly unknown[]): void {
@@ -530,11 +579,15 @@ export class MicroSBOMGroupDependency extends MicroSBOMSubject {
   readonly #group: number
   readonly #entry: number
 
-  constructor(workspace: MicroSBOMWorkspace, group: number, entry: number) {
+  private constructor(workspace: MicroSBOMWorkspace, group: number, entry: number) {
     super(builderOf(workspace))
     this.#workspace = workspace
     this.#group = group
     this.#entry = entry
+  }
+
+  static {
+    newGroupDependency = (workspace, group, entry) => new MicroSBOMGroupDependency(workspace, group, entry)
   }
 
   protected override stated(predicate: number, values: readonly unknown[]): void {
@@ -659,7 +712,7 @@ export class MicroSBOMBuilder<T> {
       throw new Error(`${builtIn} is declared by MicroSBOM`)
     }
     const entries = Object.entries({ ...own, ...declarations })
-    this.#writer = new (engine().NativeFactWriter)(JSON.stringify(entries))
+    this.#writer = engineCallNow(() => new (engine().NativeFactWriter)(JSON.stringify(entries)))
     const ids = this.#writer.predicates()
     const predicates = entries.filter(([, declaration]) => 'context' in declaration)
     if (ids.length !== predicates.length) {
@@ -693,8 +746,8 @@ export class MicroSBOMBuilder<T> {
       throw new Error('The builder is finishing')
     }
     const listed = (text: string | undefined) => (text === undefined ? [] : [text])
-    const graph = this.#writer.producer(listed(about.tool), listed(about.source), listed(about.run))
-    const producer = new MicroSBOMProducer(this, graph)
+    const graph = engineCallNow(() => this.#writer.producer(listed(about.tool), listed(about.source), listed(about.run)))
+    const producer = newProducer(this, graph)
     this.#producers.push(producer)
     if (about.generatedBy !== undefined) {
       this.#stateOn('generatedBy', producer, [about.generatedBy])
@@ -730,7 +783,7 @@ export class MicroSBOMBuilder<T> {
     if (failed !== undefined) {
       throw failed
     }
-    return new MicroSBOMDocument(await this.#writer.finish())
+    return new MicroSBOMDocument(await engineCall(() => this.#writer.finish()))
   }
 
   #settle(promise: Promise<unknown>): void {

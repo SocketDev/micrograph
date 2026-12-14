@@ -37,6 +37,14 @@ export async function engineCall<T>(call: () => Promise<T>): Promise<T> {
   }
 }
 
+export function engineCallNow<T>(call: () => T): T {
+  try {
+    return call()
+  } catch (error) {
+    throw engineError(error, (rule, message) => new GraphRecordError(rule, message))
+  }
+}
+
 // An engine refusal's first line is `<kind>:<rule>`; `other` reads the
 // kinds other than `record`, `text`, `spec`, `type` and `budget`.
 export function engineError(

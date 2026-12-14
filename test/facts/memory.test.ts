@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { exportMicroSBOM, importMicroSBOM } from '@socketsecurity/micrograph/fact-document'
+import { GraphBudgetError } from '@socketsecurity/micrograph/graph-errors'
 import { microSBOMBuilder } from '@socketsecurity/micrograph/micro-sbom-facts'
 
 import { NATIVE } from '../helpers/test-query.js'
 
 const INITIAL = NATIVE.engineMemory().limit
-const REFUSED = /^budget:engineMemory\n/
 
 afterEach(() => NATIVE.setEngineMemoryLimit(INITIAL))
 
@@ -33,9 +33,11 @@ describe('the fact builder and documents in engine memory', () => {
     const b = microSBOMBuilder()
     const workspace = b.producer({ tool: 'example' }).workspace()
     workspace.member('.').root()
-    NATIVE.setEngineMemoryLimit(NATIVE.engineMemory().used)
-    expect(() => microSBOMBuilder()).toThrow(REFUSED)
-    await expect(workspace.commit()).rejects.toThrow(REFUSED)
-    await expect(importMicroSBOM(text)).rejects.toThrow(REFUSED)
+    const limit = NATIVE.engineMemory().used
+    NATIVE.setEngineMemoryLimit(limit)
+    const refused = new GraphBudgetError('engineMemory', limit)
+    expect(() => microSBOMBuilder()).toThrow(refused)
+    await expect(workspace.commit()).rejects.toThrow(refused)
+    await expect(importMicroSBOM(text)).rejects.toThrow(refused)
   })
 })
