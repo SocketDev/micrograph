@@ -23,6 +23,7 @@ pub(crate) fn bridged(spec: &str, document: &str, registries: &[String]) -> Resu
     let sets: Vec<&str> = sets.iter().map(String::as_str).collect();
     let registry = Registry::compile(&sets, &subjects).map_err(|problem| problem.0)?;
     let built_ins = registry.clone();
+    let start = live();
     let text = std::fs::read(document).map_err(|problem| format!("{document}: {problem}"))?;
     let loading = Instant::now();
     let base = peak_from_now();
@@ -56,7 +57,7 @@ pub(crate) fn bridged(spec: &str, document: &str, registries: &[String]) -> Resu
     println!(
         "load {load_ms:.0} ms, peak {} MB above start, records and overlays {} MB",
         mb(load_peak as f64),
-        mb((held - base) as f64)
+        mb(held.saturating_sub(start) as f64)
     );
     println!(
         "bridge {bridge_ms:.0} ms, peak {} MB above records and overlays, document {} MB, {} graphs",
