@@ -43,7 +43,11 @@ function isGraphQueryNative(value: unknown): value is GraphQueryNative {
     'setEngineThreads' in value &&
     typeof value.setEngineThreads === 'function' &&
     'engineThreads' in value &&
-    typeof value.engineThreads === 'function'
+    typeof value.engineThreads === 'function' &&
+    'setEngineMemoryLimit' in value &&
+    typeof value.setEngineMemoryLimit === 'function' &&
+    'engineMemory' in value &&
+    typeof value.engineMemory === 'function'
   )
 }
 

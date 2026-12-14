@@ -18,7 +18,9 @@ use crate::pool::Queued;
 use crate::store::{
     self, NativeNumbering, NativeStore, Settled, Shared, StoreTask, prefix, unbroken,
 };
-use crate::{NativeUnknown, closed, failed, locked, native_unknown, overlay_refused, thrown};
+use crate::{
+    NativeUnknown, closed, drawn_values, failed, locked, native_unknown, overlay_refused, thrown,
+};
 
 type Read<T> = Result<T, Refusal>;
 
@@ -400,8 +402,9 @@ impl NativeLoaded {
                 }
                 Ok(values.done())
             })?;
+            let values = drawn_values(values)?;
             Ok(NativeOverlayValues {
-                values: Arc::new(values),
+                values,
                 numbering,
                 key,
             })

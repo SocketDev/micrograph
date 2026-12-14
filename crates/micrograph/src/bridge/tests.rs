@@ -10,7 +10,9 @@ use crate::bridge::{
     EngineOverlays, Named, Of, Overlaid, Sink, Stated, bridge, bridge_store, state,
 };
 use crate::facts::predicates::{DIRECT, PACKAGE, ROOT};
-use crate::facts::{BNode, Document, Place, Predicate, PredicateId, Relation, Sort, TypeId};
+use crate::facts::{
+    BNode, Builder, Document, Place, Predicate, PredicateId, Relation, Sort, TypeId, Union,
+};
 use crate::graph::records::Records;
 use crate::overlay::error::Refusal;
 use crate::overlay::load::{LoadOptions, Loaded, load};
@@ -44,6 +46,9 @@ struct Listing {
     words: Vec<String>,
     word_ids: HashMap<String, u32>,
     types: Vec<String>,
+    // Compiles each type as the real builder does, under its own numbers.
+    compiler: Builder,
+    compiled: Vec<TypeId>,
     dependencies: u32,
     groups: u32,
     define: Vec<Fact>,
@@ -55,7 +60,7 @@ fn sort_name(sort: &Sort) -> &'static str {
         Sort::Word => "word",
         Sort::Dependency => "dependency",
         Sort::Group => "group",
-        Sort::Node => "node",
+        Sort::Union(_) => "union",
         Sort::Workspace => "workspace",
         Sort::Value(_) => "value",
     }
@@ -78,13 +83,16 @@ fn context(subject: &str) -> Vec<Sort> {
 impl Listing {
     // The core predicates and the registry's built-in overlays.
     fn new(built_ins: &Registry) -> Listing {
-        use Sort::{Dependency, Group, Node, Word, Workspace};
+        use Sort::{Dependency, Group, Word, Workspace};
+        let node = || Sort::Union(Union::NODE);
         let mut listing = Listing {
             predicates: Vec::new(),
             labels: Vec::new(),
             words: Vec::new(),
             word_ids: HashMap::default(),
             types: Vec::new(),
+            compiler: Builder::new(&mut unmetered()),
+            compiled: Vec::new(),
             dependencies: 0,
             groups: 0,
             define: Vec::new(),
@@ -101,8 +109,8 @@ impl Listing {
                 vec![Group, Dependency, Dependency],
                 Place::Define,
             ),
-            ("unresolved", vec![Node], Place::Define),
-            ("incomplete", vec![Node], Place::Define),
+            ("unresolved", vec![node()], Place::Define),
+            ("incomplete", vec![node()], Place::Define),
             ("tool", vec![Word], Place::Graph),
             ("source", vec![Word], Place::Graph),
             ("run", vec![Word], Place::Graph),
@@ -136,6 +144,10 @@ impl Listing {
         self.labels.push(label);
     }
 
+    fn compiled_uses(&self, uses: &[TypeId]) -> Vec<TypeId> {
+        uses.iter().map(|&at| self.compiled[at as usize]).collect()
+    }
+
     fn uses(&self, uses: &[TypeId]) -> String {
         let mut labels: Vec<&String> = uses.iter().map(|&at| &self.types[at as usize]).collect();
         labels.sort_unstable();
@@ -149,6 +161,7 @@ impl Listing {
                 Of::Node(node) => Item::Node(node),
                 Of::Workspace(workspace) => Item::Workspace(workspace),
                 Of::Value(value) => Item::Value(canonical_json(value)),
+                Of::Natural(natural) => Item::Value(natural.to_string()),
             })
             .collect()
     }
@@ -174,7 +187,10 @@ impl Sink for Listing {
         let at = match self.types.iter().position(|known| *known == label) {
             Some(at) => at,
             None => {
+                let uses = self.compiled_uses(uses);
+                let compiled = self.compiler.declare_type(name, value_type, &uses)?;
                 self.types.push(label);
+                self.compiled.push(compiled);
                 self.types.len() - 1
             }
         };
@@ -197,7 +213,10 @@ impl Sink for Listing {
         if let Some(at) = self.labels.iter().position(|known| *known == label) {
             return Ok(at as PredicateId);
         }
-        self.add(name, columns.to_vec(), Place::Graph, false, label);
+        let uses = self.compiled_uses(uses);
+        let mut columns = columns.to_vec();
+        columns.push(Sort::Value(self.compiler.compile(value_type, name, &uses)?));
+        self.add(name, columns, Place::Graph, false, label);
         Ok(self.predicates.len() as PredicateId - 1)
     }
 
@@ -301,12 +320,16 @@ fn listed(document: &Document, built_ins: &Registry) -> Listing {
             let items = tuple
                 .iter()
                 .zip(columns.iter())
-                .map(|(&term, sort)| match sort {
-                    Sort::Word => Item::Word(term),
-                    Sort::Workspace => Item::Workspace(term),
-                    Sort::Value(_) => Item::Value(document.values().canonical(term)),
-                    _ if term < dependencies => Item::Node(BNode::Dependency(term)),
-                    _ => Item::Node(BNode::Group(term - dependencies)),
+                .map(|(&term, sort)| match sort.split(term) {
+                    (Sort::Word, term) => Item::Word(term),
+                    (Sort::Workspace, term) => Item::Workspace(term),
+                    (Sort::Value(_), term) => Item::Value(document.values().canonical(term)),
+                    (Sort::Group, term) if sort.same(&Sort::Group) => {
+                        Item::Node(BNode::Group(term - dependencies))
+                    }
+                    (Sort::Group, term) => Item::Node(BNode::Group(term)),
+                    (Sort::Dependency, term) => Item::Node(BNode::Dependency(term)),
+                    (Sort::Union(_), _) => unreachable!("a term has one sort"),
                 })
                 .collect();
             facts.push((predicates[predicate as usize], items));
@@ -869,6 +892,7 @@ impl Overlaid for Only<'_> {
 fn predicate_of(overlay: &str) -> &str {
     match overlay {
         "declarations" => "declaredAt",
+        "producer" => "generatedBy",
         name => name,
     }
 }
@@ -1145,17 +1169,20 @@ fn listings_differ_by_one_fact_or_one_flag() {
     assert!(differs(&changed, &whole).is_some());
 }
 
-struct Astray;
+struct Stating {
+    name: &'static str,
+    subject: &'static str,
+    value_type: Json,
+    path: Vec<i32>,
+    values: Vec<Json>,
+}
 
-impl Overlaid for Astray {
+impl Overlaid for Stating {
     fn stated(&self) -> Done<Vec<Stated>> {
         Ok(vec![Stated {
-            name: "example.astray".to_string(),
-            subject: "member".to_string(),
-            declared: Some((
-                serde_json::json!({"type": "string"}),
-                Vec::<Arc<Named>>::new(),
-            )),
+            name: self.name.to_string(),
+            subject: self.subject.to_string(),
+            declared: Some((self.value_type.clone(), Vec::<Arc<Named>>::new())),
         }])
     }
 
@@ -1164,26 +1191,137 @@ impl Overlaid for Astray {
         _: usize,
         visit: &mut dyn FnMut(&[i32], &Json) -> Done<()>,
     ) -> crate::overlay::error::Read<()> {
-        Ok(visit(&[0, 0, i32::MAX], &Json::String("a".to_string()))?)
+        for value in &self.values {
+            visit(&self.path, value)?;
+        }
+        Ok(())
+    }
+}
+
+fn stating(stating: &mut Stating) -> Result<Listing, String> {
+    let spec = spec();
+    let registry = corpus_registry("micro-sbom");
+    let document = source("corpus/documents/flagged-example.json");
+    let opened = opened(&spec, &document, &registry);
+    let producer = spec.kind_named("producer").expect("a kind") as i32;
+    let at = (0..opened.records.size as i32)
+        .find(|&at| opened.records.kind_of(at) == producer)
+        .expect("a producer");
+    let workspaces = spec.kinds[producer as usize]
+        .role("workspaces")
+        .expect("a slot");
+    let workspace = opened.records.list(at, workspaces)[0];
+    for position in &mut stating.path {
+        *position = match *position {
+            -1 => at,
+            -2 => workspace,
+            position => position,
+        };
+    }
+    let mut listing = Listing::new(&built_ins());
+    match state(
+        &spec,
+        &opened.records,
+        stating,
+        &mut listing,
+        &mut unmetered(),
+    ) {
+        Ok(_) => Ok(listing),
+        Err(refusal) => Err(refused(refusal)),
     }
 }
 
 #[test]
 fn a_path_to_no_record_is_refused() {
-    let spec = spec();
-    let registry = corpus_registry("micro-sbom");
-    let document = source("corpus/documents/flagged-example.json");
-    let opened = opened(&spec, &document, &registry);
-    let mut listing = Listing::new(&built_ins());
-    let stated = state(
-        &spec,
-        &opened.records,
-        &mut Astray,
-        &mut listing,
-        &mut unmetered(),
+    let refusal = stating(&mut Stating {
+        name: "example.stated",
+        subject: "member",
+        value_type: serde_json::json!({"type": "string"}),
+        path: vec![-1, -2, i32::MAX],
+        values: vec![Json::String("a".to_string())],
+    })
+    .err()
+    .expect("a path to no record is refused");
+    assert!(
+        refusal.starts_with("Overlay example.stated: Record 2147483647 is no member"),
+        "{refusal}"
     );
-    match stated {
-        Err(refusal) => assert!(refused(refusal).starts_with("Overlay example.astray: ")),
-        Ok(_) => panic!("a path to no record bridged"),
+}
+
+fn binary64(value: f64) -> Json {
+    Json::Number(serde_json::Number::from_f64(value).expect("a finite number"))
+}
+
+#[test]
+fn whole_binary64_naturals_bridge_exactly() {
+    let listing = stating(&mut Stating {
+        name: "example.stated",
+        subject: "producer",
+        value_type: serde_json::json!({"type": "natural"}),
+        path: vec![-1],
+        values: [2f64.powi(60), 2f64.powi(70), 1e21, 1e38, 2f64.powi(127)]
+            .map(binary64)
+            .to_vec(),
+    })
+    .expect("naturals bridge");
+    let stated: BTreeSet<&str> = listing
+        .graphs
+        .iter()
+        .flat_map(|(_, facts)| facts)
+        .flat_map(|(_, items)| items)
+        .filter_map(|item| match item {
+            Item::Value(value) => Some(value.as_str()),
+            _ => None,
+        })
+        .collect();
+    let exact = BTreeSet::from([
+        "1152921504606846976",
+        "1180591620717411303424",
+        "1000000000000000000000",
+        "99999999999999997748809823456034029568",
+        "170141183460469231731687303715884105728",
+    ]);
+    assert_eq!(stated, exact);
+}
+
+#[test]
+fn naturals_from_2_to_the_128_are_refused() {
+    for value in [2f64.powi(128), 1e40, 1e300] {
+        let refusal = stating(&mut Stating {
+            name: "example.stated",
+            subject: "producer",
+            value_type: serde_json::json!({"type": "natural"}),
+            path: vec![-1],
+            values: vec![binary64(value)],
+        })
+        .err()
+        .expect("no natural holds it");
+        assert!(refusal.contains("No natural holds"), "{refusal}");
+    }
+}
+
+#[test]
+fn structure_the_model_has_no_place_for_is_refused() {
+    let extended = Spec::compile(&source("corpus/specs/micro-sbom-extended.json")).expect("a spec");
+    assert!(super::Kinds::of(&extended).is_err());
+    assert!(super::Kinds::of(&spec()).is_ok());
+}
+
+#[test]
+fn an_overlay_named_as_a_renamed_built_in_is_refused() {
+    for name in ["declaredAt", "generatedBy"] {
+        let mut overlay = Stating {
+            name: "example.stated",
+            subject: "producer",
+            value_type: serde_json::json!({"type": "string"}),
+            path: vec![-1],
+            values: vec![Json::String("a".to_string())],
+        };
+        overlay.name = name;
+        let refusal = stating(&mut overlay).err().expect("a refusal");
+        assert!(
+            refusal.contains("is a built-in predicate's name"),
+            "{refusal}"
+        );
     }
 }

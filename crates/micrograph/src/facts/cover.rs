@@ -6,111 +6,199 @@ use crate::util::seeded::HashMap;
 
 /// The dependencies a group reaches: its direct ones, then what they
 /// depend on, each replaced as the group replaces it.
-pub(crate) struct Reach<'d> {
-    direct: Tuples<'d>,
-    replaced: Tuples<'d>,
-    depends_on: Tuples<'d>,
+pub(crate) struct Reach<R> {
+    direct: R,
+    replaced: R,
+    depends_on: R,
     /// Where each dependency's `dependsOn` rows start, when indexed.
     children: Vec<u32>,
     seen: Vec<bool>,
 }
 
-impl<'d> Reach<'d> {
-    pub fn new(define: &'d [Table], dependencies: u32) -> Reach<'d> {
+impl<'d> Reach<Tuples<'d>> {
+    pub fn new(define: &'d [Table], dependencies: u32) -> Reach<Tuples<'d>> {
+        Reach::of(
+            define[DIRECT as usize].all(),
+            define[REPLACED as usize].all(),
+            define[DEPENDS_ON as usize].all(),
+            dependencies,
+        )
+    }
+
+    /// For many groups: indexes `dependsOn` once.
+    pub fn indexed(define: &'d [Table], dependencies: u32) -> Reach<Tuples<'d>> {
+        let reach = Reach::new(define, dependencies);
+        if reach.depends_on.width() == 0 {
+            return reach;
+        }
+        let children = children(reach.depends_on.column(0).iter(), dependencies);
+        reach.with_children(children)
+    }
+}
+
+/// Where each dependency's `dependsOn` rows start, from the parents of rows sorted.
+pub(crate) fn children(parents: impl Iterator<Item = u32>, dependencies: u32) -> Vec<u32> {
+    let mut children = vec![0; dependencies as usize + 1];
+    for parent in parents {
+        children[parent as usize + 1] += 1;
+    }
+    for at in 1..children.len() {
+        children[at] += children[at - 1];
+    }
+    children
+}
+
+impl<R: Rows> Reach<R> {
+    pub fn of(direct: R, replaced: R, depends_on: R, dependencies: u32) -> Reach<R> {
         Reach {
-            direct: define[DIRECT as usize].all(),
-            replaced: define[REPLACED as usize].all(),
-            depends_on: define[DEPENDS_ON as usize].all(),
+            direct,
+            replaced,
+            depends_on,
             children: Vec::new(),
             seen: vec![false; dependencies as usize],
         }
     }
 
-    /// For many groups: indexes `dependsOn` once.
-    pub fn indexed(define: &'d [Table], dependencies: u32) -> Reach<'d> {
-        let mut reach = Reach::new(define, dependencies);
-        let mut children = vec![0; dependencies as usize + 1];
-        if reach.depends_on.width() > 0 {
-            for parent in reach.depends_on.column(0).iter() {
-                children[parent as usize + 1] += 1;
-            }
-        }
-        for at in 1..children.len() {
-            children[at] += children[at - 1];
-        }
-        reach.children = children;
-        reach
+    pub fn with_children(mut self, children: Vec<u32>) -> Reach<R> {
+        self.children = children;
+        self
+    }
+
+    pub fn into_parts(self) -> (R, R, R) {
+        (self.direct, self.replaced, self.depends_on)
+    }
+
+    pub fn direct_of(&self, group: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        self.direct
+            .rows_of(group)
+            .map(move |at| self.direct.at(1, at))
+    }
+
+    pub fn replaces(&self, group: NodeId) -> bool {
+        !self.replaced_of(group).is_empty()
+    }
+
+    pub fn replaced_of(&self, group: NodeId) -> Range<usize> {
+        self.replaced.rows_of(group)
     }
 
     /// Sorted; none if it holds more than `most`.
-    fn within(&mut self, group: NodeId, most: usize) -> Option<Vec<NodeId>> {
-        let replaced = self.replaced.rows_of(group);
-        let replacing = |node: NodeId| -> Option<Range<usize>> {
-            if replaced.is_empty() {
-                return None;
-            }
-            let from = self.replaced.column(1);
-            let start = from.partition_point(replaced.clone(), |x| x < node);
-            let end = from.partition_point(replaced.clone(), |x| x <= node);
-            (start < end).then_some(start..end)
-        };
+    pub fn within(&mut self, group: NodeId, most: usize) -> Option<Vec<NodeId>> {
+        let starts: Vec<NodeId> = self.direct_of(group).collect();
         let mut found = Vec::new();
+        let within = self.walk(&starts, self.replaced.rows_of(group), most, &mut found);
+        self.forget(&found);
+        if !within {
+            return None;
+        }
+        found.sort_unstable();
+        Some(found)
+    }
+
+    /// Adds to `found` what `starts` reach, read with the replacements in
+    /// rows `replaced`, past what is already seen; false once past `most`.
+    pub fn walk(
+        &mut self,
+        starts: &[NodeId],
+        replaced: Range<usize>,
+        most: usize,
+        found: &mut Vec<NodeId>,
+    ) -> bool {
+        let first = found.len();
         let mut stack = Vec::new();
         let mut push = |node: NodeId, found: &mut Vec<NodeId>, stack: &mut Vec<NodeId>| {
             let mut reach = |node: NodeId| {
+                if node as usize >= self.seen.len() {
+                    self.seen.resize(node as usize + 1, false);
+                }
                 if !self.seen[node as usize] {
                     self.seen[node as usize] = true;
                     found.push(node);
                     stack.push(node);
                 }
             };
-            match replacing(node) {
-                Some(to) => to.for_each(|at| reach(self.replaced.at(2, at))),
-                None => reach(node),
+            let to = self.replaced.find(1, replaced.clone(), node);
+            if to.is_empty() {
+                reach(node);
+            } else {
+                to.for_each(|at| reach(self.replaced.at(2, at)));
             }
         };
-        for at in self.direct.rows_of(group) {
-            push(self.direct.at(1, at), &mut found, &mut stack);
+        for &node in starts {
+            push(node, found, &mut stack);
         }
         while let Some(node) = stack.pop() {
-            if found.len() > most {
-                break;
+            if found.len() - first > most {
+                return false;
             }
             let children = match self.children.get(node as usize..node as usize + 2) {
                 Some(&[start, end]) => start as usize..end as usize,
                 _ => self.depends_on.rows_of(node),
             };
             for at in children {
-                push(self.depends_on.at(1, at), &mut found, &mut stack);
+                push(self.depends_on.at(1, at), found, &mut stack);
             }
         }
-        for &node in &found {
+        found.len() - first <= most
+    }
+
+    pub fn forget(&mut self, found: &[NodeId]) {
+        for &node in found {
             self.seen[node as usize] = false;
         }
-        if found.len() > most {
-            return None;
-        }
-        found.sort_unstable();
-        Some(found)
     }
 }
 
-/// Tuples sorted by their first column.
+/// Tuples sorted.
 pub(crate) trait Rows {
+    fn len(&self) -> usize;
     fn at(&self, column: usize, row: usize) -> u32;
-    fn rows_of(&self, first: u32) -> Range<usize>;
-}
 
-impl Rows for Stored {
-    fn at(&self, column: usize, row: usize) -> u32 {
-        self.columns[column][row]
+    /// The rows within `rows` whose `column` is `value`, `rows` sorted by `column`.
+    fn find(&self, column: usize, rows: Range<usize>, value: u32) -> Range<usize> {
+        let point = |before: &dyn Fn(u32) -> bool| {
+            let (mut low, mut high) = (rows.start, rows.end);
+            while low < high {
+                let middle = low + (high - low) / 2;
+                if before(self.at(column, middle)) {
+                    low = middle + 1;
+                } else {
+                    high = middle;
+                }
+            }
+            low
+        };
+        point(&|x| x < value)..point(&|x| x <= value)
     }
 
     fn rows_of(&self, first: u32) -> Range<usize> {
-        let Some(column) = self.columns.first() else {
-            return 0..0;
-        };
-        column.partition_point(|&x| x < first)..column.partition_point(|&x| x <= first)
+        self.find(0, 0..self.len(), first)
+    }
+}
+
+impl Rows for Stored {
+    fn len(&self) -> usize {
+        if self.columns.is_empty() { 0 } else { self.len }
+    }
+
+    fn at(&self, column: usize, row: usize) -> u32 {
+        self.columns[column][row]
+    }
+}
+
+/// Rows of `width` numbers, one after another, sorted.
+pub(crate) struct Flat {
+    pub rows: Vec<u32>,
+    pub width: usize,
+}
+
+impl Rows for Flat {
+    fn len(&self) -> usize {
+        self.rows.len() / self.width
+    }
+
+    fn at(&self, column: usize, row: usize) -> u32 {
+        self.rows[row * self.width + column]
     }
 }
 
@@ -146,7 +234,7 @@ enum Reached {
 /// `group` facts. Covering seeks reach only in proportion to the facts it
 /// would cover, so its work stays bounded by the facts stated.
 pub(crate) struct Contexts<'d> {
-    reach: Reach<'d>,
+    reach: Reach<Tuples<'d>>,
     reached: HashMap<NodeId, Reached>,
     /// The workspace whose members are known, and the bound they were sought within.
     workspace: Option<(u32, usize)>,
@@ -168,7 +256,7 @@ impl<'d> Contexts<'d> {
         Contexts::with(Reach::indexed(define, dependencies), dependencies)
     }
 
-    fn with(reach: Reach<'d>, dependencies: u32) -> Contexts<'d> {
+    fn with(reach: Reach<Tuples<'d>>, dependencies: u32) -> Contexts<'d> {
         Contexts {
             reach,
             reached: HashMap::default(),

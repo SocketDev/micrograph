@@ -1,6 +1,7 @@
 mod columns;
 mod layout;
 mod numbers;
+mod positions;
 mod read;
 #[cfg(test)]
 mod tests;

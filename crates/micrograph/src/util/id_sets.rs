@@ -3,6 +3,8 @@ use std::hash::BuildHasher;
 use foldhash::fast::RandomState;
 use hashbrown::HashTable;
 
+use crate::util::bytes::{HeapBytes, table_bytes};
+
 /// Sets of ids by number, each distinct set held once, as a sorted list or a
 /// bit per id below the highest, whichever is smaller.
 #[derive(Default)]
@@ -69,6 +71,23 @@ impl Iterator for Ids<'_> {
                 Some(*word as u32 * 64 + bit)
             }
         }
+    }
+}
+
+impl HeapBytes for IdSet {
+    fn heap_bytes(&self) -> usize {
+        match self {
+            IdSet::Sorted(ids) => ids.heap_bytes(),
+            IdSet::Bits(bits) => bits.heap_bytes(),
+        }
+    }
+}
+
+impl HeapBytes for IdSets {
+    fn heap_bytes(&self) -> usize {
+        self.sets.heap_bytes()
+            + self.hashes.heap_bytes()
+            + table_bytes::<u32>(self.table.capacity())
     }
 }
 

@@ -2,6 +2,7 @@ use rustc_hash::FxHashMap;
 
 use crate::graph::layout::{Layout, Sink, read_layout};
 use crate::graph::members::{Light, Members};
+use crate::memory::Share;
 use crate::spec::{Arity, ParseStep, Spec};
 use crate::util::bytes::{HeapBytes, exact};
 use crate::util::i_json::{Census, i_json_census, text_refused};
@@ -24,6 +25,7 @@ pub struct Records {
     string_at: Vec<u32>,
     strings: Vec<Option<Symbol>>,
     interner: Interner,
+    pub(crate) share: Share,
 }
 
 impl HeapBytes for Records {
@@ -38,6 +40,7 @@ impl HeapBytes for Records {
             string_at,
             strings,
             interner,
+            share: _,
         } = self;
         kinds.heap_bytes()
             + forms.heap_bytes()
@@ -62,6 +65,7 @@ impl Default for Records {
             string_at: vec![0],
             strings: Vec::new(),
             interner: Interner::default(),
+            share: Share::default(),
         }
     }
 }
@@ -287,6 +291,7 @@ impl Records {
             string_at: reserved(size + 1, 0),
             strings: Vec::with_capacity(from.string_at[size] as usize),
             interner: Interner::default(),
+            share: Share::default(),
         }
     }
 

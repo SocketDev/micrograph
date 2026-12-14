@@ -988,7 +988,6 @@ let handed: Built | undefined
 /** Queries over a document of any spec: its subjects, walks and overlays. */
 export class GraphQueryEngine {
   private readonly engine: NativeEngine
-  readonly defaultMemoryLimit: number
   /** The bytes kept cached between runs unless `setCacheLimit` sets another limit. */
   readonly defaultCacheLimit: number
   private readonly sent = new Map<string, number>()
@@ -1011,7 +1010,6 @@ export class GraphQueryEngine {
         () => new (engine().NativeEngine)(spec.native, document, host.overlays !== undefined, unresolved, kinds),
       )
     }
-    this.defaultMemoryLimit = this.engine.defaultMemoryLimit()
     this.defaultCacheLimit = this.engine.defaultCacheLimit()
   }
 
@@ -1149,7 +1147,7 @@ export class GraphQueryEngine {
       params: options.params ?? {},
       budget: options.budget ?? GRAPH_QUERY_BUDGET,
       timeLimitMs: options.timeLimitMs,
-      memoryLimit: options.memoryLimit ?? this.defaultMemoryLimit,
+      memoryLimit: options.memoryLimit,
       limits: options.limits ?? GRAPH_QUERY_LIMITS,
       waitedMs: waitedMs(),
     }
@@ -1186,7 +1184,7 @@ export class GraphQueryEngine {
             budget: options.budget ?? GRAPH_QUERY_BUDGET,
             waitedMs: waitedMs(),
             ...(options.timeLimitMs === undefined ? {} : { timeLimitMs: options.timeLimitMs }),
-            memoryLimit: options.memoryLimit ?? this.defaultMemoryLimit,
+            ...(options.memoryLimit === undefined ? {} : { memoryLimit: options.memoryLimit }),
           }),
         ),
       )

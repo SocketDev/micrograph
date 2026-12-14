@@ -162,7 +162,7 @@ fn open_lists_are_identifying() {
     builder.define(UNRESOLVED, &[Term::Node(open)]).unwrap();
     let document = builder.finish(&mut unmetered()).unwrap();
     assert_eq!(document.dependencies(), 2);
-    assert_eq!(rows(&document, UNRESOLVED), [[1]]);
+    assert_eq!(rows(&document, UNRESOLVED), [[2]]);
 }
 
 #[test]
@@ -235,6 +235,33 @@ fn sorts_and_value_types_are_checked() {
             .define(ROOT, &[Term::Workspace(0), Term::Word(word)])
             .is_err()
     );
+}
+
+#[test]
+fn a_natural_term_is_exact_and_only_natural() {
+    let mut builder = Builder::new(&mut unmetered());
+    let declare = |builder: &mut Builder, name: &str, value_type| {
+        builder
+            .declare(name, &[Sort::Workspace], Some(&value_type), &[])
+            .unwrap()
+    };
+    let count = declare(&mut builder, "test.count", json!({"type": "natural"}));
+    let note = declare(&mut builder, "test.note", json!({"type": "json"}));
+    let mut graph = builder.graph();
+    let workspace = graph.workspace();
+    let huge = u128::MAX;
+    graph
+        .state(count, &[Term::Workspace(workspace), Term::Natural(huge)])
+        .unwrap();
+    assert!(
+        graph
+            .state(note, &[Term::Workspace(workspace), Term::Natural(1)])
+            .is_err()
+    );
+    let document = builder.finish(&mut unmetered()).unwrap();
+    let relation = document.graph(0).relation(count).unwrap();
+    let value = relation.stated().column(1).get(0);
+    assert_eq!(document.values().canonical(value), huge.to_string());
 }
 
 #[test]
@@ -393,6 +420,48 @@ fn numbering_maps_what_was_staged() {
     let _ = (a, b);
 }
 
+#[test]
+fn repeated_and_reordered_edges_number_alike() {
+    let build = |repeat: bool| {
+        let mut builder = Builder::new(&mut unmetered());
+        let a = package(&mut builder, "a");
+        let b = package(&mut builder, "b");
+        let p = package(&mut builder, "p");
+        let q = package(&mut builder, "p");
+        edge(&mut builder, p, a);
+        edge(&mut builder, p, b);
+        if repeat {
+            edge(&mut builder, q, b);
+            edge(&mut builder, q, a);
+        }
+        edge(&mut builder, q, a);
+        edge(&mut builder, q, b);
+        builder.finish(&mut unmetered()).unwrap()
+    };
+    let (once, repeated) = (build(false), build(true));
+    assert_eq!(once.dependencies(), 3);
+    assert_eq!(repeated.dependencies(), 3);
+    assert_eq!(rows(&once, DEPENDS_ON), rows(&repeated, DEPENDS_ON));
+}
+
+#[test]
+fn equal_graphs_are_one() {
+    let mut builder = Builder::new(&mut unmetered());
+    let main = builder.word("main").unwrap();
+    let other = builder.word("other").unwrap();
+    for key in [main, other, main] {
+        let mut graph = builder.graph();
+        let workspace = graph.workspace();
+        graph
+            .state(ROOT, &[Term::Workspace(workspace), Term::Word(key)])
+            .unwrap();
+    }
+    let (document, numbering) = builder.finish_numbered(&mut unmetered()).unwrap();
+    assert_eq!(document.graphs().len(), 2);
+    assert_eq!(numbering.graphs[0], numbering.graphs[2]);
+    assert_ne!(numbering.graphs[0], numbering.graphs[1]);
+}
+
 fn shape(document: &Document) -> String {
     let mut graphs: Vec<String> = document
         .graphs()
@@ -474,8 +543,8 @@ fn built_ins_cover_the_three_registries() {
     let builder = Builder::new(&mut unmetered());
     let names: Vec<&str> = builder.predicates().iter().map(|p| &*p.name).collect();
     assert_eq!(
-        names[crate::facts::predicates::PRODUCER as usize],
-        "producer"
+        names[crate::facts::predicates::GENERATED_BY as usize],
+        "generatedBy"
     );
     assert_eq!(
         names[crate::facts::predicates::DECLARED_AT as usize],

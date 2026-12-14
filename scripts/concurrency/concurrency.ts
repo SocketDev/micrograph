@@ -111,10 +111,11 @@ async function main(argv: readonly string[]): Promise<void> {
     const { bytes, digest, queries } = await prepareConcurrency(dir, size, seed)
     process.stdout.write(`${dir}: ${bytes} bytes, sha256 ${digest}, ${queries.length} queries\n`)
   }
+  const memory = args.get('memory-mb')
   const env = {
     ...process.env,
     HOST_MARKS: SOCKET_UNRESOLVED_OVERLAYS.join(','),
-    MEMORY_LIMIT_MB: args.get('memory-mb') ?? process.env['MEMORY_LIMIT_MB'] ?? 'default',
+    ...(memory === undefined ? {} : { MEMORY_LIMIT_MB: memory }),
   }
   for (const mode of ['one', 'free', 'many'].filter(mode => stages.includes(mode))) {
     const bench = spawnSync(

@@ -20,6 +20,8 @@ import type {
 } from '@socketsecurity/micrograph/graph-query'
 import type { GraphSpec } from '@socketsecurity/micrograph/graph-spec'
 
+const MEMORY_LIMIT = 64e6
+
 export const HOME = 0
 export const STUB = 1
 export const STREET = 2
@@ -589,7 +591,7 @@ function checkedBudget(budget: number): number {
 }
 
 async function metered(found: Blackout, plan: GraphQueryPlan, runOptions: GraphRunOptions): Promise<GraphQueryResult> {
-  const result = await found.engine.queries.run(plan, runOptions)
+  const result = await found.engine.queries.run(plan, { memoryLimit: MEMORY_LIMIT, ...runOptions })
   found.ran?.(result)
   return result
 }
@@ -715,7 +717,7 @@ export function start(found: Blackout) {
     closed: [...engine.closed].sort((a, b) => a - b),
     bytes: engine.bytes,
     timings: { generateMs: found.generateMs, ...engine.timings },
-    defaultMemoryLimit: engine.queries.defaultMemoryLimit,
+    defaultMemoryLimit: MEMORY_LIMIT,
     budgets: BUDGETS,
     queries: { trip: TRIP, routes: ROUTES, shortest: SHORTEST },
   }

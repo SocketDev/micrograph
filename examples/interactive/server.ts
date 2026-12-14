@@ -31,6 +31,8 @@ import type {
 import type { LockfileSubject } from '@socketsecurity/micrograph/lockfile'
 import type { MicroSBOMNodeInput } from '@socketsecurity/micrograph/store'
 
+const MEMORY_LIMIT = 64e6
+
 export const DEVELOPMENT = 'example.development'
 
 export const REGISTRY = defineGraphOverlayRegistry({
@@ -447,9 +449,8 @@ class Explorer {
 
   private async run(query: QueryName, params: Record<string, string>, runs?: Runs): Promise<Answer> {
     const plan = got(this.plans, query)
-    const { defaultMemoryLimit } = this.engine
     const { limits, ran }: Runs = runs ?? {
-      limits: { timeLimitMs: TIME_LIMIT_MS, memoryLimit: query === 'why' ? Math.max(WHY_MEMORY, defaultMemoryLimit) : defaultMemoryLimit },
+      limits: { timeLimitMs: TIME_LIMIT_MS, memoryLimit: query === 'why' ? WHY_MEMORY : MEMORY_LIMIT },
       ran: this.ran,
     }
     const { memoryLimit, timeLimitMs } = limits

@@ -11,6 +11,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import type { GraphChain, GraphQueryNode, GraphQueryParams, GraphQueryPlan, GraphQueryResult, GraphQueryStats } from '@socketsecurity/micrograph/graph-query'
 
+const MEMORY_LIMIT = 64e6
+
 const HERE = new URL('./', import.meta.url)
 
 const COLUMNS = 64
@@ -366,7 +368,7 @@ export function strike(
   found: Storm,
   column: number,
   count: number,
-  run: Runner = (plan, params) => found.queries.run(plan, { params }),
+  run: Runner = (plan, params) => found.queries.run(plan, { params, memoryLimit: MEMORY_LIMIT }),
 ): Promise<Strike> {
   if (!Number.isInteger(column) || column < 0 || column >= COLUMNS || !Number.isInteger(count) || count < 1 || count > found.sky.shades.length) {
     return Promise.reject(new RangeError(`No strike at column ${column} with ${count} shades`))
@@ -407,7 +409,7 @@ function start({ sky: { points, links, ground, tops, shades, blocks }, bytes, qu
     blocks,
     bytes,
     timings,
-    defaultMemoryLimit: queries.defaultMemoryLimit,
+    defaultMemoryLimit: MEMORY_LIMIT,
     query: QUERY,
   }
 }
@@ -448,7 +450,7 @@ export async function handle(
     const column = integer(url.searchParams.get('column'), 'column')
     const shades = integer(url.searchParams.get('shades'), 'shades')
     const run: Runner = async (plan, params) => {
-      const result = await found.queries.run(plan, { params })
+      const result = await found.queries.run(plan, { params, memoryLimit: MEMORY_LIMIT })
       ran(result)
       return result
     }

@@ -27,6 +27,7 @@ import { validateMicroSBOM } from '@socketsecurity/micrograph/validate'
 import { STRESS_REGISTRY, buildStressGraph, stressShape, stressTargets } from './stress-graph.js'
 import {
   STRESS_EXPLAINED,
+  STRESS_MEMORY_LIMIT,
   STRESS_TIGHT_DIVISOR,
   runStressQuery,
   stressBudgetBreaks,
@@ -57,7 +58,7 @@ type Options = {
   readonly brotli: number
   readonly budget: number
   readonly timeLimitMs: number
-  // The memory limit a query refused under the engine's default runs again with.
+  // The memory limit a query refused under the base per-run limit runs again with.
   readonly ampleMb: number
   readonly doc: string
   readonly values: StressValueSet
@@ -580,7 +581,7 @@ async function queriesStage(meter: Meter, options: Options): Promise<void> {
     return
   }
   const params = stressTargets(stressShape(options.size, options.seed, options.values))
-  const base: StressLimits = { budget: options.budget, timeLimitMs: options.timeLimitMs, memoryLimit: engine.defaultMemoryLimit }
+  const base: StressLimits = { budget: options.budget, timeLimitMs: options.timeLimitMs, memoryLimit: STRESS_MEMORY_LIMIT }
   const trivial: StressQuery = { name: 'producers', expr: Q.nodes('producer') }
   let overheadMb = 0
   for (let at = 0; at < CALIBRATION_RUNS; at++) {
@@ -592,7 +593,7 @@ async function queriesStage(meter: Meter, options: Options): Promise<void> {
     phase: 'fixed run overhead',
     outcome: 'ok',
     ms: 0,
-    detail: `${overheadMb.toFixed(1)} MB, the most RSS a trivial run adds; default memory limit ${mb(engine.defaultMemoryLimit).toFixed(1)} MB; ${overlays ? '' : 'no overlays: their load broke'}`,
+    detail: `${overheadMb.toFixed(1)} MB, the most RSS a trivial run adds; memory limit per run ${mb(STRESS_MEMORY_LIMIT).toFixed(1)} MB; ${overlays ? '' : 'no overlays: their load broke'}`,
   })
   // Beside B2 and B5, the host's own bounds: RSS within the limit, the cache built and a run's fixed cost; a prompt refusal past a time limit.
   const breaks = (limits: StressLimits, { run, rssStartMb, peakMb }: Measured): string[] => {
