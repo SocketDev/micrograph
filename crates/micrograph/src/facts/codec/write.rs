@@ -10,7 +10,7 @@ use crate::facts::codec::layout::{
 use crate::facts::codec::numbers::{Nat, POSITIONS, numbers_json, tuples_json};
 use crate::facts::codec::positions::{Universes, positional};
 use crate::facts::cover::Reach;
-use crate::facts::predicates::{GROUP, PACKAGE, UNREACHED, structural};
+use crate::facts::predicates::{GROUP, PACKAGE, UNREACHED, UNRESOLVED, structural};
 
 use crate::facts::model::{
     Document, Expander, Place, Predicate, PredicateId, Relation, Sort, Stored, Tuples, ValueId,
@@ -197,11 +197,16 @@ pub fn text(document: &Document) -> Done<String> {
         counted: HashMap::default(),
         inline_values: Vec::new(),
     };
+    let unresolved = document.unimplied_unresolved();
+    let defined = |predicate: PredicateId| match predicate {
+        UNRESOLVED => Relation::defined(&unresolved),
+        _ => document.define(predicate),
+    };
     let mut define = Vec::new();
     for (predicate, declared) in document.predicates.iter().enumerate() {
-        if declared.place == Place::Define && document.define[predicate].len > 0 {
-            let predicate = predicate as PredicateId;
-            define.push(planner.plan(predicate, document.define(predicate), &mut tables));
+        let predicate = predicate as PredicateId;
+        if declared.place == Place::Define && !defined(predicate).is_empty() {
+            define.push(planner.plan(predicate, defined(predicate), &mut tables));
         }
     }
     define.sort_by(|x, y| compare_code_units(key_of(x.predicate), key_of(y.predicate)));
@@ -382,7 +387,7 @@ pub fn text(document: &Document) -> Done<String> {
         }
         write_string(key_of(planned.predicate), &mut out);
         out.push(':');
-        let rows = rows_of(&mut expander, planned, document.define(planned.predicate));
+        let rows = rows_of(&mut expander, planned, defined(planned.predicate));
         write_relation(&mut out, &mut writing, document, planned, &rows, None, None);
     }
     out.push_str("},\"g\":[");

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::facts::codec;
 use crate::facts::column::{Column, Packed, Packer};
 use crate::facts::cover::{Contexts, Rows, Universe, omitted};
-use crate::facts::predicates::GROUP;
+use crate::facts::predicates::{GROUP, INCOMPLETE, UNRESOLVED};
 use crate::facts::value::Values;
 use crate::memory::Share;
 use crate::overlay::types::{ValueType, same_type};
@@ -550,7 +550,7 @@ pub struct Covered<'d> {
 }
 
 impl<'d> Relation<'d> {
-    fn defined(table: &'d Table) -> Relation<'d> {
+    pub(crate) fn defined(table: &'d Table) -> Relation<'d> {
         Relation {
             stated: table.all(),
             covered: None,
@@ -835,6 +835,21 @@ impl Document {
     /// Empty for a predicate whose place is a graph.
     pub fn define(&self, predicate: PredicateId) -> Relation<'_> {
         Relation::defined(&self.define[predicate as usize])
+    }
+
+    /// `unresolved` facts but those of `incomplete` nodes, which imply them.
+    pub(crate) fn unimplied_unresolved(&self) -> Table {
+        let incomplete = self.define[INCOMPLETE as usize].all().column(0);
+        let rows: Vec<u32> = self.define[UNRESOLVED as usize]
+            .all()
+            .column(0)
+            .iter()
+            .filter(|&node| {
+                let at = incomplete.partition_point(0..incomplete.len(), |known| known < node);
+                at == incomplete.len() || incomplete.get(at) != node
+            })
+            .collect();
+        Table::pack(&Stored::from_rows(1, rows))
     }
 
     /// Calls `fact` with each of `relation`'s facts, covered ones expanded.

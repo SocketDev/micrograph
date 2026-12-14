@@ -243,6 +243,15 @@ impl Builder {
         if sorts.is_empty() {
             return error(format!("Predicate {name} has no columns"));
         }
+        if let Some(value) = sorts.iter().position(|sort| matches!(sort, Sort::Value(_)))
+            && sorts[value..]
+                .iter()
+                .any(|sort| !matches!(sort, Sort::Value(_)))
+        {
+            return error(format!(
+                "Predicate {name} has a term column after a value column"
+            ));
+        }
         let found = self.predicates.iter().position(|known| {
             &*known.name == name
                 && known.place == Place::Graph
@@ -561,6 +570,8 @@ impl Builder {
             graphs,
             ..
         } = self;
+        let incomplete = define[INCOMPLETE as usize].clone();
+        define[UNRESOLVED as usize].extend(incomplete);
         let mut provisional = None;
         let graphs: Vec<Finished> = graphs
             .into_iter()

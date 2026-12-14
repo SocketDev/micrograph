@@ -49,7 +49,7 @@ MicroSBOM is a spec of graphs as facts. It declares sorts of terms and the predi
 | `direct` | (group, dependency) | a direct dependency of the group |
 | `replaced` | (group, from: dependency, to: dependency) | reading the group, an edge to `from` goes to `to` |
 | `unresolved` | (dependency \| group) | more may exist than the node lists |
-| `incomplete` | (dependency \| group) | more exist than the node lists |
+| `incomplete` | (dependency \| group) | more exist than the node lists; so more may exist: it implies `unresolved` |
 
 ### Stated predicates (a graph)
 
@@ -66,7 +66,7 @@ MicroSBOM is a spec of graphs as facts. It declares sorts of terms and the predi
 
 - A member is no node: it is its workspace and key. A module dependency names the key; what it brings in is its own `dependsOn`.
 - **Who states a graph.** `generatedBy` (§8) names the program. `tool`, `source` and `run` are stated where a resolver ran; a host's own facts form a graph that states `generatedBy` and no `tool`. Every graph predicate is optional.
-- **Lists that may not be all.** A node with no `unresolved` fact states that its `dependsOn`, or `direct`, are all it brings in. `incomplete` states that more exist.
+- **Lists that may not be all.** A node with no `unresolved` fact states that its `dependsOn`, or `direct`, are all it brings in. `incomplete` states that more exist, so an `incomplete` node is `unresolved` whether or not that fact is written.
 - **Reading a group.** A group's tree starts at its `direct` dependencies and follows `dependsOn`, where an edge to a `from` of one of the group's `replaced` facts goes to each of its `to`s. A workspace's `unreached` are read with no replacements.
 
 ## 2. Notation
@@ -80,7 +80,7 @@ This is a context-free grammar in EBNF, over JSON values instead of characters.
 | `{ k: T, k?: T }` | a JSON object with exactly these members; `?` marks an optional member |
 | `[A, B*, …]` | a JSON array of these elements, in this order; `*` marks zero or more |
 | `[T*]`, `[T+]` | a JSON array of zero or more, or one or more, `T` |
-| `Nat` | a JSON integer ≥ 0, written without fraction or exponent |
+| `Nat` | a JSON integer ≥ 0 and below 2^128, written without fraction or exponent |
 | `String`, `Json` | any JSON string; any JSON value |
 | `Numbers` | a JSON string of numerals (§3 Numbers) |
 | `-- …` | a comment |
@@ -113,7 +113,7 @@ ColumnType  ::= "word" | "dependency" | "group" | "workspace"
 Predicate   ::= String    -- a spec predicate's key, or a declared predicate's name
 ```
 
-- **Keys.** `words` `w`, `strings` `s`, `declarations` `e`, `values` `v`, `define` `f`, `graphs` `g`, `contexts` `#`; in a declaration `name` `n`, `columns` `c`, `value` `v`, `uses` `u`. Spec predicates by key: in `define` `package` `p`, `module` `m`, `dependsOn` `d`, `name` `n`, `direct` `i`, `replaced` `r`, `unresolved` `u`, `incomplete` `c`; in a graph `tool` `t`, `source` `s`, `run` `n`, `member` `m`, `root` `r`, `memberPackage` `p`, `group` `g`, `unreached` `e`. A declared predicate's key is its name, or `name#i` where the name is a one-letter key above or another predicate's name, spec or declared, *i* its place among the predicates of that name, spec predicates first, then in declaration order.
+- **Keys.** `words` `w`, `strings` `s`, `declarations` `e`, `values` `v`, `define` `f`, `graphs` `g`, `contexts` `#`; in a declaration `name` `n`, `columns` `c`, `value` `v`, `uses` `u`. Spec predicates by key: in `define` `package` `p`, `module` `m`, `dependsOn` `d`, `name` `n`, `direct` `i`, `replaced` `r`, `unresolved` `u`, `incomplete` `c`; in a graph `tool` `t`, `source` `s`, `run` `n`, `member` `m`, `root` `r`, `memberPackage` `p`, `group` `g`, `unreached` `e`. A declared predicate's key is its name, or `name#i` where the name is any one-letter key above, of the document, a declaration or a predicate, or another predicate's name, spec or declared, *i* its place among the predicates of that name, spec predicates first, then in declaration order.
 - **No node counts.** A node is a number in a column of its sort; a node no fact names states nothing. So the document writes no node count.
 - **Sections in order**, each before what refers to it: words, strings, declarations, value tables, `define`, graphs. An empty one is left out, but `words`, `define` and `graphs`.
 - **A graph in order:** §1's relations first, since other relations' universes (Positions) depend on them, in §1's order; then `contexts`; then §8's relations, by key in code-unit order.
@@ -123,7 +123,7 @@ Predicate   ::= String    -- a spec predicate's key, or a declared predicate's n
 
 ### Numbers
 
-- A numeral is a natural in bijective mixed radix: a last digit from the 32 of `0123456789abcdefghijklmnopqrstuv`, after *k* ≥ 0 digits from the 56 of `` wxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-!#$%'()*+,/:;=?@[]^`{|}~ ``, in that order. Numerals with *k* digits before the last follow those with fewer: the first 32 have none, the next 32·56 one. So a numeral ends at its last digit, and numerals are written with no separator.
+- A numeral is a natural below 2^128 in bijective mixed radix: a last digit from the 32 of `0123456789abcdefghijklmnopqrstuv`, after *k* ≥ 0 digits from the 56 of `` wxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-!#$%'()*+,/:;=?@[]^`{|}~ ``, in that order. Numerals with *k* digits before the last follow those with fewer: the first 32 have none, the next 32·56 one. So a numeral ends at its last digit, and numerals are written with no separator.
 - `.` and a numeral *k* after a numeral repeat it *k* more times. A writer repeats where it is shorter than writing the run out, and nowhere else.
 - `Numbers` that start with `&` hold positions (Positions).
 
@@ -132,7 +132,8 @@ Predicate   ::= String    -- a spec predicate's key, or a declared predicate's n
 - A relation's tuples are numbers, one per column: a word's index, a node's number, a workspace's number in its graph, a union column's term as *n*·*k* + *j*: *n* the term's number in its own sort, *j* its sort's place among the union's *k* sorts in the order word, dependency, group, workspace, and a value column's code (§8). A column of a type with one value (`true`, `null`) is not written.
 - **Order.** Tuples sorted ascending by their `Numbers` columns, column by column, then by their columns in place, column by column, a value by its canonical JSON in code-unit order.
 - **Columns.** `Numbers` holds every column but those written in place, column after column; a reader takes the tuple count from its length and the number of its columns. The first column is written as gaps: each tuple's value less the previous tuple's, the first's less 0. A later column is written as the difference from the previous tuple's value where the tuple has the previous one's values in every earlier `Numbers` column, else as its value.
-- **In place.** A value column is written in place, as a column (§8), where that is shorter than the column of the relation's distinct values plus their codes: both in bytes, on that relation alone, its tuples in the order they take with every value column written as codes. Else, and on a tie, as codes into its table. `[Numbers, Inline+]` has one entry per value column, `""` for one written as codes.
+- **In place.** A table-type value column is written in place, as a column (§8), where that is shorter than the column of the relation's distinct values plus their codes; else, and on a tie, as codes into its table. `[Numbers, Inline+]` has one entry per value column, `""` for one written as codes.
+- **The measure**, in bytes of JSON text, on that relation alone: in place, the column of its values in the order its tuples take with every value column written as codes; as codes, the column of its distinct values, in canonical JSON order, then a `Numbers` string, quotes included, of each tuple's code in that order. Each column as a table writes it (`[count, {…}]` where it does not tell its count), every string in it written in place, none from `strings`, and every value of a named table type it holds, at any depth, as its code among the relation's own distinct values of that type, in canonical JSON order.
 - **Contexts.** A predicate's context is its term columns before its first value column. Where two or more of a graph's §8 relations with a value column have one context signature, its contexts, distinct and sorted, are written once in the graph's `contexts`, and each of those relations writes `[i, …]`, *i* the list's index, with its context as the position in that list. Lists are in the order of their first relation's key.
 
 ### Positions
@@ -208,9 +209,9 @@ Index              ::= Nat    -- a position in the enclosing workspace's depende
 ## 4. Well-formedness
 
 - **W0.** The document is a JSON object whose `spec` is `micro-sbom`.
-- **W1.** Every number is in range: a word index below `words`' length, a string index below `strings`', a code below its table's item count, a context position below its list's length, a position below its universe's size.
-- **W2.** Every relation's text is in its form: `Numbers` of whole tuples, one entry per value column, values of their types (§8), positions only where §3 Positions allows them.
-- **W13.** Every workspace's dependencies are in lockfile form (§5). The builder writes it; `validateMicroSBOM` reports a break; no reader refuses one.
+- **W1.** Every number is in range: a `Nat`, numeral and `natural` below 2^128, a word index below `words`' length, a string index below `strings`', a code below its table's item count, a context position below its list's length, a position below its universe's size.
+- **W2.** Every relation's text is in its form: `Numbers` of whole tuples, one entry per value column, values of their types (§8), positions only where §3 Positions allows them. Every declaration's `columns` hold no term sort or union after a value type (§8 Signature).
+- **W13.** Every workspace's dependencies are in lockfile form (§5). The builder writes it; a check reports a break; no reader refuses one.
 - **Canonical form.** A writer writes canonical form (§6); a reader takes any order and repeats and refuses no document for them.
 
 ## 5. Identity and sharing
@@ -242,13 +243,14 @@ So composition is associative, commutative and idempotent.
 
 **Canonical form.** A document's bytes depend only on its facts.
 - **Words and strings:** distinct, in code-unit order.
+- **Implied facts:** an `incomplete` node's `unresolved` fact is not written.
 - **Dependencies:** the first round ranks each by its `package` words, then its `module` words, in code-unit order, then whether it is `unresolved`, then `incomplete`, false first; later rounds keep the order and split a class by its `dependsOn` children's ranks, sorted, a shorter list first where one is a prefix of the other, until nothing splits. The rank is the number.
 - **Groups:** by their `name` words, then their `direct` dependencies' numbers, sorted, then their `replaced` pairs, sorted, then whether `unresolved`, then `incomplete`.
 - **Workspaces:** within their graph, numbered only where a fact names them, by the graph's facts that name them, predicates by name, then by columns and the named types they use, in canonical JSON.
 - **Declarations:** in rounds, each the declarations not yet written whose `uses` all are, by canonical JSON.
 - **Tables:** by level, 0 where a table's type holds no named table type, else one more than the highest level of those it holds, then by key in code-unit order; each table's items distinct, by canonical JSON in code-unit order.
 - **Graphs:** by their canonical text, in code-unit order.
-- **Relations:** each tuple as §3 orders and writes them. Members of the document in §3's order; of a graph as §3 orders them; of a table in key order; none with whitespace.
+- **Relations:** each tuple as §3 orders and writes them. Members of the document in §3's order; of `define` by key in code-unit order; of a graph as §3 orders them; of a table in key order; none with whitespace.
 - **Canonical JSON** is JSON with object members sorted by name in code-unit order, members with no value left out, no whitespace, and numbers and strings each in one fixed spelling, the one `canonicalJson` writes. Readers need not check the spelling.
 
 - **Unordered digest.** Given which lists of a JSON value have no order, a list's or object's digest is the SHA-256 (FIPS 180-4), in lowercase hex, of its canonical JSON, with each list or object it holds written as that one's digest, a string; each unordered list's elements sorted by their text so written, in code-unit order; and a member holding an empty unordered list left out. So values equal but for those lists' order, and for such a list being empty or absent, have one digest (`unorderedDigest`).
@@ -300,7 +302,7 @@ The spec declares the predicates of §1 and the built-ins below; a host declares
 
 ### Types
 
-`string`, `hex` (lowercase hex digits, two to a byte, at least one byte, and `bytes` bytes where given), `natural`, `true`, `null`, `boolean`, an `enum` of strings, `json` (any JSON, written in place), a `list`, a `map` from strings, each with at least `minItems` elements or entries where given, an `object` of named members, a `union` of two or more named alternatives, or a named type by `ref`. A union lists its alternatives in code-unit order. A named type does not hold itself.
+`string`, `hex` (lowercase hex digits, two to a byte, at least one byte, and `bytes` bytes where given), `natural` (an integer ≥ 0 and below 2^128), `true`, `null`, `boolean`, an `enum` of strings, `json` (any JSON, written in place), a `list`, a `map` from strings, each with at least `minItems` elements or entries where given, an `object` of named members, a `union` of two or more named alternatives, or a named type by `ref`. A union lists its alternatives in code-unit order. A named type does not hold itself.
 
 ### Value codes and tables
 

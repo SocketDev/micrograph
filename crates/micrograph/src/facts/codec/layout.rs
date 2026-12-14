@@ -6,6 +6,7 @@ use crate::work::{Done, error};
 
 const DEFINE_KEYS: [&str; 8] = ["p", "m", "d", "n", "i", "r", "u", "c"];
 const GRAPH_KEYS: [&str; 8] = ["t", "s", "n", "m", "r", "p", "g", "e"];
+const DOCUMENT_KEYS: [&str; 6] = ["w", "s", "e", "v", "f", "g"];
 pub const CONTEXTS: &str = "#";
 
 pub fn define_key(predicate: PredicateId) -> &'static str {
@@ -14,8 +15,8 @@ pub fn define_key(predicate: PredicateId) -> &'static str {
 
 /// The built-ins' keys, then the declared predicates': a spec predicate's
 /// letter, a built-in's name, a declared predicate's name or, where a
-/// built-in or another declared predicate has the name or it is a letter,
-/// `name#i`, built-ins first then in declaration order.
+/// built-in or another declared predicate has the name or it is a one-letter
+/// key, `name#i`, built-ins first then in declaration order.
 pub fn keys(built_ins: &[Predicate], declared: &[&str]) -> Vec<String> {
     let mut keys = Vec::with_capacity(built_ins.len() + declared.len());
     for (at, predicate) in built_ins.iter().enumerate() {
@@ -37,7 +38,7 @@ pub fn keys(built_ins: &[Predicate], declared: &[&str]) -> Vec<String> {
 }
 
 fn is_letter(name: &str) -> bool {
-    DEFINE_KEYS.contains(&name) || GRAPH_KEYS.contains(&name)
+    DEFINE_KEYS.contains(&name) || GRAPH_KEYS.contains(&name) || DOCUMENT_KEYS.contains(&name)
 }
 
 fn numbered<'n>(
