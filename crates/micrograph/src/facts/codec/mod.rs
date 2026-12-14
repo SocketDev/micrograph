@@ -18,6 +18,7 @@ pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
 
 pub fn write(document: &Document, out: &mut impl std::io::Write, work: &mut Work) -> Done<()> {
     let text = write::text(document)?;
+    let _text = work.take(text.capacity())?;
     out.write_all(text.as_bytes())
         .or_else(|problem| error(problem.to_string()))
 }

@@ -1880,7 +1880,8 @@ impl Scope<'_> {
             Node::Graph { input } => Ok(Value::Graphs(self.relation_of(engine, input, scope)?)),
             Node::Sources { input } => {
                 let relation = self.relation_of(engine, input, scope)?;
-                Ok(Value::Nodes(Nodes::plain(relation.sources())))
+                let sources = relation.sources(&mut self.work.ticket())?;
+                Ok(Value::Nodes(Nodes::plain(sources)))
             }
         }
     }

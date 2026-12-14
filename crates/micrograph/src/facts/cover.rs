@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use crate::facts::model::{NodeId, Part, Sort, Stored, Table, Tuples, WordId};
 use crate::facts::predicates::{DEPENDS_ON, DIRECT, REPLACED};
+use crate::util::bytes::{HeapBytes, table_bytes};
 use crate::util::seeded::HashMap;
 use crate::work::{Done, error};
 
@@ -148,6 +149,10 @@ impl<R: Rows> Reach<R> {
             self.seen[node as usize] = false;
         }
     }
+
+    fn heap_bytes(&self) -> usize {
+        self.children.heap_bytes() + self.seen.heap_bytes()
+    }
 }
 
 /// Tuples sorted.
@@ -245,6 +250,9 @@ pub(crate) struct Contexts<'d> {
     total: usize,
     /// By dependency, how many of the workspace's members reach it.
     reaching: Vec<u32>,
+    /// The bytes of the reaches `reached` keeps and of `members`' lists.
+    kept: usize,
+    listed: usize,
 }
 
 impl<'d> Contexts<'d> {
@@ -266,7 +274,27 @@ impl<'d> Contexts<'d> {
             members: None,
             total: 0,
             reaching: vec![0; dependencies as usize],
+            kept: 0,
+            listed: 0,
         }
+    }
+
+    /// The most bytes `new` or `indexed` takes for a document of `dependencies`.
+    pub fn bytes_of(dependencies: u32, indexed: bool) -> usize {
+        let dependencies = dependencies as usize;
+        let children = match indexed {
+            true => (dependencies + 1) * size_of::<u32>(),
+            false => 0,
+        };
+        children + dependencies * (size_of::<bool>() + size_of::<u32>())
+    }
+
+    pub fn heap_bytes(&self) -> usize {
+        self.reach.heap_bytes()
+            + table_bytes::<(NodeId, Reached)>(self.reached.capacity())
+            + self.kept
+            + self.listed
+            + self.reaching.heap_bytes()
     }
 
     pub fn next_graph(&mut self) {
@@ -275,6 +303,7 @@ impl<'d> Contexts<'d> {
                 self.reaching[dependency as usize] = 0;
             }
         }
+        self.listed = 0;
         self.workspace = None;
         self.total = 0;
     }
@@ -291,6 +320,12 @@ impl<'d> Contexts<'d> {
                 Some(found) => Reached::All(found.into_boxed_slice()),
                 None => Reached::Over(most),
             };
+            if let Some(Reached::All(was)) = self.reached.get(&group) {
+                self.kept -= was.len() * size_of::<NodeId>();
+            }
+            if let Reached::All(found) = &found {
+                self.kept += found.len() * size_of::<NodeId>();
+            }
             self.reached.insert(group, found);
         }
         match &self.reached[&group] {
@@ -349,6 +384,7 @@ impl<'d> Contexts<'d> {
                 self.reaching[dependency as usize] += 1;
             }
         }
+        self.listed = members.heap_bytes();
         self.members = Some(members);
         self.total = total;
         true

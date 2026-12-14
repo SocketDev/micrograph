@@ -9,6 +9,7 @@ use crate::query::engine::{Failure, reported};
 use crate::query::facts::engine::FactEngine;
 use crate::query::facts::plan::VSort;
 use crate::query::facts::rows::Rows;
+use crate::util::stack::deeper;
 use crate::work::{Done, Fail, Stats, Ticket, Work, error};
 
 /// What is left of an answer to write, one item at a time.
@@ -242,7 +243,7 @@ pub fn value(writer: &mut Writer, written: Value<'_>) -> Done<()> {
             for (at, item) in list.iter().enumerate() {
                 writer.element()?;
                 writer.comma(at);
-                value(writer, item)?;
+                deeper(|| value(writer, item))?;
             }
             writer.raw("]");
         }
@@ -253,7 +254,7 @@ pub fn value(writer: &mut Writer, written: Value<'_>) -> Done<()> {
                 writer.comma(at);
                 writer.json(name);
                 writer.raw(":");
-                value(writer, member)?;
+                deeper(|| value(writer, member))?;
             }
             writer.raw("}");
         }

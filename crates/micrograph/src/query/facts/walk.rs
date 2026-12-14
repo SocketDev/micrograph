@@ -56,8 +56,15 @@ pub struct WalkSorts {
     pub stated_roots: bool,
 }
 
-pub fn starts(facts: Facts<'_>, keys: u32, base: u32, work: &mut Work) -> Done<Vec<u32>> {
+pub fn starts(
+    facts: Facts<'_>,
+    keys: u32,
+    base: u32,
+    held: &mut Ticket,
+    work: &mut Work,
+) -> Done<Vec<u32>> {
     work.steps(facts.len() + keys as usize + 1)?;
+    held.add((keys as usize + 1) * size_of::<u32>())?;
     let mut start = vec![0u32; keys as usize + 1];
     for key in facts.column(0).iter() {
         if let Some(at) = key.checked_sub(base).filter(|&at| at < keys) {
@@ -71,11 +78,18 @@ pub fn starts(facts: Facts<'_>, keys: u32, base: u32, work: &mut Work) -> Done<V
 }
 
 /// Column 1 of a relation of `define` keyed by column 0, as lists.
-fn keyed(facts: Facts<'_>, keys: u32, base: u32, work: &mut Work) -> Done<Keyed> {
-    let start = starts(facts, keys, base, work)?;
+fn keyed(
+    facts: Facts<'_>,
+    keys: u32,
+    base: u32,
+    held: &mut Ticket,
+    work: &mut Work,
+) -> Done<Keyed> {
+    let start = starts(facts, keys, base, held, work)?;
     let (from, to) = (facts.column(0), facts.column(1));
     let first = from.seek(0, |key| key < base);
     let last = from.seek(first, |key| key - base < keys);
+    held.add((last - first) * size_of::<i32>())?;
     Ok(Keyed {
         start,
         to: (first..last).map(|row| to.get(row) as i32).collect(),
@@ -93,6 +107,7 @@ impl WalkLists {
         step: PredicateId,
         replace: Option<PredicateId>,
         flags: &[(PredicateId, bool)],
+        held: &mut Ticket,
         work: &mut Work,
     ) -> Done<WalkLists> {
         let WalkSorts {
@@ -101,10 +116,17 @@ impl WalkLists {
             source_base,
             stated_roots,
         } = sorts;
-        let step = keyed(Facts::define(document, step), nodes, 0, work)?;
+        let step = keyed(Facts::define(document, step), nodes, 0, held, work)?;
         let roots = match stated_roots {
-            false => keyed(Facts::define(document, roots), sources, source_base, work)?,
+            false => keyed(
+                Facts::define(document, roots),
+                sources,
+                source_base,
+                held,
+                work,
+            )?,
             true => {
+                held.add((sources as usize + 1) * size_of::<u32>())?;
                 let mut start = vec![0u32; sources as usize + 1];
                 let mut to = Vec::new();
                 for (graph, stated) in document.graphs().enumerate() {
@@ -117,6 +139,7 @@ impl WalkLists {
                         let source = workspace_starts[graph] + workspaces.get(row);
                         if source < sources {
                             start[source as usize + 1] += 1;
+                            held.room(&mut to, 1)?;
                             to.push(keys.get(row) as i32);
                         }
                     }
@@ -130,14 +153,16 @@ impl WalkLists {
         let replace = match replace {
             Some(predicate) => {
                 let facts = Facts::define(document, predicate);
-                let start = starts(facts, sources, source_base, work)?;
+                let start = starts(facts, sources, source_base, held, work)?;
                 work.steps(facts.len())?;
+                held.add(facts.rows() * size_of::<i32>())?;
                 let ids = (0..facts.rows() as i32).collect();
                 Some((predicate, start, ids))
             }
             None => None,
         };
         let size = (nodes + sources) as usize;
+        held.add(2 * size.div_ceil(64) * size_of::<u64>())?;
         let mut flagged = vec![0u64; size.div_ceil(64)];
         let mut incomplete = vec![0u64; size.div_ceil(64)];
         for &(predicate, is_incomplete) in flags {

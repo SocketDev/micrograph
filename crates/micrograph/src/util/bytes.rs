@@ -228,7 +228,7 @@ fn btree_bytes<K, V>(len: usize) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
     use std::sync::Arc;
@@ -245,12 +245,21 @@ mod tests {
 
     thread_local! {
         static LIVE: Cell<isize> = const { Cell::new(0) };
+        static PEAK: Cell<isize> = const { Cell::new(0) };
+    }
+
+    fn grew(by: isize) {
+        let live = LIVE.with(|live| {
+            live.set(live.get() + by);
+            live.get()
+        });
+        PEAK.with(|peak| peak.set(peak.get().max(live)));
     }
 
     // SAFETY: forwards to the system allocator, counting the bytes it hands out.
     unsafe impl GlobalAlloc for Counting {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            LIVE.with(|live| live.set(live.get() + layout.size() as isize));
+            grew(layout.size() as isize);
             unsafe { System.alloc(layout) }
         }
 
@@ -260,7 +269,7 @@ mod tests {
         }
 
         unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-            LIVE.with(|live| live.set(live.get() + size as isize - layout.size() as isize));
+            grew(size as isize - layout.size() as isize);
             unsafe { System.realloc(at, layout, size) }
         }
     }
@@ -273,6 +282,15 @@ mod tests {
         let value = build();
         let after = LIVE.with(Cell::get);
         (value, (after - before) as usize)
+    }
+
+    /// What `run` returns, and the most it allocated on this thread at once beyond what was
+    /// live before it.
+    pub(crate) fn peak_allocated<T>(run: impl FnOnce() -> T) -> (T, usize) {
+        let before = LIVE.with(Cell::get);
+        PEAK.with(|peak| peak.set(before));
+        let value = run();
+        (value, (PEAK.with(Cell::get) - before) as usize)
     }
 
     fn sized_as_allocated<T: HeapBytes>(build: impl FnOnce() -> T) {
