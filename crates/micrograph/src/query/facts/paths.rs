@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
-use serde_json::{Value as Json, json};
 
 use crate::query::counts::Count;
-use crate::query::facts::answer::{count_by, row_json, term_json};
+use crate::query::encode::Writer;
+use crate::query::facts::answer::count_by;
+use crate::query::facts::engine::FactEngine;
 use crate::query::facts::eval::{PathsValue, Run, Slot};
 use crate::query::facts::index::Table;
 use crate::query::facts::join::matched;
@@ -12,19 +13,22 @@ use crate::query::facts::plan::{AnswerPlan, Attached, RowsPlan, Selector, VSort}
 use crate::query::facts::rows::{Rows, sort_rows};
 use crate::query::facts::spec::SpecDomain;
 use crate::query::facts::stored::Facts;
+use crate::query::facts::stream::{self, Indexed, Items, RowItems, WriteAt};
 use crate::query::facts::walk::{FROM, WalkLists};
 use crate::query::model::Model;
 use crate::query::relation::{
-    Bounds, Chain, GraphItem, GraphItems, Reading, Relation, ShortestItems, WhyItems,
+    Bounds, Chain, Chained, Cyclic, Depth, Dominated, Dropped, Explained, GraphItem, GraphItems,
+    Introducing, Placed, Reach, Reading, Relation, ShortestItems, WhyItems,
 };
 use crate::query::subjects::Listers;
+use crate::util::bytes::HeapBytes;
 use crate::util::hybrid::HybridSet;
 use crate::util::lists::Lists;
 use crate::work::{Done, Ticket, Work};
 
 /// The domain a domain operator was compiled against.
-fn domain<'e>(run: &Run<'e>) -> &'e SpecDomain {
-    run.engine
+fn domain(engine: &FactEngine) -> &SpecDomain {
+    engine
         .catalog
         .spec
         .domain
@@ -134,21 +138,55 @@ impl Walked {
     }
 
     /// An answer's source: its partition's terms, or the source's.
-    fn source(&self, run: &Run, position: i32) -> Json {
-        if let Some(terms) = self.partition_of(position) {
-            return row_json(run, &self.partition, terms);
-        }
-        let mut out = Vec::new();
-        term_json(run, &self.from, self.lists.source_term(position), &mut out);
-        match out.as_slice() {
-            [one] => one.clone(),
-            _ => Json::Array(out),
+    fn source(&self, writer: &mut Writer, engine: &FactEngine, position: i32) -> Done<()> {
+        match self.partition_of(position) {
+            Some(terms) => stream::row(writer, engine, &self.partition, terms),
+            None => stream::single(writer, engine, &self.from, self.lists.source_term(position)),
         }
     }
 
     /// A read's terms, written into a chain, place or state.
-    fn read(&self, run: &Run, position: i32, out: &mut Vec<Json>) {
-        term_json(run, &self.from, self.lists.source_term(position), out);
+    fn read(
+        &self,
+        writer: &mut Writer,
+        engine: &FactEngine,
+        position: i32,
+        first: &mut bool,
+    ) -> Done<()> {
+        let term = self.lists.source_term(position);
+        stream::pieces(writer, engine, &self.from, term, first)
+    }
+
+    /// A read on its own: one piece, or its pieces in a list.
+    fn read_alone(&self, writer: &mut Writer, engine: &FactEngine, position: i32) -> Done<()> {
+        stream::single(writer, engine, &self.from, self.lists.source_term(position))
+    }
+
+    fn chains(&self, writer: &mut Writer, engine: &FactEngine, chains: &[Chain]) -> Done<()> {
+        writer.raw("[");
+        for (at, chain) in chains.iter().enumerate() {
+            writer.element()?;
+            writer.comma(at);
+            writer.raw("[");
+            let mut first = true;
+            self.read(writer, engine, chain.read, &mut first)?;
+            writer.raw(",");
+            writer.number(chain.node);
+            if let Some(next) = chain.next() {
+                writer.raw(",");
+                writer.number(next);
+            }
+            writer.raw("]");
+        }
+        writer.raw("]");
+        Ok(())
+    }
+
+    /// The nodes of positions, ascending.
+    fn nodes(&self, writer: &mut Writer, positions: &[i32]) -> Done<()> {
+        let mut nodes: Vec<u32> = positions.iter().map(|&at| self.lists.term(at)).collect();
+        nodes.sort_unstable();
+        writer.list(&nodes, |writer, node| writer.number(node))
     }
 
     fn relation(
@@ -183,28 +221,6 @@ impl Walked {
     }
 }
 
-fn chains_json(walked: &Walked, run: &Run, chains: &[Chain]) -> Vec<Json> {
-    chains
-        .iter()
-        .map(|chain| {
-            let mut out = Vec::new();
-            walked.read(run, chain.read, &mut out);
-            out.push(json!(chain.node));
-            if let Some(next) = chain.next() {
-                out.push(json!(next));
-            }
-            Json::Array(out)
-        })
-        .collect()
-}
-
-fn count_json(count: &Count) -> Json {
-    match count {
-        Count::Small(small) => json!(small),
-        Count::Big(big) => json!({ "$bigint": big.to_string() }),
-    }
-}
-
 fn nodes_of(rows: &Rows, work: &mut Work) -> Done<(Vec<i32>, Ticket)> {
     let (nodes, held) = rows.column(0, work)?;
     Ok((nodes.into_iter().map(|node| node as i32).collect(), held))
@@ -223,7 +239,7 @@ fn listers(
     work: &mut Work,
 ) -> Done<(Arc<Listers>, Vec<i32>, Vec<i32>)> {
     let engine = run.engine;
-    let domain = domain(run);
+    let domain = domain(run.engine);
     let index = engine.index(domain.package, &[1, 0], &[], work)?;
     let table = Table::Rows(&index.data, index.width);
     let mut listers: Listers = FxHashMap::default();
@@ -247,9 +263,8 @@ fn listers(
 }
 
 /// The package words a dependency names.
-fn named_by(run: &Run, node: i32, work: &mut Work) -> Done<Vec<i32>> {
-    let engine = run.engine;
-    let domain = domain(run);
+fn named_by(engine: &FactEngine, node: i32, work: &mut Work) -> Done<Vec<i32>> {
+    let domain = domain(engine);
     let known = &engine.catalog.predicates[domain.package];
     let Some(id) = known.id else {
         return Ok(Vec::new());
@@ -265,12 +280,6 @@ fn split(walked: &Walked, caveat: Vec<i32>) -> (Vec<i32>, Vec<i32>) {
         .into_iter()
         .partition(|&at| walked.lists.incomplete(at));
     (unresolved, incomplete)
-}
-
-fn node_list(walked: &Walked, positions: &[i32]) -> Vec<u32> {
-    let mut nodes: Vec<u32> = positions.iter().map(|&at| walked.lists.term(at)).collect();
-    nodes.sort_unstable();
-    nodes
 }
 
 pub fn sources(run: &Run, paths: &PathsValue, work: &mut Work) -> Done<Rows> {
@@ -309,7 +318,7 @@ pub fn reach(
     work: &mut Work,
 ) -> Done<Rows> {
     let engine = run.engine;
-    let domain = domain(run);
+    let domain = domain(run.engine);
     let (_, _, targets) = listers(run, packages, work)?;
     let through = through(run, within, work)?;
     let mut found: Vec<i32> = Vec::new();
@@ -335,7 +344,7 @@ pub fn reach(
     let mut held = work.ticket();
     let mut data: Vec<u32> = Vec::new();
     for node in found {
-        for word in named_by(run, node, work)? {
+        for word in named_by(run.engine, node, work)? {
             held.room(&mut data, 1)?;
             data.push(word as u32);
         }
@@ -370,7 +379,7 @@ pub fn introduced(run: &Run, packages: &Rows, work: &mut Work) -> Done<Rows> {
         rooted.push((source, node));
         Ok(())
     })?;
-    uses(run, &walked, &rooted, work)
+    uses(run.engine, &walked, &rooted, work)
 }
 
 /// The domain walk read from every source, its relation to the packages' dependencies, and
@@ -381,7 +390,7 @@ fn introductions(
     work: &mut Work,
 ) -> Done<(Walked, Relation, Arc<Listers>, Vec<i32>)> {
     let engine = run.engine;
-    let domain = domain(run);
+    let domain = domain(run.engine);
     let (listers, named, targets) = listers(run, packages, work)?;
     let lists = engine.walk_lists(domain.walk, work)?;
     let every = every_source(&lists, work)?;
@@ -391,9 +400,13 @@ fn introductions(
 }
 
 /// The source rows of each read source, with the root node appended.
-fn uses(run: &Run, walked: &Walked, rooted: &[(i32, i32)], work: &mut Work) -> Done<Rows> {
-    let engine = run.engine;
-    let domain = domain(run);
+fn uses(
+    engine: &FactEngine,
+    walked: &Walked,
+    rooted: &[(i32, i32)],
+    work: &mut Work,
+) -> Done<Rows> {
+    let domain = domain(engine);
     let sources = domain.sources;
     let known = &engine.catalog.predicates[sources];
     let terms = known.terms();
@@ -423,7 +436,7 @@ fn uses(run: &Run, walked: &Walked, rooted: &[(i32, i32)], work: &mut Work) -> D
     })
 }
 
-pub fn answer(run: &Run, plan: &AnswerPlan, work: &mut Work) -> Done<Json> {
+pub fn answer(run: &Run, plan: &AnswerPlan, work: &mut Work) -> Done<Box<dyn Items>> {
     match plan {
         AnswerPlan::Select { selector, input } => {
             let paths = run.paths(input, work)?;
@@ -469,151 +482,327 @@ pub fn answer(run: &Run, plan: &AnswerPlan, work: &mut Work) -> Done<Json> {
     }
 }
 
-fn select(run: &Run, selector: &Selector, paths: &PathsValue, work: &mut Work) -> Done<Json> {
-    let walked = Walked::new(run, paths.walk, &paths.sources, &paths.partition, work)?;
+/// A list's items with the walk that names their sources and reads.
+type Named<T> = (Arc<Walked>, T);
+
+fn listed<T: HeapBytes + Send + Sync + 'static>(
+    sort: &'static str,
+    walked: Arc<Walked>,
+    list: Vec<T>,
+    write: WriteAt<Named<Vec<T>>>,
+    work: &mut Work,
+) -> Done<Box<dyn Items>> {
+    let held = work.take(list.heap_bytes())?;
+    let len = list.len();
+    Ok(Indexed::boxed(sort, (walked, list), len, write, held))
+}
+
+fn select(
+    run: &Run,
+    selector: &Selector,
+    paths: &PathsValue,
+    work: &mut Work,
+) -> Done<Box<dyn Items>> {
+    let walked = Arc::new(Walked::new(
+        run,
+        paths.walk,
+        &paths.sources,
+        &paths.partition,
+        work,
+    )?);
     let (targets, _held) = nodes_of(&paths.targets, work)?;
     let within = through(run, paths.within.as_deref(), work)?;
     let relation = Arc::new(walked.relation(run, &targets, within.as_ref(), work)?);
-    let source = |position: i32| walked.source(run, position);
-    let items: Vec<Json> = match selector {
-        Selector::Count => relation
-            .counts(work)?
-            .iter()
-            .map(|(from, target, count)| json!({"source": source(*from), "target": target, "count": count_json(count)}))
-            .collect(),
-        Selector::Depth { by_source } => relation
-            .depths(*by_source, work)?
-            .iter()
-            .map(|depth| {
-                let mut item = json!({"target": depth.target, "depth": depth.depth});
-                if let Some(from) = depth.source {
-                    item["source"] = source(from);
-                }
-                item
-            })
-            .collect(),
+    Ok(match selector {
+        Selector::Count => listed("count", walked, relation.counts(work)?, write_count, work)?,
+        Selector::Depth { by_source } => listed(
+            "depth",
+            walked,
+            relation.depths(*by_source, work)?,
+            write_depth,
+            work,
+        )?,
         Selector::Shortest { k } => {
-            let listing = Relation::shortest(relation.clone(), *k, work)?;
-            let mut items = ShortestItems::new(Arc::new(listing), work)?;
-            let mut out = Vec::new();
-            while let Some(item) = items.next(work)? {
-                out.push(json!({
-                    "source": source(item.source),
-                    "target": item.target,
-                    "chains": chains_json(&walked, run, &item.chains),
-                    "paths": item.paths,
-                }));
-                items.written();
-            }
-            out
+            let listing = Relation::shortest(relation, *k, work)?;
+            Box::new(Lazy {
+                sort: "shortest",
+                walked,
+                items: ShortestItems::new(Arc::new(listing), work)?,
+            })
         }
         Selector::All => {
             let placed = relation.all(work)?;
-            (0..placed.len())
-                .map(|at| {
-                    let ((from, target), places, starts) = placed.item(at);
-                    let places: Vec<Json> = places
-                        .map(|id| {
-                            let place = placed.places[id];
-                            let mut out = Vec::new();
-                            walked.read(run, place.read, &mut out);
-                            out.push(json!(place.node));
-                            out.extend(placed.next(id).iter().map(|&next| json!(next)));
-                            Json::Array(out)
-                        })
-                        .collect();
-                    json!({
-                        "source": source(from),
-                        "target": target,
-                        "count": count_json(&placed.counts.get(at)),
-                        "places": places,
-                        "starts": starts,
-                    })
-                })
-                .collect()
+            let held = work.take(placed.heap_bytes())?;
+            let len = placed.items.len();
+            Indexed::boxed("all", (walked, placed), len, write_all, held)
         }
         Selector::Reaches => {
             let split = |caveat| split(&walked, caveat);
-            relation
-                .reaches(work, None, split)?
-                .into_vec()
-                .iter()
-                .map(|reach| {
-                    json!({
-                        "source": source(reach.source),
-                        "reaches": reach.reaches,
-                        "unresolved": node_list(&walked, &reach.unresolved),
-                        "incomplete": node_list(&walked, &reach.incomplete),
-                    })
-                })
-                .collect()
+            let (reaches, held) = relation.reaches(work, None, split)?.into_parts();
+            let len = reaches.len();
+            Indexed::boxed("reaches", (walked, reaches), len, write_reach, held)
         }
-        Selector::Graph => {
-            let mut items = GraphItems::new(relation.clone(), work)?;
-            let mut out = Vec::new();
-            while let Some(item) = items.next(work)? {
-                out.push(match item {
-                    GraphItem::Block(block) => {
-                        let mut read = Vec::new();
-                        walked.read(run, block.read, &mut read);
-                        json!({"read": unwrap_one(read), "nodes": block.nodes, "edges": block.edges})
-                    }
-                    GraphItem::Source { source: from, reads } => {
-                        let reads: Vec<Json> = reads
-                            .iter()
-                            .map(|&read| {
-                                let mut out = Vec::new();
-                                walked.read(run, read, &mut out);
-                                unwrap_one(out)
-                            })
-                            .collect();
-                        json!({"source": source(from), "reads": reads})
-                    }
-                });
-            }
-            out
+        Selector::Graph => Box::new(Lazy {
+            sort: "graph",
+            walked,
+            items: GraphItems::new(relation, work)?,
+        }),
+        Selector::Components => {
+            let (cyclic, held) = relation.cyclic(work)?.into_parts();
+            let len = cyclic.len();
+            Indexed::boxed("components", (walked, cyclic), len, write_cyclic, held)
         }
-        Selector::Components => relation
-            .cyclic(work)?
-            .into_vec()
-            .iter()
-            .map(|cyclic| {
-                let reads: Vec<Json> = cyclic
-                    .reads
-                    .iter()
-                    .map(|&read| {
-                        let mut out = Vec::new();
-                        walked.read(run, read, &mut out);
-                        unwrap_one(out)
-                    })
-                    .collect();
-                json!({"reads": reads, "nodes": cyclic.nodes})
-            })
-            .collect(),
         Selector::Dominators { by_source } => {
             let found = relation.dominators(*by_source, work)?;
-            (0..found.items.len())
-                .map(|at| {
-                    let (&(from, target), chains, nearest) = found.item(at);
-                    let mut item = json!({"chains": chains_json(&walked, run, chains), "target": target});
-                    if let Some(&nearest) = nearest.first() {
-                        item["dominators"] = json!(nearest);
-                    }
-                    if let Some(from) = from {
-                        item["source"] = source(from);
-                    }
-                    item
-                })
-                .collect()
+            let held = work.take(found.heap_bytes())?;
+            let len = found.items.len();
+            Indexed::boxed("dominators", (walked, found), len, write_dominators, held)
         }
-    };
-    Ok(Json::Array(items))
+    })
 }
 
-fn unwrap_one(mut out: Vec<Json>) -> Json {
-    match out.len() {
-        1 => out.pop().expect("one"),
-        _ => Json::Array(out),
+fn write_count(
+    (walked, counts): &Named<Vec<(i32, i32, Count)>>,
+    at: usize,
+    writer: &mut Writer,
+    engine: &FactEngine,
+) -> Done<()> {
+    let (source, target, count) = &counts[at];
+    writer.raw(r#"{"count":"#);
+    writer.count(count);
+    writer.raw(r#","source":"#);
+    walked.source(writer, engine, *source)?;
+    writer.raw(r#","target":"#);
+    writer.number(*target);
+    writer.raw("}");
+    Ok(())
+}
+
+fn write_depth(
+    (walked, depths): &Named<Vec<Depth>>,
+    at: usize,
+    writer: &mut Writer,
+    engine: &FactEngine,
+) -> Done<()> {
+    let depth = &depths[at];
+    writer.raw(r#"{"depth":"#);
+    writer.number(depth.depth);
+    if let Some(source) = depth.source {
+        writer.raw(r#","source":"#);
+        walked.source(writer, engine, source)?;
+    }
+    writer.raw(r#","target":"#);
+    writer.number(depth.target);
+    writer.raw("}");
+    Ok(())
+}
+
+fn write_all(
+    (walked, placed): &Named<Placed>,
+    at: usize,
+    writer: &mut Writer,
+    engine: &FactEngine,
+) -> Done<()> {
+    let ((source, target), places, starts) = placed.item(at);
+    writer.raw(r#"{"count":"#);
+    writer.count(&placed.counts.get(at));
+    writer.raw(r#","places":["#);
+    for id in places.clone() {
+        writer.element()?;
+        writer.comma(id - places.start);
+        let place = placed.places[id];
+        writer.raw("[");
+        let mut first = true;
+        walked.read(writer, engine, place.read, &mut first)?;
+        writer.raw(",");
+        writer.number(place.node);
+        for &next in placed.next(id) {
+            writer.element()?;
+            writer.raw(",");
+            writer.number(next);
+        }
+        writer.raw("]");
+    }
+    writer.raw(r#"],"source":"#);
+    walked.source(writer, engine, source)?;
+    writer.raw(r#","starts":"#);
+    writer.list(starts, |writer, start| writer.number(start))?;
+    writer.raw(r#","target":"#);
+    writer.number(target);
+    writer.raw("}");
+    Ok(())
+}
+
+fn write_reach(
+    (walked, reaches): &Named<Vec<Reach>>,
+    at: usize,
+    writer: &mut Writer,
+    engine: &FactEngine,
+) -> Done<()> {
+    let reach = &reaches[at];
+    writer.raw(r#"{"incomplete":"#);
+    walked.nodes(writer, &reach.incomplete)?;
+    writer.raw(r#","reaches":"#);
+    writer.bool(reach.reaches);
+    writer.raw(r#","source":"#);
+    walked.source(writer, engine, reach.source)?;
+    writer.raw(r#","unresolved":"#);
+    walked.nodes(writer, &reach.unresolved)?;
+    writer.raw("}");
+    Ok(())
+}
+
+fn write_cyclic(
+    (walked, cyclic): &Named<Vec<Cyclic>>,
+    at: usize,
+    writer: &mut Writer,
+    engine: &FactEngine,
+) -> Done<()> {
+    let cyclic = &cyclic[at];
+    writer.raw(r#"{"nodes":"#);
+    writer.numbers(&cyclic.nodes)?;
+    writer.raw(r#","reads":["#);
+    for (at, &read) in cyclic.reads.iter().enumerate() {
+        writer.element()?;
+        writer.comma(at);
+        walked.read_alone(writer, engine, read)?;
+    }
+    writer.raw("]}");
+    Ok(())
+}
+
+fn write_dominators(
+    (walked, found): &Named<Chained<Dominated>>,
+    at: usize,
+    writer: &mut Writer,
+    engine: &FactEngine,
+) -> Done<()> {
+    let (&(source, target), chains, nearest) = found.item(at);
+    writer.raw(r#"{"chains":"#);
+    walked.chains(writer, engine, chains)?;
+    if let Some(&nearest) = nearest.first() {
+        writer.raw(r#","dominators":"#);
+        writer.number(nearest);
+    }
+    if let Some(source) = source {
+        writer.raw(r#","source":"#);
+        walked.source(writer, engine, source)?;
+    }
+    writer.raw(r#","target":"#);
+    writer.number(target);
+    writer.raw("}");
+    Ok(())
+}
+
+/// Items a relation lists as they are written, with the walk that names them.
+struct Lazy<I> {
+    sort: &'static str,
+    walked: Arc<Walked>,
+    items: I,
+}
+
+impl Items for Lazy<ShortestItems> {
+    fn sort(&self) -> &'static str {
+        self.sort
+    }
+
+    fn done(&self) -> bool {
+        self.items.done()
+    }
+
+    fn write(&mut self, writer: &mut Writer, engine: &FactEngine) -> Done<()> {
+        let Some(item) = self.items.next(writer.work())? else {
+            unreachable!("shortest's items are written until done");
+        };
+        writer.raw(r#"{"chains":"#);
+        self.walked.chains(writer, engine, &item.chains)?;
+        writer.raw(r#","paths":"#);
+        writer.list(&item.paths, |writer, path| writer.number(path))?;
+        writer.raw(r#","source":"#);
+        self.walked.source(writer, engine, item.source)?;
+        writer.raw(r#","target":"#);
+        writer.number(item.target);
+        writer.raw("}");
+        Ok(())
+    }
+
+    fn advance(&mut self, _engine: &FactEngine, _work: &mut Work) {
+        self.items.written();
+    }
+}
+
+impl Items for Lazy<GraphItems> {
+    fn sort(&self) -> &'static str {
+        self.sort
+    }
+
+    fn done(&self) -> bool {
+        self.items.done()
+    }
+
+    fn write(&mut self, writer: &mut Writer, engine: &FactEngine) -> Done<()> {
+        let Some(item) = self.items.next(writer.work())? else {
+            unreachable!("graphs are written until done");
+        };
+        match item {
+            GraphItem::Block(block) => {
+                writer.raw(r#"{"edges":"#);
+                writer.pairs(&block.edges)?;
+                writer.raw(r#","nodes":"#);
+                writer.numbers(&block.nodes)?;
+                writer.raw(r#","read":"#);
+                self.walked.read_alone(writer, engine, block.read)?;
+                writer.raw("}");
+            }
+            GraphItem::Source { source, reads } => {
+                writer.raw(r#"{"reads":["#);
+                for (at, &read) in reads.iter().enumerate() {
+                    writer.element()?;
+                    writer.comma(at);
+                    self.walked.read_alone(writer, engine, read)?;
+                }
+                writer.raw(r#"],"source":"#);
+                self.walked.source(writer, engine, source)?;
+                writer.raw("}");
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Items for Lazy<WhyItems> {
+    fn sort(&self) -> &'static str {
+        self.sort
+    }
+
+    fn done(&self) -> bool {
+        self.items.done()
+    }
+
+    fn write(&mut self, writer: &mut Writer, engine: &FactEngine) -> Done<()> {
+        let Some(item) = self.items.next(writer.work())? else {
+            unreachable!("why's items are written until done");
+        };
+        writer.raw(r#"{"chains":"#);
+        self.walked.chains(writer, engine, &item.chains)?;
+        writer.raw(r#","package":"#);
+        writer.number(item.package);
+        writer.raw(r#","paths":"#);
+        writer.list(&item.paths, |writer, path| writer.number(path))?;
+        if let Some(source) = item.source {
+            writer.raw(r#","source":"#);
+            self.walked.source(writer, engine, source)?;
+        }
+        if let Some(total) = &item.total {
+            writer.raw(r#","total":"#);
+            writer.count(total);
+        }
+        writer.raw("}");
+        Ok(())
+    }
+
+    fn advance(&mut self, _engine: &FactEngine, _work: &mut Work) {
+        self.items.written();
     }
 }
 
@@ -636,7 +825,7 @@ fn packaged(
     let packages = run.rows(packages, work)?;
     let sources = run.rows(sources, work)?;
     let within = within.map(|within| run.rows(within, work)).transpose()?;
-    let walked = Walked::new(run, domain(run).walk, &sources, partition, work)?;
+    let walked = Walked::new(run, domain(run.engine).walk, &sources, partition, work)?;
     let (listers, named, targets) = listers(run, &packages, work)?;
     let through = through(run, within.as_deref(), work)?;
     let relation = walked.relation(run, &targets, through.as_ref(), work)?;
@@ -654,7 +843,7 @@ fn why(
     (packages, sources, within): (&RowsPlan, &RowsPlan, Option<&RowsPlan>),
     (k, total, by_source): (usize, bool, bool),
     work: &mut Work,
-) -> Done<Json> {
+) -> Done<Box<dyn Items>> {
     let Packaged {
         walked,
         relation,
@@ -663,24 +852,11 @@ fn why(
         ..
     } = packaged(run, (packages, sources, within), work)?;
     let listing = relation.why(listers, named, (k, total, by_source), work)?;
-    let mut items = WhyItems::new(Arc::new(listing), work)?;
-    let mut out = Vec::new();
-    while let Some(item) = items.next(work)? {
-        let mut written = json!({
-            "package": item.package,
-            "chains": chains_json(&walked, run, &item.chains),
-            "paths": item.paths,
-        });
-        if let Some(from) = item.source {
-            written["source"] = walked.source(run, from);
-        }
-        if let Some(total) = &item.total {
-            written["total"] = count_json(total);
-        }
-        out.push(written);
-        items.written();
-    }
-    Ok(Json::Array(out))
+    Ok(Box::new(Lazy {
+        sort: "why",
+        walked: Arc::new(walked),
+        items: WhyItems::new(Arc::new(listing), work)?,
+    }))
 }
 
 fn dropped(
@@ -689,46 +865,69 @@ fn dropped(
     sources: &RowsPlan,
     by_source: bool,
     work: &mut Work,
-) -> Done<Json> {
+) -> Done<Box<dyn Items>> {
     let Packaged {
         walked,
         relation,
         named,
         ..
     } = packaged(run, (packages, sources, None), work)?;
-    let found = relation.dropped(
-        by_source,
-        &named,
-        |node, work| match node < walked.lists.nodes as i32 {
-            true => named_by(run, node, work),
-            false => Ok(Vec::new()),
-        },
-        |caveat| split(&walked, caveat),
-        work,
-    )?;
-    Ok(Json::Array(
-        found
-            .into_vec()
-            .iter()
-            .map(|item| {
-                let mut written = json!({
-                    "nodes": item.nodes,
-                    "packages": item.packages,
-                    "unresolved": node_list(&walked, &item.unresolved),
-                    "incomplete": node_list(&walked, &item.incomplete),
-                });
-                if let Some(from) = item.source {
-                    written["source"] = walked.source(run, from);
-                }
-                written
-            })
-            .collect(),
+    let (found, held) = relation
+        .dropped(
+            by_source,
+            &named,
+            |node, work| match node < walked.lists.nodes as i32 {
+                true => named_by(run.engine, node, work),
+                false => Ok(Vec::new()),
+            },
+            |caveat| split(&walked, caveat),
+            work,
+        )?
+        .into_parts();
+    let len = found.len();
+    Ok(Indexed::boxed(
+        "dropped",
+        (Arc::new(walked), found),
+        len,
+        write_dropped,
+        held,
     ))
 }
 
-fn variants(run: &Run, workspaces: Option<&RowsPlan>, work: &mut Work) -> Done<Json> {
+fn write_dropped(
+    (walked, found): &Named<Vec<Dropped>>,
+    at: usize,
+    writer: &mut Writer,
+    engine: &FactEngine,
+) -> Done<()> {
+    let item = &found[at];
+    writer.raw(r#"{"incomplete":"#);
+    walked.nodes(writer, &item.incomplete)?;
+    writer.raw(r#","nodes":"#);
+    writer.numbers(&item.nodes)?;
+    writer.raw(r#","packages":"#);
+    writer.numbers(&item.packages)?;
+    if let Some(source) = item.source {
+        writer.raw(r#","source":"#);
+        walked.source(writer, engine, source)?;
+    }
+    writer.raw(r#","unresolved":"#);
+    walked.nodes(writer, &item.unresolved)?;
+    writer.raw("}");
+    Ok(())
+}
+
+/// Per workspace, each package two or more of its dependencies name: the workspace, the
+/// package, where its dependencies start in `dependencies`.
+struct Variants {
+    sort: VSort,
+    items: Vec<(u32, i32, u32)>,
+    dependencies: Vec<u32>,
+}
+
+fn variants(run: &Run, workspaces: Option<&RowsPlan>, work: &mut Work) -> Done<Box<dyn Items>> {
     let engine = run.engine;
-    let domain = domain(run);
+    let domain = domain(run.engine);
     let sources = domain.sources;
     let known = &engine.catalog.predicates[sources];
     let terms = known.terms();
@@ -742,7 +941,12 @@ fn variants(run: &Run, workspaces: Option<&RowsPlan>, work: &mut Work) -> Done<J
         .unreached
         .map(|walk| engine.walk_lists(walk, work).map(|lists| (walk, lists)))
         .transpose()?;
-    let mut out = Vec::new();
+    let mut found = Variants {
+        sort: known.columns[0].clone(),
+        items: Vec::new(),
+        dependencies: Vec::new(),
+    };
+    let mut held = work.ticket();
     let mut row = 0;
     while row < table.len() {
         let workspace = table.get(row, 0);
@@ -751,6 +955,7 @@ fn variants(run: &Run, workspaces: Option<&RowsPlan>, work: &mut Work) -> Done<J
             .as_ref()
             .is_none_or(|(asked, _)| asked.binary_search(&workspace).is_ok());
         if wanted {
+            let mut scratch = work.ticket();
             let mut nodes: Vec<u32> = Vec::new();
             for at in row..end {
                 let Some(position) = lists.source_position(table.get(at, 1)) else {
@@ -762,6 +967,7 @@ fn variants(run: &Run, workspaces: Option<&RowsPlan>, work: &mut Work) -> Done<J
                     run.read(&lists, node)?;
                 }
                 work.steps(reading.set.len() as usize)?;
+                scratch.room(&mut nodes, reading.set.len() as usize)?;
                 nodes.extend(reading.set.iter());
             }
             if let Some((walk, lists)) = &unreached
@@ -772,85 +978,312 @@ fn variants(run: &Run, workspaces: Option<&RowsPlan>, work: &mut Work) -> Done<J
                     run.read(lists, node)?;
                 }
                 work.steps(reading.set.len() as usize)?;
+                scratch.room(&mut nodes, reading.set.len() as usize)?;
                 nodes.extend(reading.set.iter());
             }
+            work.steps(nodes.len())?;
             nodes.sort_unstable();
             nodes.dedup();
             let mut named: Vec<(i32, u32)> = Vec::new();
             for node in nodes {
-                for word in named_by(run, node as i32, work)? {
+                for word in named_by(engine, node as i32, work)? {
+                    scratch.room(&mut named, 1)?;
                     named.push((word, node));
                 }
             }
+            work.steps(named.len())?;
             named.sort_unstable();
             named.dedup();
             for group in named.chunk_by(|x, y| x.0 == y.0) {
                 if group.len() > 1 {
-                    let mut place = Vec::new();
-                    term_json(run, &known.columns[0], workspace, &mut place);
-                    out.push(json!({
-                        "workspace": unwrap_one(place),
-                        "package": group[0].0,
-                        "dependencies": group.iter().map(|&(_, node)| node).collect::<Vec<u32>>(),
-                    }));
+                    held.room(&mut found.items, 1)?;
+                    found
+                        .items
+                        .push((workspace, group[0].0, found.dependencies.len() as u32));
+                    held.room(&mut found.dependencies, group.len())?;
+                    found
+                        .dependencies
+                        .extend(group.iter().map(|&(_, node)| node));
                 }
             }
         }
         row = end;
     }
-    Ok(Json::Array(out))
+    let len = found.items.len();
+    Ok(Indexed::boxed("variants", found, len, write_variant, held))
 }
 
-fn introduced_by_package(run: &Run, packages: &RowsPlan, work: &mut Work) -> Done<Json> {
+fn write_variant(
+    found: &Variants,
+    at: usize,
+    writer: &mut Writer,
+    engine: &FactEngine,
+) -> Done<()> {
+    let (workspace, package, start) = found.items[at];
+    let end = found
+        .items
+        .get(at + 1)
+        .map_or(found.dependencies.len(), |next| next.2 as usize);
+    writer.raw(r#"{"dependencies":"#);
+    writer.list(&found.dependencies[start as usize..end], |writer, node| {
+        writer.number(node)
+    })?;
+    writer.raw(r#","package":"#);
+    writer.number(package);
+    writer.raw(r#","workspace":"#);
+    stream::single(writer, engine, &found.sort, workspace)?;
+    writer.raw("}");
+    Ok(())
+}
+
+/// Per package asked, the sources' rows that bring it in, built as they are written.
+struct Introduced {
+    walked: Walked,
+    relation: Relation,
+    listers: Arc<Listers>,
+    named: Vec<i32>,
+    rooted: Vec<((i32, i32), u32)>,
+    search: Introducing,
+    sorts: Vec<VSort>,
+    at: usize,
+    // The next package with its uses, once found.
+    next: Option<Done<(i32, Rows)>>,
+    _held: Ticket,
+}
+
+impl Introduced {
+    // Finds the next package asked that some row brings in.
+    fn find(&mut self, engine: &FactEngine, work: &mut Work) -> Done<Option<(i32, Rows)>> {
+        while let Some(&word) = self.named.get(self.at) {
+            self.at += 1;
+            let targets = self.listers.get(&word).map_or(&[][..], Vec::as_slice);
+            let mut held = work.ticket();
+            let ranks = self
+                .search
+                .starts_to(&self.relation, targets, &mut held, work)?;
+            let starts: Vec<(i32, i32)> = ranks
+                .iter()
+                .map(|&rank| self.rooted[rank as usize].0)
+                .collect();
+            let uses = uses(engine, &self.walked, &starts, work)?;
+            if !uses.is_empty() {
+                return Ok(Some((word, uses)));
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl Items for Introduced {
+    fn sort(&self) -> &'static str {
+        "introducedBy"
+    }
+
+    fn done(&self) -> bool {
+        self.next.is_none()
+    }
+
+    fn write(&mut self, writer: &mut Writer, engine: &FactEngine) -> Done<()> {
+        let (package, uses) = match self.next.take() {
+            Some(found) => found?,
+            None => unreachable!("introductions are written until done"),
+        };
+        writer.raw(r#"{"package":"#);
+        writer.number(package);
+        writer.raw(r#","uses":["#);
+        let mut rows = RowItems::new(Arc::new(uses), self.sorts.clone());
+        let mut at = 0;
+        while !rows.done() {
+            writer.element()?;
+            writer.comma(at);
+            rows.write(writer, engine)?;
+            rows.advance(engine, writer.work());
+            at += 1;
+        }
+        writer.raw("]}");
+        Ok(())
+    }
+
+    fn advance(&mut self, engine: &FactEngine, work: &mut Work) {
+        self.next = self.find(engine, work).transpose();
+    }
+}
+
+fn introduced_by_package(run: &Run, packages: &RowsPlan, work: &mut Work) -> Done<Box<dyn Items>> {
     let engine = run.engine;
-    let domain = domain(run);
-    let sources = domain.sources;
-    let known = &engine.catalog.predicates[sources];
+    let known = &engine.catalog.predicates[domain(engine).sources];
     let terms = known.terms();
     let mut sorts: Vec<VSort> = known.columns[..terms].to_vec();
     sorts.push(VSort::Dependency);
     let packages = run.rows(packages, work)?;
     let (walked, relation, listers, named) = introductions(run, &packages, work)?;
+    let mut held = work.ticket();
     let mut rooted: Vec<((i32, i32), u32)> = Vec::new();
     relation.each_rooted(work, |source, node| {
+        held.room(&mut rooted, 1)?;
         rooted.push(((source, node), 0));
         Ok(())
     })?;
+    work.steps(rooted.len())?;
     rooted.sort_unstable();
     rooted.dedup();
     for (rank, start) in rooted.iter_mut().enumerate() {
         start.1 = rank as u32;
     }
-    let mut search = relation.introducing(&rooted, work)?;
-    let mut out = Vec::new();
-    for word in named {
-        let targets = listers.get(&word).map_or(&[][..], Vec::as_slice);
-        let mut held = work.ticket();
-        let ranks = search.starts_to(&relation, targets, &mut held, work)?;
-        let starts: Vec<(i32, i32)> = ranks.iter().map(|&rank| rooted[rank as usize].0).collect();
-        let uses = uses(run, &walked, &starts, work)?;
-        if uses.is_empty() {
-            continue;
-        }
-        let mut listed = Vec::new();
-        uses.each(work, &mut |row| {
-            listed.push(row_json(run, &sorts, row));
-            Ok(())
-        })?;
-        out.push(json!({"package": word, "uses": listed}));
-    }
-    Ok(Json::Array(out))
+    let search = relation.introducing(&rooted, work)?;
+    let mut introduced = Introduced {
+        walked,
+        relation,
+        listers,
+        named,
+        rooted,
+        search,
+        sorts,
+        at: 0,
+        next: None,
+        _held: held,
+    };
+    introduced.next = introduced.find(engine, work).transpose();
+    Ok(Box::new(introduced))
 }
 
 /// One attach's matches: read, owner (or -1), node (or -1 at root states), value term.
 type Matches = Vec<(i32, i32, i32, u32)>;
+
+/// Per package asked that some state explains, its states, edges and attributions, built as
+/// they are written.
+struct Explaining {
+    walked: Walked,
+    relation: Relation,
+    listers: Arc<Listers>,
+    named: Vec<i32>,
+    // Per attach: its name, whether it is at a node, its value's sort and its matches.
+    attach: Vec<(String, bool, VSort, Matches)>,
+    at: usize,
+    next: Option<Done<Explanation>>,
+    _held: Ticket,
+}
+
+struct Explanation {
+    package: i32,
+    explained: Explained,
+    // Per attribution: its state, attach and value term.
+    attributions: Vec<(usize, usize, u32)>,
+    _held: Ticket,
+}
+
+impl Explaining {
+    fn find(&mut self, work: &mut Work) -> Done<Option<Explanation>> {
+        while let Some(&package) = self.named.get(self.at) {
+            self.at += 1;
+            let targets = self.listers.get(&package).map_or(&[][..], Vec::as_slice);
+            let (explained, mut held) = self.relation.explained(targets, work)?;
+            if explained.states.is_empty() {
+                continue;
+            }
+            let routes = &explained.routes;
+            let admitted =
+                |read: i32, owner: i32| owner < 0 || routes.binary_search(&(read, owner)).is_ok();
+            let mut attributions = Vec::new();
+            for (state, &(read, node)) in explained.states.iter().enumerate() {
+                work.one()?;
+                let root = self.walked.lists.roots(read).binary_search(&node).is_ok();
+                for (at, (_, at_node, _, found)) in self.attach.iter().enumerate() {
+                    let anchor = match at_node {
+                        true => node,
+                        false if root => -1,
+                        false => continue,
+                    };
+                    let low = found.partition_point(|entry| entry.0 < read);
+                    let high = found.partition_point(|entry| entry.0 <= read);
+                    work.steps(high - low + 1)?;
+                    let start = attributions.len();
+                    for entry in &found[low..high] {
+                        if entry.2 == anchor && admitted(read, entry.1) {
+                            held.room(&mut attributions, 1)?;
+                            attributions.push((state, at, entry.3));
+                        }
+                    }
+                    work.steps(attributions.len() - start)?;
+                    attributions[start..].sort_unstable();
+                    let mut kept = start;
+                    for each in start..attributions.len() {
+                        if each == start || attributions[each] != attributions[kept - 1] {
+                            attributions[kept] = attributions[each];
+                            kept += 1;
+                        }
+                    }
+                    attributions.truncate(kept);
+                }
+            }
+            return Ok(Some(Explanation {
+                package,
+                explained,
+                attributions,
+                _held: held,
+            }));
+        }
+        Ok(None)
+    }
+}
+
+impl Items for Explaining {
+    fn sort(&self) -> &'static str {
+        "explain"
+    }
+
+    fn done(&self) -> bool {
+        self.next.is_none()
+    }
+
+    fn write(&mut self, writer: &mut Writer, engine: &FactEngine) -> Done<()> {
+        let explanation = match self.next.take() {
+            Some(found) => found?,
+            None => unreachable!("explanations are written until done"),
+        };
+        writer.raw(r#"{"attributions":["#);
+        for (at, &(state, attach, value)) in explanation.attributions.iter().enumerate() {
+            writer.element()?;
+            writer.comma(at);
+            let (name, _, sort, _) = &self.attach[attach];
+            writer.raw(r#"{"name":"#);
+            writer.json(name);
+            writer.raw(r#","state":"#);
+            writer.number(state);
+            writer.raw(r#","value":"#);
+            stream::single(writer, engine, sort, value)?;
+            writer.raw("}");
+        }
+        writer.raw(r#"],"edges":"#);
+        writer.pairs(&explanation.explained.edges)?;
+        writer.raw(r#","package":"#);
+        writer.number(explanation.package);
+        writer.raw(r#","states":["#);
+        for (at, &(read, node)) in explanation.explained.states.iter().enumerate() {
+            writer.element()?;
+            writer.comma(at);
+            writer.raw("[");
+            let mut first = true;
+            self.walked.read(writer, engine, read, &mut first)?;
+            writer.raw(",");
+            writer.number(node);
+            writer.raw("]");
+        }
+        writer.raw("]}");
+        Ok(())
+    }
+
+    fn advance(&mut self, _engine: &FactEngine, work: &mut Work) {
+        self.next = self.find(work).transpose();
+    }
+}
 
 fn explain(
     run: &Run,
     (packages, sources, slot): (&RowsPlan, &RowsPlan, usize),
     attach: &[Attached],
     work: &mut Work,
-) -> Done<Json> {
+) -> Done<Box<dyn Items>> {
     let Packaged {
         walked,
         relation,
@@ -861,7 +1294,7 @@ fn explain(
     run.keep(slot, Slot::Rows(sources));
     let width = walked.partition.len();
     let mut held = work.ticket();
-    let mut matches: Vec<Matches> = Vec::new();
+    let mut matches = Vec::new();
     for attached in attach {
         let rows = matched(run, &attached.plan, work)?;
         let mut found: Matches = Vec::new();
@@ -886,64 +1319,21 @@ fn explain(
         })?;
         work.steps(found.len())?;
         found.sort_unstable();
-        matches.push(found);
+        let sort = attached.plan.vars[*attached.plan.select.last().expect("a value")]
+            .sort
+            .clone();
+        matches.push((attached.name.clone(), attached.at_node, sort, found));
     }
-    let value_sorts: Vec<&VSort> = attach
-        .iter()
-        .map(|attached| &attached.plan.vars[*attached.plan.select.last().expect("a value")].sort)
-        .collect();
-    let mut out = Vec::new();
-    for &package in &named {
-        let targets = listers.get(&package).map_or(&[][..], Vec::as_slice);
-        let (explained, _explaining) = relation.explained(targets, work)?;
-        if explained.states.is_empty() {
-            continue;
-        }
-        let routes = &explained.routes;
-        let admitted =
-            |read: i32, owner: i32| owner < 0 || routes.binary_search(&(read, owner)).is_ok();
-        let mut states = Vec::new();
-        let mut attributions = Vec::new();
-        for (state, &(read, node)) in explained.states.iter().enumerate() {
-            work.one()?;
-            let mut written = Vec::new();
-            walked.read(run, read, &mut written);
-            written.push(json!(node));
-            states.push(Json::Array(written));
-            let root = walked.lists.roots(read).binary_search(&node).is_ok();
-            for (at, found) in matches.iter().enumerate() {
-                let anchor = match attach[at].at_node {
-                    true => node,
-                    false if root => -1,
-                    false => continue,
-                };
-                let low = found.partition_point(|entry| entry.0 < read);
-                let high = found.partition_point(|entry| entry.0 <= read);
-                work.steps(high - low + 1)?;
-                let mut values: Vec<u32> = found[low..high]
-                    .iter()
-                    .filter(|entry| entry.2 == anchor && admitted(read, entry.1))
-                    .map(|entry| entry.3)
-                    .collect();
-                values.sort_unstable();
-                values.dedup();
-                for value in values {
-                    let mut written = Vec::new();
-                    term_json(run, value_sorts[at], value, &mut written);
-                    attributions.push(json!({
-                        "state": state,
-                        "name": attach[at].name,
-                        "value": unwrap_one(written),
-                    }));
-                }
-            }
-        }
-        out.push(json!({
-            "package": package,
-            "states": states,
-            "edges": explained.edges.iter().map(|&(from, to)| json!([from, to])).collect::<Vec<Json>>(),
-            "attributions": attributions,
-        }));
-    }
-    Ok(Json::Array(out))
+    let mut explaining = Explaining {
+        walked,
+        relation,
+        listers,
+        named,
+        attach: matches,
+        at: 0,
+        next: None,
+        _held: held,
+    };
+    explaining.next = explaining.find(work).transpose();
+    Ok(Box::new(explaining))
 }

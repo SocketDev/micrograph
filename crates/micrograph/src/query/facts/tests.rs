@@ -4,12 +4,12 @@ use serde_json::{Value as Json, json};
 
 use crate::facts::predicates::{INCOMPLETE, UNRESOLVED};
 use crate::facts::{BNode, Builder, Document, Sort, Term};
-use crate::query::engine::{ParamValue, Params};
+use crate::query::engine::{Failure, ParamValue, Params};
 use crate::query::facts::ast::Query;
 use crate::query::facts::engine::FactEngine;
 use crate::query::facts::spec::FactSpec;
 use crate::query::node::LIMITS;
-use crate::work::{Done, Fail, Meter, unmetered};
+use crate::work::{Budget, Done, Fail, Meter, Rule, unmetered};
 
 const SPEC: &str = include_str!("micro-sbom.spec.json");
 
@@ -220,7 +220,42 @@ pub fn ask(engine: &FactEngine, query: Json) -> Done<Json> {
 fn ask_with(engine: &FactEngine, query: Json, params: &Params, meter: &Meter) -> Done<Json> {
     let query = Query::parse(&query.to_string())?;
     let compiled = engine.compile(&query, LIMITS)?;
-    Ok(engine.run(&compiled, params, meter)?.value)
+    let mut items = Vec::new();
+    let answer = engine.run(&compiled, params, meter, &mut |chunk| {
+        let json: Json = serde_json::from_str(&chunk.json).expect("a chunk's JSON");
+        if json["chunk"] == "items" {
+            items.extend(
+                json["value"]["items"]
+                    .as_array()
+                    .expect("items")
+                    .iter()
+                    .cloned(),
+            );
+        }
+    })?;
+    answer.outcome.map_err(unreported)?;
+    Ok(Json::Array(items))
+}
+
+fn unreported(failure: Failure) -> Fail {
+    let message = failure.message;
+    match failure.kind {
+        "query" => Fail::Query {
+            rule: Rule::ALL
+                .into_iter()
+                .find(|rule| Some(rule.name()) == failure.rule)
+                .expect("a rule"),
+            message,
+        },
+        "unanswerable" => Fail::Unanswerable(message),
+        kind => Fail::Budget {
+            budget: [Budget::Steps, Budget::Time, Budget::Memory]
+                .into_iter()
+                .find(|budget| budget.name() == kind)
+                .expect("a budget"),
+            message,
+        },
+    }
 }
 
 fn var(name: &str) -> Json {
@@ -499,10 +534,16 @@ fn reports_the_open_lists_a_run_reads() {
     let query = Query::parse(&query.to_string()).expect("a query");
     let compiled = engine.compile(&query, LIMITS).expect("compiled");
     let answer = engine
-        .run(&compiled, &Params::default(), &free())
+        .run(&compiled, &Params::default(), &free(), &mut |_| {})
         .expect("an answer");
-    assert_eq!(answer.unresolved, [nodes[0]]);
-    assert_eq!(answer.incomplete, [nodes[2]]);
+    assert_eq!(
+        answer.unresolved,
+        [i32::try_from(nodes[0]).expect("a node")]
+    );
+    assert_eq!(
+        answer.incomplete,
+        [i32::try_from(nodes[2]).expect("a node")]
+    );
 }
 
 #[test]
@@ -567,9 +608,12 @@ fn marks_count_for_walks_the_marks_query_built() {
     .expect("a query");
     let compiled = engine.compile(&query, LIMITS).expect("compiled");
     let answer = engine
-        .run(&compiled, &Params::default(), &free())
+        .run(&compiled, &Params::default(), &free(), &mut |_| {})
         .expect("an answer");
-    assert_eq!(answer.unresolved, [nodes[0]]);
+    assert_eq!(
+        answer.unresolved,
+        [i32::try_from(nodes[0]).expect("a node")]
+    );
 }
 
 #[test]
@@ -677,7 +721,7 @@ fn checks_params_and_limits() {
     let query = Query::parse(&packages_named(FA1).to_string()).expect("a query");
     let compiled = other.compile(&query, LIMITS).expect("compiled");
     assert!(matches!(
-        engine.run(&compiled, &Params::default(), &free()),
+        engine.run(&compiled, &Params::default(), &free(), &mut |_| {}),
         Err(Fail::Error(_))
     ));
 }
@@ -970,4 +1014,59 @@ fn drives_a_bound_word_slot_from_its_words() {
         "select": ["?d", "?x"],
     });
     assert!(least(&query) - least(&indexed) < texts.len() as f64 / 2.0);
+}
+
+#[test]
+fn holds_a_chunk_of_an_answer_however_long() {
+    let mut work = unmetered();
+    let mut builder = Builder::new(&mut work);
+    let note = builder
+        .declare(
+            "note",
+            &[Sort::Dependency],
+            Some(&json!({"type": "string"})),
+            &[],
+        )
+        .expect("a predicate");
+    let dependencies: Vec<BNode> = (0..1 << 12)
+        .map(|_| builder.dependency().expect("a node"))
+        .collect();
+    let mut graph = builder.graph();
+    for (at, &dependency) in dependencies.iter().enumerate() {
+        let text = json!(format!("{at}{}", "n".repeat(1 << 10)));
+        graph
+            .state(note, &[Term::Node(dependency), Term::Value(&text)])
+            .expect("a fact");
+    }
+    let engine = engine_of(builder.finish(&mut work).expect("a document"));
+    let query = json!({
+        "op": "match",
+        "patterns": [fact("note", &[var("?d"), var("?v")])],
+        "select": ["?d", "?v"],
+    });
+    let compiled = engine
+        .compile(&Query::parse(&query.to_string()).expect("a query"), LIMITS)
+        .expect("compiled");
+    let run = |memory_limit: f64| {
+        let mut written = 0;
+        let meter = Meter {
+            memory_limit,
+            ..free()
+        };
+        let answer = engine
+            .run(&compiled, &Params::default(), &meter, &mut |chunk| {
+                written += chunk.json.len();
+            })
+            .expect("an answer");
+        (answer, written)
+    };
+    let limit = f64::from(1 << 20);
+    let (answer, written) = run(limit);
+    assert!(answer.outcome.is_ok());
+    assert!(written as f64 > 2.0 * limit);
+    assert!(answer.stats.held <= limit);
+    let tight = f64::from(1 << 14);
+    let (answer, _) = run(tight);
+    assert!(matches!(answer.outcome, Err(failure) if failure.kind == "memory"));
+    assert!(answer.stats.held <= tight);
 }

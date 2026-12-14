@@ -6,14 +6,16 @@ use rustc_hash::FxHashSet;
 use crate::cache::{Cache, Ledger, Settler, Victims, locked};
 use crate::facts::Document;
 use crate::memory::Memory;
-use crate::query::engine::{Params, check_params};
-use crate::query::facts::answer::{self, Answer};
+use crate::query::cursor::Chunk as AnswerChunk;
+use crate::query::engine::{Params, RUN_CHUNK_BYTES, check_params};
+use crate::query::facts::answer;
 use crate::query::facts::ast::Query;
 use crate::query::facts::eval::Run;
 use crate::query::facts::index::{self, Index};
 use crate::query::facts::plan::{Catalog, Compiled, Plan, VSort, compile};
 use crate::query::facts::space::Space;
 use crate::query::facts::spec::FactSpec;
+use crate::query::facts::stream::{FactAnswer, FactCursor};
 use crate::query::facts::walk::{FactWalk, WalkLists, WalkSorts};
 use crate::query::model::{Model, Reverses};
 use crate::query::node::Limits;
@@ -116,23 +118,42 @@ impl FactEngine {
         compile(self.id, &self.catalog, query, limits)
     }
 
-    /// Runs a compiled query to its answer, as JSON.
-    pub fn run(&self, compiled: &Compiled, params: &Params, meter: &Meter) -> Done<Answer> {
+    /// Runs a compiled query, keeping its answer and meter to write in chunks.
+    pub fn start(&self, compiled: &Compiled, params: &Params, meter: &Meter) -> Done<FactCursor> {
         if compiled.engine != self.id {
             return error("The plan was compiled for another engine");
         }
         self.settle();
         let mut work = self.work("query", meter);
+        let mut caveat = (Vec::new(), Vec::new());
         let outcome = meter
             .checked()
             .and_then(|()| check_params(params, &compiled.params, compiled.max_param_values))
             .and_then(|()| {
                 let run = Run::new(self, params, compiled.slots, &work);
-                answer::answer(&run, &compiled.plan, &mut work)
+                let items = answer::answer(&run, &compiled.plan, &mut work);
+                caveat = run.caveat();
+                items
             });
-        work.unpin();
-        self.settle();
-        outcome
+        FactCursor::new(outcome, caveat, work)
+    }
+
+    /// Runs a compiled query and writes its answer's chunks to `each`, as a stream would.
+    pub fn run(
+        &self,
+        compiled: &Compiled,
+        params: &Params,
+        meter: &Meter,
+        each: &mut dyn FnMut(&AnswerChunk),
+    ) -> Done<FactAnswer> {
+        let mut cursor = self.start(compiled, params, meter)?;
+        loop {
+            let chunk = cursor.next(self, RUN_CHUNK_BYTES, usize::MAX)?;
+            each(&chunk);
+            if chunk.end {
+                return Ok(cursor.into_answer());
+            }
+        }
     }
 
     /// Drops the entries no run uses that take the cache past its limit.

@@ -444,6 +444,45 @@ impl HybridSet {
         })
     }
 
+    /// The members from `position` on, ascending.
+    pub fn iter_from(&self, position: u32) -> Iter<'_> {
+        Iter(match &self.0 {
+            Repr::Few { .. } => {
+                let few = self.few();
+                Each::Few(few[few.partition_point(|&at| at < position)..].iter())
+            }
+            Repr::Chunked(chunked) => {
+                let first = chunked
+                    .slots
+                    .partition_point(|slot| slot.at < position / CHUNK);
+                let mut slots = chunked.slots[first..].iter();
+                match chunked
+                    .slots
+                    .get(first)
+                    .filter(|slot| slot.at == position / CHUNK)
+                {
+                    Some(slot) => {
+                        slots.next();
+                        let word = ((position % CHUNK) / 64) as usize;
+                        let base = slot.at * CHUNK + word as u32 * 64;
+                        Each::Chunked {
+                            slots,
+                            words: &slot.chunk.words[word + 1..],
+                            base,
+                            bits: slot.chunk.words[word] & (u64::MAX << (position % 64)),
+                        }
+                    }
+                    None => Each::Chunked {
+                        slots,
+                        words: &[],
+                        base: 0,
+                        bits: 0,
+                    },
+                }
+            }
+        })
+    }
+
     fn views(&self) -> Vec<(u32, View<'_>)> {
         match &self.0 {
             Repr::Few { .. } => grouped(self.few())
@@ -658,6 +697,38 @@ mod tests {
 
     use super::{CHUNK, Chunks, HybridSet, Repr};
     use crate::util::bytes::HeapBytes;
+
+    #[test]
+    fn iterates_from_any_position() {
+        let mut work = crate::work::unmetered();
+        let members: Vec<u32> = vec![
+            0,
+            3,
+            63,
+            64,
+            65,
+            127,
+            CHUNK - 1,
+            CHUNK,
+            2 * CHUNK + 1,
+            3 * CHUNK + 7,
+        ];
+        for set in [
+            HybridSet::below(members[..4].iter().copied(), 4 * CHUNK, &mut work).expect("a set"),
+            HybridSet::below(members.iter().copied(), 4 * CHUNK, &mut work).expect("a set"),
+        ] {
+            let all: Vec<u32> = set.iter().collect();
+            assert!(all.len() < 8 || set.chunks() > 0);
+            for from in 0..4 * CHUNK {
+                let expected: Vec<u32> = all.iter().copied().filter(|&at| at >= from).collect();
+                assert_eq!(
+                    set.iter_from(from).collect::<Vec<u32>>(),
+                    expected,
+                    "from {from}"
+                );
+            }
+        }
+    }
     use crate::work::{Work, unmetered};
 
     fn listed(set: &HybridSet) -> Vec<u32> {

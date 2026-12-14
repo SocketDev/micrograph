@@ -1,5 +1,3 @@
-use serde_json::{Map, Value as Json};
-
 use crate::facts::{Document, Sort, Union, Value};
 use crate::query::facts::plan::VSort;
 use crate::util::js::compare_code_units;
@@ -17,23 +15,6 @@ pub struct Space {
     pub workspace_starts: Vec<u32>,
     value_rank: Vec<u32>,
     rank_value: Vec<u32>,
-}
-
-pub fn json_of(value: Value<'_>) -> Json {
-    match value {
-        Value::Null => Json::Null,
-        Value::Bool(flag) => Json::Bool(flag),
-        Value::Number(text) => Json::Number(text.parse().expect("Space::new reads every number")),
-        Value::Text(text) => Json::String(text.to_string()),
-        Value::List(list) => Json::Array(list.iter().map(json_of).collect()),
-        Value::Object(object) => {
-            let mut members = Map::new();
-            for (name, member) in object.iter() {
-                members.insert(name.to_string(), json_of(member));
-            }
-            Json::Object(members)
-        }
-    }
 }
 
 impl Space {

@@ -51,11 +51,11 @@ pub use query::encode;
 pub use query::engine::{
     Answer, Engine, HostMarks, ParamValue, Params, RUN_CHUNK_BYTES, RunOptions, Universe,
 };
-pub use query::facts::answer::Answer as FactAnswer;
 pub use query::facts::ast::Query as FactQuery;
 pub use query::facts::engine::FactEngine;
 pub use query::facts::plan::Compiled as FactPlan;
 pub use query::facts::spec::FactSpec;
+pub use query::facts::stream::{FactAnswer, FactCursor};
 pub use query::node::{LIMITS, Limits, Node, Plan, compile};
 pub use query::overlays::{OverlayValues, Overlays, ValuesBuilder};
 pub use query::subjects::SubjectSet;

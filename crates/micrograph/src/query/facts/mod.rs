@@ -11,6 +11,7 @@ pub mod rows;
 pub mod space;
 pub mod spec;
 pub mod stored;
+pub mod stream;
 #[cfg(test)]
 mod tests;
 pub mod walk;
