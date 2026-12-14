@@ -3,7 +3,7 @@ import { engine } from '../engine/engine.js'
 import type { NativeFactEngine } from '../query/graph-query-native.js'
 import type { MicroSBOMDocument } from './document.js'
 import type { MicroSBOMDeclarations } from './builder.js'
-import type { FactAnyRows, FactFlagged, FactItem, FactParamsOf, FactRunnable, FactVar } from './query.js'
+import type { FactAnyRows, FactDecode, FactFlagged, FactItem, FactParamsOf, FactRunnable, FactVar } from './query.js'
 
 /** The host's limits on a query's nesting, nodes and param values (C6). */
 export type FactQueryLimits = { readonly maxDepth: number; readonly maxNodes: number; readonly maxParamValues: number }
@@ -50,8 +50,16 @@ export type FactResult<I> =
   | Extract<FactEnd, { readonly status: 'error' }>
 
 // JSON.parse reads every number as a double, so the engine writes a larger count or total as `{ $bigint }`.
-function parsed<I>(text: string): FactChunk<I> {
+function parsed<I>(text: string, decode: FactDecode | undefined, starts: readonly number[]): FactChunk<I> {
   const chunk: FactChunk<I> = JSON.parse(text)
+  if (chunk.chunk === 'items' && decode !== undefined) {
+    const items: unknown = chunk.value.items
+    if (Array.isArray(items)) {
+      items.forEach((item: unknown, at) => {
+        items[at] = decode(item, starts)
+      })
+    }
+  }
   if (chunk.chunk === 'items' && text.includes('"$bigint"')) {
     for (const item of chunk.value.items) {
       const held: unknown = item
@@ -72,9 +80,13 @@ function parsed<I>(text: string): FactChunk<I> {
 /** A document's fact queries (docs/query-language.md); runs share it at once. */
 export class FactEngine {
   readonly #native: NativeFactEngine
+  readonly #starts: readonly number[]
 
-  constructor(native: NativeFactEngine) {
+  /** An engine of a document whose graphs hold `workspaces` workspaces each, in graph order. */
+  constructor(native: NativeFactEngine, workspaces: readonly number[]) {
     this.#native = native
+    let start = 0
+    this.#starts = [0, ...workspaces.map((count) => (start += count))]
   }
 
   /** The bytes kept cached between runs (§8 B6), which takes effect as a run starts or ends. */
@@ -118,7 +130,7 @@ export class FactEngine {
     const cursor = await this.#native.start(JSON.stringify(query.json), JSON.stringify(run))
     try {
       for (;;) {
-        const chunk = parsed<I>(await cursor.next(maxChunkBytes))
+        const chunk = parsed<I>(await cursor.next(maxChunkBytes), query.decode, this.#starts)
         yield chunk
         if (chunk.chunk === 'end') {
           return
@@ -142,5 +154,5 @@ export async function factEngine(
 ): Promise<FactEngine> {
   const marks = options.marks === undefined ? undefined : JSON.stringify(options.marks.json)
   const predicates = JSON.stringify(Object.entries(options.predicates ?? {}))
-  return new FactEngine(await engine().factEngineOf(document.native, predicates, marks))
+  return new FactEngine(await engine().factEngineOf(document.native, predicates, marks), document.native.workspaces())
 }

@@ -6,7 +6,10 @@ import { FactScope } from './query.js'
 
 import type { JsonValue as Json } from '../util/canonical-json.js'
 
-type TermSort = 'word' | 'workspace' | 'group' | 'dependency' | 'node'
+type Member = 'word' | 'dependency' | 'group' | 'workspace'
+
+// A union's sorts in the order a union numbers them.
+type TermSort = Member | readonly Member[]
 
 type Column = ({ readonly sort: TermSort } | { readonly value: number }) & { readonly role: string }
 
@@ -21,7 +24,7 @@ type Refs = 'writer' | 'spec'
 /** What a generated module names: the file it is generated from. */
 export type MicroSBOMModuleOptions = { readonly source: string }
 
-const SORTS: readonly TermSort[] = ['word', 'workspace', 'group', 'dependency']
+const MEMBERS: readonly Member[] = ['word', 'dependency', 'group', 'workspace']
 
 const SCALARS = new Set(['string', 'natural', 'true', 'null', 'boolean', 'json'])
 
@@ -151,19 +154,31 @@ class Types {
   }
 }
 
+function memberOf(value: unknown, place: string): Member {
+  return MEMBERS.find((known) => known === value) ?? fail(`${place} is no sort`)
+}
+
 function sortOf(value: unknown, place: string): TermSort {
-  const sort = SORTS.find((known) => known === value)
-  if (sort !== undefined) {
-    return sort
-  }
   if (!Array.isArray(value)) {
-    return fail(`${place} is no sort`)
+    return memberOf(value, place)
   }
-  const union = [...value].sort()
-  if (union.length === 2 && union[0] === 'dependency' && union[1] === 'group') {
-    return 'node'
+  const named = value.map((sort: unknown, at) => memberOf(sort, `${place}.${at}`))
+  if (new Set(named).size !== named.length) {
+    return fail(`${place} names a sort twice`)
   }
-  return fail(`${place} is a union queries do not read: only dependency and group`)
+  if (named.length < 2) {
+    return fail(`${place} is a union of fewer than two sorts`)
+  }
+  return MEMBERS.filter((member) => named.includes(member))
+}
+
+function single(sort: TermSort, place: string): Member {
+  return typeof sort === 'string' ? sort : fail(`${place} is a union, not one sort`)
+}
+
+// The sort's type in a generated module.
+function sortType(sort: TermSort): string {
+  return typeof sort === 'string' ? quoted(sort) : `FactUnion<${sort.map(quoted).join(' | ')}>`
 }
 
 function sortJson(value: unknown): Json {
@@ -173,7 +188,7 @@ function sortJson(value: unknown): Json {
 function termColumn(value: unknown, place: string): { readonly sort: TermSort; readonly role: string } {
   const sort = sortOf(value, place)
   const capital = (name: string) => `${name.charAt(0).toUpperCase()}${name.slice(1)}`
-  return { sort, role: Array.isArray(value) ? value.map((name, at) => (at === 0 ? String(name) : capital(String(name)))).join('Or') : sort }
+  return { sort, role: Array.isArray(value) ? value.map((name, at) => (at === 0 ? String(name) : capital(String(name)))).join('Or') : String(value) }
 }
 
 // A host column's default role is its sort's name, its sorts' joined by `Or`, or `value`; a repeat is numbered from 2.
@@ -335,8 +350,17 @@ function scopeLeaf(declarations: string): Leaf {
       if (column.sort === 'word') {
         return { param: `${named}?: FactWordSlot`, variable: "FactVar<'word'>", call: `this.word(${named})`, generic: undefined }
       }
-      const sort = quoted(column.sort)
-      return { param: `${named}?: FactSlot<${sort}>`, variable: `FactVar<${sort}>`, call: `this.term<${sort}>(${named})`, generic: undefined }
+      const sort = sortType(column.sort)
+      if (typeof column.sort === 'string') {
+        return { param: `${named}?: FactSlot<${sort}>`, variable: `FactVar<${sort}>`, call: `this.term(${sort}, ${named})`, generic: undefined }
+      }
+      const members = column.sort.map(quoted)
+      return {
+        param: `${named}?: A${at}`,
+        variable: `FactVar<FactBoundSort<${sort}, A${at}>>`,
+        call: `this.union<${members.join(' | ')}, A${at}>([${members.join(', ')}], ${named})`,
+        generic: `A${at} extends FactSlot<${sort}> = undefined`,
+      }
     })
     const generics = slots.flatMap((slot) => (slot.generic === undefined ? [] : [slot.generic]))
     const tuple = `readonly [${slots.map((slot) => slot.variable).join(', ')}]`
@@ -399,9 +423,11 @@ import {
 
 import type { MicroSBOMDeclarations, MicroSBOMSubjectFor } from '@socketsecurity/micrograph/fact-builder'
 import type {
+  FactBoundSort,
   FactDeclared,
   FactDeclaredValue,
   FactSlot,
+  FactUnion,
   FactValue,
   FactValueSlot,
   FactVar,
@@ -438,7 +464,7 @@ export function checkMicroSBOMModule(declarations: unknown, path: string, option
   }
 }
 
-const SUBJECTS: ReadonlyMap<string, readonly TermSort[]> = new Map([
+const SUBJECTS: ReadonlyMap<string, readonly Member[]> = new Map([
   ['producer', []],
   ['package', ['word']],
   ['producerPackage', ['word']],
@@ -458,7 +484,7 @@ function specPredicates(spec: ReadonlyMap<string, unknown>, registries: readonly
     declarations.push([
       name,
       {
-        context: context.map((sort) => (sort === 'node' ? ['dependency', 'group'] : sort)),
+        context: [...context],
         ...(values.length === 1 ? { value: values[0] ?? null } : { values }),
       },
     ])
@@ -523,8 +549,8 @@ function closes(predicate: Predicate): boolean {
     to !== undefined &&
     'sort' in from &&
     'sort' in to &&
+    typeof from.sort === 'string' &&
     from.sort !== 'word' &&
-    from.sort !== 'node' &&
     from.sort === to.sort
   )
 }
@@ -537,26 +563,26 @@ export function generateMicroSBOMSpecModule(specification: unknown, registries: 
   refuseTaken(read.predicates, (first) => STATEMENT_MEMBERS.has(first) || inherited(first), 'a statement member')
   const byName = (name: string) => read.predicates.find((predicate) => predicate.name === name) ?? fail(`The spec declares no predicate ${name}`)
   const walks = [...members(spec.get('walks'), 'The spec walks')].map(([walk, entry]) => {
-    const from = sortOf(members(entry, walk).get('from'), `${walk}.from`)
+    const from = single(sortOf(members(entry, walk).get('from'), `${walk}.from`), `${walk}.from`)
     return { walk, from: quoted(from) }
   })
   const domain = members(spec.get('domain'), 'The spec domain')
   const sources = byName(text(domain.get('sources'), 'domain.sources'))
   const sourceVariables = sources.columns.map((column) =>
-    'sort' in column ? `FactVar<${quoted(column.sort)}>` : `FactVar<FactValue<FactDeclared<typeof MICRO_SBOM_DECLARATIONS, ${quoted(sources.name)}, ${column.value}>>>`,
+    'sort' in column ? `FactVar<${sortType(column.sort)}>` : `FactVar<FactValue<FactDeclared<typeof MICRO_SBOM_DECLARATIONS, ${quoted(sources.name)}, ${column.value}>>>`,
   )
   const sortNames = list(spec.get('sorts'), 'The spec sorts').map((sort, at) => quoted(text(members(sort, `sorts.${at}`).get('name'), `sorts.${at}.name`)))
   const walkMembers = walks.map(
     ({ walk, from }) =>
       `    ${key(walk)}: (source?: FactSlot<${from}>, node?: FactSlot<'dependency'>): readonly [FactVar<${from}>, FactVar<'dependency'>] =>\n` +
-      `      this.walked(${quoted(walk)}, [this.term<${from}>(source), this.term<'dependency'>(node)] as const),`,
+      `      this.walked(${quoted(walk)}, [this.term(${from}, source), this.term('dependency', node)] as const),`,
   )
   const closureMembers = read.predicates.filter(closes).map((predicate) => {
     const [column] = predicate.columns
-    const sort = quoted(column !== undefined && 'sort' in column ? column.sort : 'dependency')
+    const sort = quoted(column !== undefined && 'sort' in column ? single(column.sort, predicate.name) : 'dependency')
     return (
       `    ${key(predicate.name)}: (from?: FactSlot<${sort}>, to?: FactSlot<${sort}>, options: FactClosureOptions = {}): readonly [FactVar<${sort}>, FactVar<${sort}>] =>\n` +
-      `      this.closed(${quoted(predicate.name)}, [this.term<${sort}>(from), this.term<${sort}>(to)] as const, options),`
+      `      this.closed(${quoted(predicate.name)}, [this.term(${sort}, from), this.term(${sort}, to)] as const, options),`
     )
   })
   const stating = read.predicates.filter((predicate) => predicate.stated && predicate.columns.some((column) => 'value' in column))
@@ -566,10 +592,12 @@ import { FactQueries, FactScope } from './query.js'
 
 import type { MicroSBOMDeclarations, MicroSBOMHandleFor, MicroSBOMState, MicroSBOMSubject } from './builder.js'
 import type {
+  FactBoundSort,
   FactClosureOptions,
   FactDeclared,
   FactDeclaredValue,
   FactSlot,
+  FactUnion,
   FactValue,
   FactValueSlot,
   FactVar,

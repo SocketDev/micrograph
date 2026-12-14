@@ -4,10 +4,12 @@ import { FactQueries, FactScope } from './query.js'
 
 import type { MicroSBOMDeclarations, MicroSBOMHandleFor, MicroSBOMState, MicroSBOMSubject } from './builder.js'
 import type {
+  FactBoundSort,
   FactClosureOptions,
   FactDeclared,
   FactDeclaredValue,
   FactSlot,
+  FactUnion,
   FactValue,
   FactValueSlot,
   FactVar,
@@ -103,54 +105,54 @@ export type MicroSBOMShape = {
 export class MicroSBOMScope extends FactScope {
   readonly walk = {
     group: (source?: FactSlot<'group'>, node?: FactSlot<'dependency'>): readonly [FactVar<'group'>, FactVar<'dependency'>] =>
-      this.walked('group', [this.term<'group'>(source), this.term<'dependency'>(node)] as const),
+      this.walked('group', [this.term('group', source), this.term('dependency', node)] as const),
     unreached: (source?: FactSlot<'workspace'>, node?: FactSlot<'dependency'>): readonly [FactVar<'workspace'>, FactVar<'dependency'>] =>
-      this.walked('unreached', [this.term<'workspace'>(source), this.term<'dependency'>(node)] as const),
+      this.walked('unreached', [this.term('workspace', source), this.term('dependency', node)] as const),
   }
 
   readonly closure = {
     dependsOn: (from?: FactSlot<'dependency'>, to?: FactSlot<'dependency'>, options: FactClosureOptions = {}): readonly [FactVar<'dependency'>, FactVar<'dependency'>] =>
-      this.closed('dependsOn', [this.term<'dependency'>(from), this.term<'dependency'>(to)] as const, options),
+      this.closed('dependsOn', [this.term('dependency', from), this.term('dependency', to)] as const, options),
   }
 
   /** `package(dependency, packageTerm)`, identifying. */
   package(dependency?: FactSlot<'dependency'>, packageTerm?: FactWordSlot): readonly [FactVar<'dependency'>, FactVar<'word'>] {
-    return this.defined('package', [this.term<'dependency'>(dependency), this.word(packageTerm)] as const)
+    return this.defined('package', [this.term('dependency', dependency), this.word(packageTerm)] as const)
   }
 
   /** `module(dependency, key)`, identifying. */
   module(dependency?: FactSlot<'dependency'>, key?: FactWordSlot): readonly [FactVar<'dependency'>, FactVar<'word'>] {
-    return this.defined('module', [this.term<'dependency'>(dependency), this.word(key)] as const)
+    return this.defined('module', [this.term('dependency', dependency), this.word(key)] as const)
   }
 
   /** `dependsOn(parent, child)`, identifying. */
   dependsOn(parent?: FactSlot<'dependency'>, child?: FactSlot<'dependency'>): readonly [FactVar<'dependency'>, FactVar<'dependency'>] {
-    return this.defined('dependsOn', [this.term<'dependency'>(parent), this.term<'dependency'>(child)] as const)
+    return this.defined('dependsOn', [this.term('dependency', parent), this.term('dependency', child)] as const)
   }
 
   /** `name(group, name)`, identifying. */
   name(group?: FactSlot<'group'>, name?: FactWordSlot): readonly [FactVar<'group'>, FactVar<'word'>] {
-    return this.defined('name', [this.term<'group'>(group), this.word(name)] as const)
+    return this.defined('name', [this.term('group', group), this.word(name)] as const)
   }
 
   /** `direct(group, dependency)`, identifying. */
   direct(group?: FactSlot<'group'>, dependency?: FactSlot<'dependency'>): readonly [FactVar<'group'>, FactVar<'dependency'>] {
-    return this.defined('direct', [this.term<'group'>(group), this.term<'dependency'>(dependency)] as const)
+    return this.defined('direct', [this.term('group', group), this.term('dependency', dependency)] as const)
   }
 
   /** `replaced(group, from, to)`, identifying. */
   replaced(group?: FactSlot<'group'>, from?: FactSlot<'dependency'>, to?: FactSlot<'dependency'>): readonly [FactVar<'group'>, FactVar<'dependency'>, FactVar<'dependency'>] {
-    return this.defined('replaced', [this.term<'group'>(group), this.term<'dependency'>(from), this.term<'dependency'>(to)] as const)
+    return this.defined('replaced', [this.term('group', group), this.term('dependency', from), this.term('dependency', to)] as const)
   }
 
   /** `unresolved(node)`, identifying. */
-  unresolved(node?: FactSlot<'node'>): readonly [FactVar<'node'>] {
-    return this.defined('unresolved', [this.term<'node'>(node)] as const)
+  unresolved<A0 extends FactSlot<FactUnion<'dependency' | 'group'>> = undefined>(node?: A0): readonly [FactVar<FactBoundSort<FactUnion<'dependency' | 'group'>, A0>>] {
+    return this.defined('unresolved', [this.union<'dependency' | 'group', A0>(['dependency', 'group'], node)] as const)
   }
 
   /** `incomplete(node)`, identifying. */
-  incomplete(node?: FactSlot<'node'>): readonly [FactVar<'node'>] {
-    return this.defined('incomplete', [this.term<'node'>(node)] as const)
+  incomplete<A0 extends FactSlot<FactUnion<'dependency' | 'group'>> = undefined>(node?: A0): readonly [FactVar<FactBoundSort<FactUnion<'dependency' | 'group'>, A0>>] {
+    return this.defined('incomplete', [this.union<'dependency' | 'group', A0>(['dependency', 'group'], node)] as const)
   }
 
   /** `tool(tool)`, stated. */
@@ -170,27 +172,27 @@ export class MicroSBOMScope extends FactScope {
 
   /** `member(workspace, key)`, stated. */
   member(workspace?: FactSlot<'workspace'>, key?: FactWordSlot): readonly [FactVar<'workspace'>, FactVar<'word'>] & { readonly graph: FactVar<'graph'> } {
-    return this.stated('member', [this.term<'workspace'>(workspace), this.word(key)] as const)
+    return this.stated('member', [this.term('workspace', workspace), this.word(key)] as const)
   }
 
   /** `root(workspace, key)`, stated. */
   root(workspace?: FactSlot<'workspace'>, key?: FactWordSlot): readonly [FactVar<'workspace'>, FactVar<'word'>] & { readonly graph: FactVar<'graph'> } {
-    return this.stated('root', [this.term<'workspace'>(workspace), this.word(key)] as const)
+    return this.stated('root', [this.term('workspace', workspace), this.word(key)] as const)
   }
 
   /** `memberPackage(workspace, key, packageTerm)`, stated. */
   memberPackage(workspace?: FactSlot<'workspace'>, key?: FactWordSlot, packageTerm?: FactWordSlot): readonly [FactVar<'workspace'>, FactVar<'word'>, FactVar<'word'>] & { readonly graph: FactVar<'graph'> } {
-    return this.stated('memberPackage', [this.term<'workspace'>(workspace), this.word(key), this.word(packageTerm)] as const)
+    return this.stated('memberPackage', [this.term('workspace', workspace), this.word(key), this.word(packageTerm)] as const)
   }
 
   /** `group(workspace, key, group)`, stated. */
   group(workspace?: FactSlot<'workspace'>, key?: FactWordSlot, group?: FactSlot<'group'>): readonly [FactVar<'workspace'>, FactVar<'word'>, FactVar<'group'>] & { readonly graph: FactVar<'graph'> } {
-    return this.stated('group', [this.term<'workspace'>(workspace), this.word(key), this.term<'group'>(group)] as const)
+    return this.stated('group', [this.term('workspace', workspace), this.word(key), this.term('group', group)] as const)
   }
 
   /** `unreached(workspace, dependency)`, stated. */
   unreached(workspace?: FactSlot<'workspace'>, dependency?: FactSlot<'dependency'>): readonly [FactVar<'workspace'>, FactVar<'dependency'>] & { readonly graph: FactVar<'graph'> } {
-    return this.stated('unreached', [this.term<'workspace'>(workspace), this.term<'dependency'>(dependency)] as const)
+    return this.stated('unreached', [this.term('workspace', workspace), this.term('dependency', dependency)] as const)
   }
 
   /** `generatedBy(value)`, stated. */
@@ -200,22 +202,22 @@ export class MicroSBOMScope extends FactScope {
 
   /** `environment(workspace, value)`, stated. */
   environment<E1 = FactDeclared<typeof MICRO_SBOM_DECLARATIONS, 'environment', 0>>(workspace?: FactSlot<'workspace'>, value?: FactValueSlot<FactDeclared<typeof MICRO_SBOM_DECLARATIONS, 'environment', 0>, E1>): readonly [FactVar<'workspace'>, FactVar<FactValue<FactDeclared<typeof MICRO_SBOM_DECLARATIONS, 'environment', 0>>>] & { readonly graph: FactVar<'graph'> } {
-    return this.stated('environment', [this.term<'workspace'>(workspace), this.value<FactDeclared<typeof MICRO_SBOM_DECLARATIONS, 'environment', 0>>(value)] as const)
+    return this.stated('environment', [this.term('workspace', workspace), this.value<FactDeclared<typeof MICRO_SBOM_DECLARATIONS, 'environment', 0>>(value)] as const)
   }
 
   /** `definedAt(workspace, key, value)`, stated. */
   definedAt<E2 = FactDeclared<typeof MICRO_SBOM_DECLARATIONS, 'definedAt', 0>>(workspace?: FactSlot<'workspace'>, key?: FactWordSlot, value?: FactValueSlot<FactDeclared<typeof MICRO_SBOM_DECLARATIONS, 'definedAt', 0>, E2>): readonly [FactVar<'workspace'>, FactVar<'word'>, FactVar<FactValue<FactDeclared<typeof MICRO_SBOM_DECLARATIONS, 'definedAt', 0>>>] & { readonly graph: FactVar<'graph'> } {
-    return this.stated('definedAt', [this.term<'workspace'>(workspace), this.word(key), this.value<FactDeclared<typeof MICRO_SBOM_DECLARATIONS, 'definedAt', 0>>(value)] as const)
+    return this.stated('definedAt', [this.term('workspace', workspace), this.word(key), this.value<FactDeclared<typeof MICRO_SBOM_DECLARATIONS, 'definedAt', 0>>(value)] as const)
   }
 
   /** `declaredAt(workspace, key, dependency, value)`, stated. */
   declaredAt<E3 = FactDeclared<typeof MICRO_SBOM_DECLARATIONS, 'declaredAt', 0>>(workspace?: FactSlot<'workspace'>, key?: FactWordSlot, dependency?: FactSlot<'dependency'>, value?: FactValueSlot<FactDeclared<typeof MICRO_SBOM_DECLARATIONS, 'declaredAt', 0>, E3>): readonly [FactVar<'workspace'>, FactVar<'word'>, FactVar<'dependency'>, FactVar<FactValue<FactDeclared<typeof MICRO_SBOM_DECLARATIONS, 'declaredAt', 0>>>] & { readonly graph: FactVar<'graph'> } {
-    return this.stated('declaredAt', [this.term<'workspace'>(workspace), this.word(key), this.term<'dependency'>(dependency), this.value<FactDeclared<typeof MICRO_SBOM_DECLARATIONS, 'declaredAt', 0>>(value)] as const)
+    return this.stated('declaredAt', [this.term('workspace', workspace), this.word(key), this.term('dependency', dependency), this.value<FactDeclared<typeof MICRO_SBOM_DECLARATIONS, 'declaredAt', 0>>(value)] as const)
   }
 
   /** `writtenAt(workspace, key, dependency, value)`, stated. */
   writtenAt<E3 = FactDeclared<typeof MICRO_SBOM_DECLARATIONS, 'writtenAt', 0>>(workspace?: FactSlot<'workspace'>, key?: FactWordSlot, dependency?: FactSlot<'dependency'>, value?: FactValueSlot<FactDeclared<typeof MICRO_SBOM_DECLARATIONS, 'writtenAt', 0>, E3>): readonly [FactVar<'workspace'>, FactVar<'word'>, FactVar<'dependency'>, FactVar<FactValue<FactDeclared<typeof MICRO_SBOM_DECLARATIONS, 'writtenAt', 0>>>] & { readonly graph: FactVar<'graph'> } {
-    return this.stated('writtenAt', [this.term<'workspace'>(workspace), this.word(key), this.term<'dependency'>(dependency), this.value<FactDeclared<typeof MICRO_SBOM_DECLARATIONS, 'writtenAt', 0>>(value)] as const)
+    return this.stated('writtenAt', [this.term('workspace', workspace), this.word(key), this.term('dependency', dependency), this.value<FactDeclared<typeof MICRO_SBOM_DECLARATIONS, 'writtenAt', 0>>(value)] as const)
   }
 
   readonly cyclonedx = {

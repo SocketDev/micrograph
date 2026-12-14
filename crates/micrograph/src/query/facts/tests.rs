@@ -1476,6 +1476,132 @@ fn reads_any_union_of_term_sorts() {
     assert_eq!(as_dependencies, json!([[d]]));
 }
 
+#[test]
+fn writes_every_union_at_the_sorts_its_slots_share() {
+    let mut work = unmetered();
+    let mut builder = Builder::new(&mut work);
+    let sorts = [Sort::Word, Sort::Dependency, Sort::Group, Sort::Workspace];
+    let names = ["word", "dependency", "group", "workspace"];
+    let members = |mask: usize| (0..4).filter(move |at| mask & (1 << at) != 0);
+    let unions: Vec<usize> = (0..16usize).filter(|mask| mask.count_ones() >= 2).collect();
+    assert_eq!(unions.len(), 11);
+    let predicates: Vec<u32> = unions
+        .iter()
+        .map(|&mask| {
+            let union: Vec<Sort> = members(mask).map(|at| sorts[at].clone()).collect();
+            builder
+                .declare_sorts(
+                    &format!("example.u{mask}"),
+                    vec![Sort::Union(Union::of(&union).expect("a union"))],
+                )
+                .expect("a predicate")
+        })
+        .collect();
+    let (name, package, member) = (
+        builder.predicate("name").expect("a predicate"),
+        builder.predicate("package").expect("a predicate"),
+        builder.predicate("member").expect("a predicate"),
+    );
+    let [a, main, key] = ["a", "main", "k"].map(|text| builder.word(text).expect("a word"));
+    let dependency = builder.dependency().expect("a node");
+    let group = builder.group().expect("a node");
+    builder
+        .define(name, &[Term::Node(group), Term::Word(main)])
+        .expect("a fact");
+    builder
+        .define(package, &[Term::Node(dependency), Term::Word(a)])
+        .expect("a fact");
+    {
+        let mut facts = builder.graph();
+        for _ in 0..2 {
+            let ws = facts.workspace();
+            facts
+                .state(member, &[Term::Workspace(ws), Term::Word(key)])
+                .expect("a fact");
+        }
+    }
+    let ws = {
+        let mut facts = builder.graph();
+        let [other, ws] = [facts.workspace(), facts.workspace()];
+        for held in [other, ws] {
+            facts
+                .state(member, &[Term::Workspace(held), Term::Word(key)])
+                .expect("a fact");
+        }
+        for (&mask, &predicate) in unions.iter().zip(&predicates) {
+            let terms = [
+                Term::Word(a),
+                Term::Node(dependency),
+                Term::Node(group),
+                Term::Workspace(ws),
+            ];
+            for at in members(mask) {
+                facts.state(predicate, &[terms[at]]).expect("a fact");
+            }
+        }
+        ws
+    };
+    let (document, numbering) = builder.finish_numbered(&mut work).expect("a document");
+    let graph = numbering.graphs[1].expect("numbered") as usize;
+    let local = numbering.workspaces[1][ws as usize].expect("numbered");
+    let start: u32 = document
+        .graphs()
+        .take(graph)
+        .map(|graph| graph.workspaces())
+        .sum();
+    let numbers = [
+        document.words().find("a").expect("a word"),
+        numbering.nodes[0].expect("numbered"),
+        numbering.nodes[1].expect("numbered") - document.dependencies(),
+        start + local,
+    ];
+    let written = |mask: usize| -> Json {
+        let held: Vec<usize> = members(mask).collect();
+        match held.as_slice() {
+            [3] => json!([[graph, local]]),
+            [one] => json!([[numbers[*one]]]),
+            _ => {
+                let k = held.len() as u32;
+                let mut terms: Vec<u32> = held
+                    .iter()
+                    .enumerate()
+                    .map(|(j, &at)| numbers[at] * k + j as u32)
+                    .collect();
+                terms.sort_unstable();
+                json!(terms.iter().map(|term| [term]).collect::<Vec<_>>())
+            }
+        }
+    };
+    let declarations: Vec<Json> = unions
+        .iter()
+        .map(|&mask| {
+            let union: Vec<&str> = members(mask).map(|at| names[at]).collect();
+            json!([format!("example.u{mask}"), {"context": [union]}])
+        })
+        .collect();
+    let engine = engine_declaring(document, json!(declarations));
+    let pattern = |mask: usize| match mask {
+        1 => fact("package", &[var("_"), var("?t")]),
+        2 => fact("package", &[var("?t"), var("_")]),
+        4 => fact("name", &[var("?t"), var("_")]),
+        8 => fact("member", &[var("?t"), var("_")]),
+        _ => fact(&format!("example.u{mask}"), &[var("?t")]),
+    };
+    for &one in &unions {
+        for other in unions.iter().copied().chain([1, 2, 4, 8]) {
+            let query = json!({"op": "match", "patterns": [pattern(one), pattern(other)], "select": ["?t"]});
+            let answer = ask(&engine, query);
+            match one & other {
+                0 => assert!(
+                    matches!(answer, Err(Fail::Query { rule, .. }) if rule.name() == "sort"),
+                    "u{one} and u{other} share no sort"
+                ),
+                both => assert_eq!(answer.expect("rows"), written(both), "u{one} and u{other}"),
+            }
+        }
+    }
+}
+
 fn ids(texts: &[&str]) -> Params {
     let texts = texts.iter().map(|text| text.to_string()).collect();
     Params::from_iter([("ids".to_string(), ParamValue::Many(texts))])
