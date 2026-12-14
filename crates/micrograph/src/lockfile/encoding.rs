@@ -47,6 +47,8 @@ pub struct AddedMember {
     /// Per group, each asked position's dependency id, or -1 where the
     /// group's tree does not reach it.
     pub uses: Vec<Vec<i32>>,
+    /// Each position no group reaches, and its dependency id.
+    pub unread: Vec<(u32, u32)>,
 }
 
 pub struct EncodedGroup {
@@ -258,6 +260,10 @@ impl Workspace {
             groups: group_ids,
             declarations: declaration_ids,
             uses: asks,
+            unread: unreached
+                .iter()
+                .map(|&position| (position, exact_at(position)))
+                .collect(),
         }
     }
 

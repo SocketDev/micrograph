@@ -14,6 +14,7 @@ mod store;
 mod testing;
 mod util;
 mod work;
+pub mod workspace;
 pub mod writer;
 
 pub use build::Builder;
