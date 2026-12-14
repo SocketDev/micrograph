@@ -938,7 +938,6 @@ pub fn end_chunk(
     end_chunk_of(outcome, problems, stats)
 }
 
-/// A stream's last chunk, with its caveat as `problems`.
 pub fn end_chunk_of<P: Serialize>(
     outcome: Result<(), &Failure>,
     problems: Vec<P>,
