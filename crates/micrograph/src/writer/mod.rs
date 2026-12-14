@@ -13,7 +13,7 @@ use crate::facts::predicates::{DECLARED_AT, RUN, SOURCE, TOOL};
 use crate::facts::{Builder, Document, Place, Predicate, PredicateId, Sort, Term, omitted};
 use crate::memory::{Drawn, Memory};
 use crate::overlay::types::ValueType;
-use crate::util::bytes::shared_bytes;
+use crate::util::bytes::{HeapBytes, shared_bytes};
 use crate::util::i_json::i_json_text;
 use crate::work::{Done, Fail, Meter, Work, error};
 
@@ -107,6 +107,7 @@ pub struct Writer {
 /// Its graph is made at the next write.
 struct Producer {
     texts: [Vec<String>; 3],
+    _drawn: Drawn,
 }
 
 impl Producer {
@@ -168,6 +169,7 @@ pub struct Built {
     pub document: Arc<Document>,
     pub unwritten: Vec<Predicate>,
     memory: Arc<Memory>,
+    _unwritten_drawn: Drawn,
 }
 
 pub(crate) struct Held {
@@ -223,6 +225,7 @@ impl Writer {
     /// Declares the JSON text `declarations` (see `declare`); gives each
     /// predicate's id in their order.
     pub fn new(declarations: &str, memory: Arc<Memory>) -> Done<(Writer, Vec<PredicateId>)> {
+        let _text = memory.draw(BUILDING, declarations.len())?;
         let text = i_json_text(declarations.as_bytes())
             .map_err(|problem| Fail::Text(format!("Declarations text: {problem}")))?;
         let declarations: serde_json::Value = serde_json::from_str(text)
@@ -424,13 +427,17 @@ impl Writer {
         if self.interrupted.load(Ordering::Relaxed) {
             return interrupted();
         }
+        let texts = [tool.to_vec(), source.to_vec(), run.to_vec()];
+        let bytes = size_of::<Producer>() + texts.iter().map(Vec::heap_bytes).sum::<usize>();
+        let drawn = self.memory.draw(BUILDING, bytes)?;
         let mut producers = self.producers.lock().or_else(|_| interrupted())?;
         let graph = u32::try_from(producers.len())
             .ok()
             .filter(|&graph| graph < u32::MAX)
             .map_or_else(|| error("A builder holds fewer than 2^32 producers"), Ok)?;
         producers.push(Producer {
-            texts: [tool.to_vec(), source.to_vec(), run.to_vec()],
+            texts,
+            _drawn: drawn,
         });
         Ok(graph)
     }
@@ -569,6 +576,7 @@ impl Built {
         memory: Arc<Memory>,
         operator: &str,
     ) -> Done<Built> {
+        let unwritten_drawn = memory.draw(operator, unwritten.heap_bytes())?;
         let document = Arc::new(document);
         document
             .share
@@ -577,6 +585,7 @@ impl Built {
             document,
             unwritten,
             memory,
+            _unwritten_drawn: unwritten_drawn,
         })
     }
 

@@ -2,6 +2,7 @@ use std::sync::{Arc, LazyLock};
 
 use crate::overlay::json::{Id, Values, View};
 use crate::overlay::ordered::Json;
+use crate::util::bytes::{HeapBytes, shared_bytes};
 use crate::util::js::compare_code_units;
 use crate::util::stack::deeper;
 
@@ -74,6 +75,40 @@ pub fn property_at(properties: &[(String, Type)], name: &str) -> Option<usize> {
 }
 
 pub type Type = Arc<ValueType>;
+
+// A type shared by several holders counts once for each: an upper bound.
+impl HeapBytes for ValueType {
+    fn heap_bytes(&self) -> usize {
+        let named = |pairs: &Vec<(String, Type)>| {
+            pairs.capacity() * size_of::<(String, Type)>()
+                + pairs
+                    .iter()
+                    .map(|(name, value)| name.capacity() + shared_bytes(value))
+                    .sum::<usize>()
+        };
+        match self {
+            ValueType::Named { name, value, .. } => name.capacity() + shared_bytes(value),
+            ValueType::Enum(values) => values.heap_bytes(),
+            ValueType::Map { values: inner, .. } | ValueType::List { items: inner, .. } => {
+                shared_bytes(inner)
+            }
+            ValueType::Union(alternatives) => named(alternatives),
+            ValueType::Object {
+                properties,
+                required,
+                needed,
+                ..
+            } => named(properties) + required.heap_bytes() + needed.capacity(),
+            ValueType::String
+            | ValueType::Hex { .. }
+            | ValueType::Natural
+            | ValueType::True
+            | ValueType::Null
+            | ValueType::Boolean
+            | ValueType::Json => 0,
+        }
+    }
+}
 
 static LEAF: LazyLock<Type> = LazyLock::new(|| Arc::new(ValueType::Json));
 

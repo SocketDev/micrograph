@@ -10,7 +10,7 @@ use crate::facts::predicates::GROUP;
 use crate::facts::value::Values;
 use crate::memory::Share;
 use crate::overlay::types::{ValueType, same_type};
-use crate::util::bytes::HeapBytes;
+use crate::util::bytes::{HeapBytes, shared_bytes};
 use crate::util::js::compare_code_units;
 use crate::util::seeded::HashMap;
 use crate::work::{Done, Work, error};
@@ -160,7 +160,16 @@ impl HeapBytes for Words {
 
 impl HeapBytes for Predicate {
     fn heap_bytes(&self) -> usize {
-        self.name.heap_bytes() + self.columns.len() * size_of::<Sort>()
+        self.name.heap_bytes()
+            + self.columns.len() * size_of::<Sort>()
+            + self
+                .columns
+                .iter()
+                .map(|sort| match sort {
+                    Sort::Value(value_type) => shared_bytes(value_type),
+                    _ => 0,
+                })
+                .sum::<usize>()
     }
 }
 

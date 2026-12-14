@@ -10,6 +10,7 @@ use crate::facts::predicates::{
 };
 use crate::facts::{Document, PredicateId, Values};
 use crate::memory::Memory;
+use crate::util::bytes::{HeapBytes, shared_bytes};
 use crate::work::{Done, Fail};
 use crate::writer::{Shape, Statements, Tag, WorkspaceInput, Writer};
 
@@ -1043,4 +1044,36 @@ fn the_builder_and_its_documents_draw_from_their_memory_while_held() {
         panic!("a document past the limit is refused");
     };
     assert_eq!(memory.drawing().used, 0);
+}
+
+#[test]
+fn declared_types_producers_and_unwritten_predicates_draw_too() {
+    let memory = Memory::new(f64::INFINITY);
+    let declared = |values: Vec<String>| {
+        let declarations = json!([
+            ["test.tier", {"context": ["word"], "value": {"type": "enum", "values": values}, "written": false}],
+        ])
+        .to_string();
+        let (writer, _) = Writer::new(&declarations, memory.clone()).unwrap();
+        (writer, memory.drawing().used)
+    };
+    let (_, few) = declared(vec!["a".into()]);
+    let (writer, many) = declared((0..1000).map(|at| format!("tier-{at}")).collect());
+    assert!(many > few + 1000 * "tier-0".len(), "{few} {many}");
+    let before = memory.drawing().used;
+    let producer = writer.producer(&["t".repeat(4096)], &[], &[]).unwrap();
+    assert!(memory.drawing().used >= before + 4096);
+    memory.set_limit(memory.drawing().used as f64);
+    let Err(Fail::Budget { .. }) = writer.producer(&["example-tool".into()], &[], &[]) else {
+        panic!("a producer past the limit is refused");
+    };
+    memory.set_limit(f64::INFINITY);
+    writer.state(producer, &[], &Statements::default()).unwrap();
+    let built = writer.finish().unwrap();
+    let unwritten = built.unwritten.heap_bytes();
+    assert!(unwritten > 1000 * "tier-0".len());
+    assert_eq!(
+        memory.drawing().used,
+        shared_bytes(&built.document) + unwritten
+    );
 }

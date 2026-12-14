@@ -13,7 +13,7 @@ use crate::facts::value::Values;
 use crate::memory::Share;
 use crate::overlay::ordered::Json;
 use crate::overlay::types::{Type, TypeError, ValueType, fail, same_type, value_type};
-use crate::util::bytes::{HeapBytes, table_bytes};
+use crate::util::bytes::{HeapBytes, shared_bytes, table_bytes};
 use crate::util::js::compare_code_units;
 use crate::util::refine::{Rankable, rank_by_first};
 use crate::util::seeded::HashMap;
@@ -307,6 +307,7 @@ impl Builder {
     pub(crate) fn shared_heap_bytes(&self) -> usize {
         self.predicates.heap_bytes()
             + self.types.capacity() * size_of::<Type>()
+            + self.types.iter().map(shared_bytes).sum::<usize>()
             + self.words.capacity() * size_of::<Box<str>>()
             + table_bytes::<(Box<str>, u32)>(self.word_at.capacity())
             + 2 * self.word_bytes
