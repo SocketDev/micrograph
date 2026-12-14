@@ -1036,7 +1036,7 @@ fn variants(run: &Run, workspaces: Option<&RowsPlan>, work: &mut Work) -> Done<B
     let lists = engine.walk_lists(domain.walk, work)?;
     let unreached = domain
         .unreached
-        .map(|walk| engine.walk_lists(walk, work).map(|lists| (walk, lists)))
+        .map(|walk| engine.walk_lists(walk, work))
         .transpose()?;
     let namer = Namer::new(engine, work)?;
     let _seen = work.take(lists.nodes.div_ceil(64) as usize * size_of::<u64>())?;
@@ -1061,21 +1061,28 @@ fn variants(run: &Run, workspaces: Option<&RowsPlan>, work: &mut Work) -> Done<B
                 let Some(position) = lists.source_position(table.get(at, 1)) else {
                     continue;
                 };
-                run.read(&lists, position)?;
-                let reading = engine.reading(domain.walk, &lists, position, work)?;
-                for &node in &reading.flagged {
-                    run.read(&lists, node)?;
-                }
-                add(&reading.set, &mut seen, &mut nodes, &mut scratch, work)?;
+                add(
+                    run,
+                    &lists,
+                    position,
+                    &mut seen,
+                    &mut nodes,
+                    &mut scratch,
+                    work,
+                )?;
             }
-            if let Some((walk, lists)) = &unreached
+            if let Some(lists) = &unreached
                 && let Some(position) = lists.source_position(workspace)
             {
-                let reading = engine.reading(*walk, lists, position, work)?;
-                for &node in &reading.flagged {
-                    run.read(lists, node)?;
-                }
-                add(&reading.set, &mut seen, &mut nodes, &mut scratch, work)?;
+                add(
+                    run,
+                    lists,
+                    position,
+                    &mut seen,
+                    &mut nodes,
+                    &mut scratch,
+                    work,
+                )?;
             }
             let mut named: Vec<(i32, u32)> = Vec::new();
             for &node in &nodes {
@@ -1107,16 +1114,23 @@ fn variants(run: &Run, workspaces: Option<&RowsPlan>, work: &mut Work) -> Done<B
     Ok(Indexed::boxed("variants", found, len, write_variant, held))
 }
 
-/// Adds the set's nodes not yet `seen` to `nodes`.
+/// Adds the nodes of a source's reading not yet `seen` to `nodes`, and its caveat to the run.
+/// Read afresh, not kept: a run over every source would hold every reading.
 fn add(
-    set: &HybridSet,
+    run: &Run,
+    lists: &WalkLists,
+    source: i32,
     seen: &mut [u64],
     nodes: &mut Vec<u32>,
     scratch: &mut Ticket,
     work: &mut Work,
 ) -> Done<()> {
-    work.steps(set.len() as usize)?;
-    for node in set.iter() {
+    run.read(lists, source)?;
+    let mut held = work.ticket();
+    let reading = lists.reading(source, &mut held, work)?;
+    work.steps(reading.len())?;
+    for &node in &reading {
+        run.read(lists, node as i32)?;
         if !has_bit(seen, node as usize) {
             set_bit(seen, node as usize);
             scratch.room(nodes, 1)?;
