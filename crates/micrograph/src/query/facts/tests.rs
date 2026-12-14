@@ -25,12 +25,12 @@ pub fn example() -> Document {
 
 /// The example and where its nodes, staged in the order §10 lists them, were numbered.
 pub fn example_numbered() -> (Document, Vec<u32>) {
-    example_of(false)
+    example_of(false, false)
 }
 
 /// With `open`, the example also states failureaccess 1.0.1 unresolved and the first
-/// guava incomplete.
-fn example_of(open: bool) -> (Document, Vec<u32>) {
+/// guava incomplete; with `twice`, `b` also replaces the second guava by failureaccess 1.0.2.
+fn example_of(open: bool, twice: bool) -> (Document, Vec<u32>) {
     let mut work = unmetered();
     let mut builder = Builder::new(&mut work);
     let predicate = |builder: &Builder, name: &str| builder.predicate(name).expect("a predicate");
@@ -97,6 +97,18 @@ fn example_of(open: bool) -> (Document, Vec<u32>) {
             ],
         )
         .expect("a fact");
+    if twice {
+        builder
+            .define(
+                replaced,
+                &[
+                    node(groups[1]),
+                    node(dependencies[3]),
+                    node(dependencies[1]),
+                ],
+            )
+            .expect("a fact");
+    }
     if open {
         builder
             .define(UNRESOLVED, &[node(dependencies[0])])
@@ -477,7 +489,7 @@ fn answers_the_example_queries() {
 
 #[test]
 fn reports_the_open_lists_a_run_reads() {
-    let (document, nodes) = example_of(true);
+    let (document, nodes) = example_of(true, false);
     let engine = engine_of(document);
     let query = json!({
         "op": "match",
@@ -719,4 +731,25 @@ fn answers_after_a_run_that_ran_out() {
         engine.ledger().set_limit(f64::INFINITY);
         assert_eq!(ask(&engine, query.clone()).expect("an answer"), fresh);
     }
+}
+
+#[test]
+fn follows_every_replacement_a_group_states() {
+    let answers = |twice: bool| {
+        let engine = engine_of(example_of(false, twice).0);
+        let read = json!({
+            "op": "match",
+            "patterns": [{"walk": "group", "source": "?g", "node": "?d"}, fact("package", &[var("?d"), word(FA2)])],
+            "select": ["?g"],
+        });
+        let dependents = json!({"op": "dependents", "packages": packages_named(FA2)});
+        let counts = |answer: Json| answer.as_array().map(Vec::len);
+        (
+            counts(ask(&engine, read).expect("rows")),
+            counts(ask(&engine, dependents).expect("rows")),
+        )
+    };
+    let (once, twice) = (answers(false), answers(true));
+    assert_eq!(twice.0, once.0.map(|count| count + 1));
+    assert_eq!(twice.1, once.1.map(|count| count + 1));
 }
