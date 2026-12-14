@@ -30,7 +30,7 @@ struct Slot {
 
 // A run's cursor with the engine that started it. Closing never waits on a
 // chunk being written: that chunk's task drops the cursor as it ends.
-struct Held {
+pub struct Held {
     run: Mutex<Option<(Arc<FactEngine>, FactCursor)>>,
     engine: usize,
     closed: AtomicBool,
@@ -63,17 +63,30 @@ impl Slot {
             .ok_or_else(|| closed("engine"))
     }
 
+    // Registered before checking its engine is current: `guarded` closes the
+    // engine's cursors again once it is replaced, so one of the two closes it.
     fn cursor(&self, engine: Arc<FactEngine>, cursor: FactCursor) -> Arc<Held> {
         let held = Arc::new(Held {
             engine: Arc::as_ptr(&engine).addr(),
             run: Mutex::new(Some((engine, cursor))),
             closed: AtomicBool::new(false),
         });
-        let mut cursors = locked(&self.cursors);
-        if cursors.len() == cursors.capacity() {
-            cursors.retain(|cursor| cursor.strong_count() > 0);
+        {
+            let mut cursors = locked(&self.cursors);
+            if cursors.len() == cursors.capacity() {
+                cursors.retain(|cursor| cursor.strong_count() > 0);
+            }
+            cursors.push(Arc::downgrade(&held));
         }
-        cursors.push(Arc::downgrade(&held));
+        let current = self
+            .engine
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .is_some_and(|current| Arc::as_ptr(current).addr() == held.engine);
+        if !current {
+            held.release();
+        }
         held
     }
 
@@ -137,8 +150,14 @@ impl Slot {
                 }
             }
         }
+        // Again once replaced, for a run that registered while it was rebuilt.
+        self.release_on(engine);
         Err(failed("engine", cause))
     }
+}
+
+fn stream_closed() -> napi::Error {
+    thrown(Fail::Error("The query's stream is closed".into()))
 }
 
 fn built(
@@ -258,10 +277,10 @@ pub struct FactStartTask {
 }
 
 impl Task for FactStartTask {
-    type Output = (Arc<FactEngine>, FactCursor);
+    type Output = Arc<Held>;
     type JsValue = NativeFactCursor;
 
-    fn compute(&mut self) -> napi::Result<(Arc<FactEngine>, FactCursor)> {
+    fn compute(&mut self) -> napi::Result<Arc<Held>> {
         let query = FactQuery::parse(&self.query).map_err(thrown)?;
         let mut options: Options =
             serde_json::from_str(&self.options).map_err(|problem| invalid(problem.to_string()))?;
@@ -273,20 +292,20 @@ impl Task for FactStartTask {
             let compiled = engine.compile(&query, limits)?;
             engine.start(&compiled, &params, &meter)
         })?;
-        Ok((engine, cursor))
+        let held = self.slot.cursor(engine, cursor);
+        if held.closed() {
+            return Err(stream_closed());
+        }
+        Ok(held)
     }
 
-    fn resolve(
-        &mut self,
-        _: Env,
-        (engine, cursor): (Arc<FactEngine>, FactCursor),
-    ) -> napi::Result<NativeFactCursor> {
+    fn resolve(&mut self, _: Env, held: Arc<Held>) -> napi::Result<NativeFactCursor> {
         if self.slot.closed() {
             return Err(closed("engine"));
         }
         Ok(NativeFactCursor {
             slot: self.slot.clone(),
-            held: self.slot.cursor(engine, cursor),
+            held,
         })
     }
 }
@@ -336,7 +355,7 @@ impl Task for FactNextTask {
         }
         let mut run = locked(&self.held.run);
         let Some((engine, cursor)) = run.as_mut().filter(|_| !self.held.closed()) else {
-            return Err(thrown(Fail::Error("The query's stream is closed".into())));
+            return Err(stream_closed());
         };
         let chunk = self.slot.guarded(engine, |engine| {
             cursor.next(engine, self.max_bytes, LARGEST_STRING)
@@ -350,5 +369,63 @@ impl Task for FactNextTask {
 
     fn resolve(&mut self, _: Env, json: String) -> napi::Result<String> {
         Ok(json)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex, RwLock};
+    use std::time::Instant;
+
+    use micrograph::facts::Builder;
+    use micrograph::{Done, FactQuery, FactSpec, LIMITS, Meter, Params, Work};
+
+    use super::{Slot, built};
+
+    fn meter() -> Meter {
+        Meter {
+            budget: f64::INFINITY,
+            time_limit_ms: f64::INFINITY,
+            memory_limit: f64::INFINITY,
+            asked: Instant::now(),
+        }
+    }
+
+    fn slot() -> Slot {
+        let mut work = Work::new("test", &meter());
+        let document = Arc::new(
+            Builder::new(&mut work)
+                .finish(&mut work)
+                .expect("a document"),
+        );
+        let spec = FactSpec::micro_sbom();
+        Slot {
+            engine: RwLock::new(Some(
+                built(document.clone(), spec.clone(), None).expect("an engine"),
+            )),
+            document,
+            spec,
+            marks: None,
+            closed: AtomicBool::new(false),
+            cursors: Mutex::new(Vec::new()),
+        }
+    }
+
+    #[test]
+    fn a_run_started_before_another_panics_reads_no_damaged_engine() {
+        let slot = slot();
+        let engine = slot.engine().expect("an engine");
+        let query = FactQuery::parse(r#"{"op":"graphs"}"#).expect("a query");
+        let cursor = slot
+            .guarded(&engine, |engine| {
+                let compiled = engine.compile(&query, LIMITS)?;
+                engine.start(&compiled, &Params::default(), &meter())
+            })
+            .expect("a cursor");
+        let panicked = slot.guarded(&engine, |_| -> Done<()> { panic!("a run panics") });
+        assert!(panicked.is_err());
+        let held = slot.cursor(engine, cursor);
+        assert!(held.closed());
     }
 }

@@ -1,4 +1,5 @@
 import { engine } from '../engine/engine.js'
+import { isJsonValue } from '../util/canonical-json.js'
 
 import type { NativeFactEngine } from '../query/graph-query-native.js'
 import type { MicroSBOMDocument } from './document.js'
@@ -69,6 +70,20 @@ function parsed<I>(text: string): FactChunk<I> {
   return chunk
 }
 
+const NUMBERS = new Set(['budget', 'timeLimitMs', 'memoryLimit', 'maxDepth', 'maxNodes', 'maxParamValues', 'depth', 'k'])
+
+// JSON has no text for a non-finite number, which the engine reads as String(number).
+function written(value: unknown): string {
+  return JSON.stringify(value, function (this: unknown, key: string, at: unknown) {
+    const pred = typeof this === 'object' && this !== null && 'pred' in this ? this.pred : undefined
+    if (((pred === 'eq' && key === 'value') || (pred === 'in' && key === 'values')) && !isJsonValue(at)) {
+      throw new TypeError(`${pred} takes JSON values`)
+    }
+    const numeric = NUMBERS.has(key) || (pred === 'cmp' && key === 'value')
+    return typeof at === 'number' && !Number.isFinite(at) && numeric ? String(at) : at
+  })
+}
+
 /** A document's fact queries (docs/query-language.md); runs share it at once. */
 export class FactEngine {
   readonly #native: NativeFactEngine
@@ -115,7 +130,7 @@ export class FactEngine {
 
   async *#chunks<I>(query: FactRunnable, options: Omit<FactStreamOptions<FactRunnable>, 'params'> & { readonly params?: unknown }): AsyncGenerator<FactChunk<I>, void, undefined> {
     const { maxChunkBytes, ...run } = options
-    const cursor = await this.#native.start(JSON.stringify(query.json), JSON.stringify(run))
+    const cursor = await this.#native.start(written(query.json), written(run))
     try {
       for (;;) {
         const chunk = parsed<I>(await cursor.next(maxChunkBytes))
