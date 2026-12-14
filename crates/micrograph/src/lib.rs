@@ -13,6 +13,7 @@ mod store;
 mod testing;
 mod util;
 mod work;
+pub mod writer;
 
 pub use build::Builder;
 pub use cache::{Ledger, Waits};
