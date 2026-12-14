@@ -271,7 +271,7 @@ impl Attributing {
     }
 
     /// The explanation with its attributions: by state, then overlay, then
-    /// subject in RS §8 order, ties by value; values on no subject are left out.
+    /// subject in FS §8 order, ties by value; values on no subject are left out.
     fn ranked(&self, space: &Space, unranked: Unranked, work: &mut Work) -> Done<Explanation> {
         let Unranked {
             mut explanation,

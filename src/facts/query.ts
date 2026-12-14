@@ -1,10 +1,10 @@
 import type { GraphDeclaredValue } from '../overlay/overlay-type-declarations.js'
 import type { JsonValue } from '../util/canonical-json.js'
 
-/** A sort of term a union may hold (RS §1), in the order a union numbers them: word, dependency, group, workspace. */
+/** A sort of term a union may hold (FS §1), in the order a union numbers them: word, dependency, group, workspace. */
 export type FactUnionMember = 'word' | 'dependency' | 'group' | 'workspace'
 
-/** A union of two or more term sorts `U` (RS §1). */
+/** A union of two or more term sorts `U` (FS §1). */
 export type FactUnion<U extends FactUnionMember> = { readonly union: U }
 
 /** A sort of term (§1): a word, a node of a sort the spec declares, a graph, or a union. */
