@@ -163,6 +163,7 @@ impl FactEngine {
     }
 
     pub fn compile(&self, query: &Query, limits: Limits) -> Done<Compiled> {
+        limits.checked()?;
         compile(self.id, &self.catalog, query, limits)
     }
 

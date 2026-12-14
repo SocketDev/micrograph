@@ -16,6 +16,7 @@
   "example.unions.wordOrGroupOrWorkspace": { "context": [["word", "group", "workspace"]] },
   "example.unions.dependencyOrGroupOrWorkspace": { "context": [["dependency", "group", "workspace"]] },
   "example.unions.wordOrDependencyOrGroupOrWorkspace": { "context": [["word", "dependency", "group", "workspace"]] },
+  "example.link": { "context": [["dependency", "group"], ["dependency", "group"]] },
   "example.tier": { "context": ["word"], "value": { "type": "enum", "values": ["gold"] } },
   "example.count": { "context": ["word"], "value": { "type": "natural" } },
   "advisory": { "value": { "type": "object", "properties": { "id": { "type": "string" }, "severity": { "type": "enum", "values": ["high", "low"] } }, "required": ["id"] } },

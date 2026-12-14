@@ -10,6 +10,7 @@ import {
 import type { MicroSBOMDeclarations, MicroSBOMSubjectFor } from '@socketsecurity/micrograph/fact-builder'
 import type {
   FactBoundSort,
+  FactClosureOptions,
   FactDeclared,
   FactDeclaredValue,
   FactSlot,
@@ -39,6 +40,7 @@ export const DECLARATIONS = {
   "example.unions.wordOrGroupOrWorkspace": {"context":[["word","group","workspace"]]},
   "example.unions.dependencyOrGroupOrWorkspace": {"context":[["dependency","group","workspace"]]},
   "example.unions.wordOrDependencyOrGroupOrWorkspace": {"context":[["word","dependency","group","workspace"]]},
+  "example.link": {"context":[["dependency","group"],["dependency","group"]]},
   "example.tier": {"context":["word"],"value":{"type":"enum","values":["gold"]}},
   "example.count": {"context":["word"],"value":{"type":"natural"}},
   "advisory": {"value":{"type":"object","properties":{"id":{"type":"string"},"severity":{"type":"enum","values":["high","low"]}},"required":["id"]}},
@@ -47,6 +49,18 @@ export const DECLARATIONS = {
 
 /** A `match`'s patterns over MicroSBOM's predicates and these. */
 export class Scope extends MicroSBOMScope {
+  override get closure() {
+    return {
+      ...super.closure,
+      example: {
+        uses: (from?: FactSlot<'dependency'>, to?: FactSlot<'dependency'>, options: FactClosureOptions = {}): readonly [FactVar<'dependency'>, FactVar<'dependency'>] =>
+          this.closed('example.uses', [this.term('dependency', from), this.term('dependency', to)] as const, options),
+        link: <A0 extends FactSlot<FactUnion<'dependency' | 'group'>> = undefined, A1 extends FactSlot<FactUnion<'dependency' | 'group'>> = undefined>(from?: A0, to?: A1, options: FactClosureOptions = {}): readonly [FactVar<FactBoundSort<FactUnion<'dependency' | 'group'>, A0>>, FactVar<FactBoundSort<FactUnion<'dependency' | 'group'>, A1>>] =>
+          this.closed('example.link', [this.union<'dependency' | 'group', A0>(['dependency', 'group'], from), this.union<'dependency' | 'group', A1>(['dependency', 'group'], to)] as const, options),
+      },
+    }
+  }
+
   readonly example = {
     /** `example.scope(workspace, word, group, dependency, value)`, stated. */
     scope: <E4 = FactDeclared<typeof DECLARATIONS, 'example.scope', 0>>(workspace?: FactSlot<'workspace'>, word?: FactWordSlot, group?: FactSlot<'group'>, dependency?: FactSlot<'dependency'>, value?: FactValueSlot<FactDeclared<typeof DECLARATIONS, 'example.scope', 0>, E4>): readonly [FactVar<'workspace'>, FactVar<'word'>, FactVar<'group'>, FactVar<'dependency'>, FactVar<FactValue<FactDeclared<typeof DECLARATIONS, 'example.scope', 0>>>] & { readonly graph: FactVar<'graph'> } =>
@@ -101,6 +115,9 @@ export class Scope extends MicroSBOMScope {
       wordOrDependencyOrGroupOrWorkspace: <A0 extends FactSlot<FactUnion<'word' | 'dependency' | 'group' | 'workspace'>> = undefined>(wordOrDependencyOrGroupOrWorkspace?: A0): readonly [FactVar<FactBoundSort<FactUnion<'word' | 'dependency' | 'group' | 'workspace'>, A0>>] & { readonly graph: FactVar<'graph'> } =>
         this.stated('example.unions.wordOrDependencyOrGroupOrWorkspace', [this.union<'word' | 'dependency' | 'group' | 'workspace', A0>(['word', 'dependency', 'group', 'workspace'], wordOrDependencyOrGroupOrWorkspace)] as const),
     },
+    /** `example.link(dependencyOrGroup, dependencyOrGroup2)`, stated. */
+    link: <A0 extends FactSlot<FactUnion<'dependency' | 'group'>> = undefined, A1 extends FactSlot<FactUnion<'dependency' | 'group'>> = undefined>(dependencyOrGroup?: A0, dependencyOrGroup2?: A1): readonly [FactVar<FactBoundSort<FactUnion<'dependency' | 'group'>, A0>>, FactVar<FactBoundSort<FactUnion<'dependency' | 'group'>, A1>>] & { readonly graph: FactVar<'graph'> } =>
+      this.stated('example.link', [this.union<'dependency' | 'group', A0>(['dependency', 'group'], dependencyOrGroup), this.union<'dependency' | 'group', A1>(['dependency', 'group'], dependencyOrGroup2)] as const),
     /** `example.tier(word, value)`, stated. */
     tier: <E1 = FactDeclared<typeof DECLARATIONS, 'example.tier', 0>>(word?: FactWordSlot, value?: FactValueSlot<FactDeclared<typeof DECLARATIONS, 'example.tier', 0>, E1>): readonly [FactVar<'word'>, FactVar<FactValue<FactDeclared<typeof DECLARATIONS, 'example.tier', 0>>>] & { readonly graph: FactVar<'graph'> } =>
       this.stated('example.tier', [this.word(word), this.value<FactDeclared<typeof DECLARATIONS, 'example.tier', 0>>(value)] as const),
@@ -135,6 +152,7 @@ export class Statements extends MicroSBOMStatements {
       dependencyOrGroupOrWorkspace: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.unions.dependencyOrGroupOrWorkspace']['context']>): void => this.stated('example.unions.dependencyOrGroupOrWorkspace', subject, []),
       wordOrDependencyOrGroupOrWorkspace: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.unions.wordOrDependencyOrGroupOrWorkspace']['context']>): void => this.stated('example.unions.wordOrDependencyOrGroupOrWorkspace', subject, []),
     },
+    link: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.link']['context']>): void => this.stated('example.link', subject, []),
     tier: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.tier']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.tier', 0>): void => this.stated('example.tier', subject, [value]),
     count: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.count']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.count', 0>): void => this.stated('example.count', subject, [value]),
     advisory: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.advisory']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.advisory', 0>): void => this.stated('example.advisory', subject, [value]),

@@ -385,6 +385,40 @@ function statementLeaf(declarations: string, subject: string): Leaf {
   }
 }
 
+function closes(predicate: Predicate): boolean {
+  const [from, to] = predicate.columns
+  return (
+    predicate.columns.length === 2 &&
+    from !== undefined &&
+    to !== undefined &&
+    'sort' in from &&
+    'sort' in to &&
+    !sortsOf(from.sort).includes('word') &&
+    sortsOf(from.sort).join() === sortsOf(to.sort).join()
+  )
+}
+
+function sortsOf(sort: TermSort): readonly Member[] {
+  return typeof sort === 'string' ? [sort] : sort
+}
+
+const closureLeaf: Leaf = (predicate, indent) => {
+  const [column] = predicate.columns
+  const held = column !== undefined && 'sort' in column ? column.sort : fail(`${predicate.name} closes over no term sort`)
+  const sort = sortType(held)
+  const name = key(predicate.name.split('.').at(-1) ?? predicate.name)
+  if (typeof held === 'string') {
+    const head = `${name}: (from?: FactSlot<${sort}>, to?: FactSlot<${sort}>, options: FactClosureOptions = {}): readonly [FactVar<${sort}>, FactVar<${sort}>] =>`
+    return `${indent}${head}\n${indent}  this.closed(${quoted(predicate.name)}, [this.term(${sort}, from), this.term(${sort}, to)] as const, options),`
+  }
+  const members = held.map(quoted)
+  const slot = (at: number, named: string) => `this.union<${members.join(' | ')}, A${at}>([${members.join(', ')}], ${named})`
+  const head =
+    `${name}: <A0 extends FactSlot<${sort}> = undefined, A1 extends FactSlot<${sort}> = undefined>(from?: A0, to?: A1, options: FactClosureOptions = {}): ` +
+    `readonly [FactVar<FactBoundSort<${sort}, A0>>, FactVar<FactBoundSort<${sort}, A1>>] =>`
+  return `${indent}${head}\n${indent}  this.closed(${quoted(predicate.name)}, [${slot(0, 'from')}, ${slot(1, 'to')}] as const, options),`
+}
+
 function refuseTaken(predicates: readonly Predicate[], taken: (segment: string) => boolean, of: string): void {
   for (const predicate of predicates) {
     const [first = ''] = predicate.name.split('.')
@@ -411,6 +445,11 @@ export function generateMicroSBOMModule(declarations: unknown, options: MicroSBO
   refuseTaken(read.predicates, (first) => first in scope, 'a scope member or MicroSBOM predicate')
   refuseTaken(read.predicates, (first) => first in statements, 'a statement member or MicroSBOM predicate')
   const root = tree(read.predicates)
+  const closing = read.predicates.filter(closes)
+  const closures =
+    closing.length === 0
+      ? ''
+      : `  override get closure() {\n    return {\n      ...super.closure,\n${nested(tree(closing), '      ', closureLeaf)}\n    }\n  }\n\n`
   return `// Generated from ${sourceOf(options)}; regenerate it rather than edit it.
 import { MicroSBOMBuilder } from '@socketsecurity/micrograph/fact-builder'
 import {
@@ -423,7 +462,7 @@ import {
 import type { MicroSBOMDeclarations, MicroSBOMSubjectFor } from '@socketsecurity/micrograph/fact-builder'
 import type {
   FactBoundSort,
-  FactDeclared,
+${closing.length === 0 ? '' : '  FactClosureOptions,\n'}  FactDeclared,
   FactDeclaredValue,
   FactSlot,
   FactUnion,
@@ -438,7 +477,7 @@ export const DECLARATIONS = ${json(read.declarations)} as const satisfies MicroS
 
 /** A \`match\`'s patterns over MicroSBOM's predicates and these. */
 export class Scope extends MicroSBOMScope {
-${body(root, scopeLeaf('DECLARATIONS'))}
+${closures}${body(root, scopeLeaf('DECLARATIONS'))}
 }
 
 /** Statements of MicroSBOM's predicates and these. */
@@ -540,20 +579,6 @@ function specPredicates(spec: ReadonlyMap<string, unknown>, registries: readonly
   return { predicates, declarations: Object.fromEntries(declarations) }
 }
 
-function closes(predicate: Predicate): boolean {
-  const [from, to] = predicate.columns
-  return (
-    predicate.columns.length === 2 &&
-    from !== undefined &&
-    to !== undefined &&
-    'sort' in from &&
-    'sort' in to &&
-    typeof from.sort === 'string' &&
-    from.sort !== 'word' &&
-    from.sort === to.sort
-  )
-}
-
 /** This repository's MicroSBOM module, of the spec engine's `spec` and the format's built-in `registries`. */
 export function generateMicroSBOMSpecModule(specification: unknown, registries: readonly unknown[], options: MicroSBOMModuleOptions): string {
   const spec = members(specification, 'The spec')
@@ -576,14 +601,6 @@ export function generateMicroSBOMSpecModule(specification: unknown, registries: 
       `    ${key(walk)}: (source?: FactSlot<${from}>, node?: FactSlot<'dependency'>): readonly [FactVar<${from}>, FactVar<'dependency'>] =>\n` +
       `      this.walked(${quoted(walk)}, [this.term(${from}, source), this.term('dependency', node)] as const),`,
   )
-  const closureMembers = read.predicates.filter(closes).map((predicate) => {
-    const [column] = predicate.columns
-    const sort = quoted(column !== undefined && 'sort' in column ? single(column.sort, predicate.name) : 'dependency')
-    return (
-      `    ${key(predicate.name)}: (from?: FactSlot<${sort}>, to?: FactSlot<${sort}>, options: FactClosureOptions = {}): readonly [FactVar<${sort}>, FactVar<${sort}>] =>\n` +
-      `      this.closed(${quoted(predicate.name)}, [this.term(${sort}, from), this.term(${sort}, to)] as const, options),`
-    )
-  })
   const stating = read.predicates.filter((predicate) => predicate.stated && predicate.columns.some((column) => 'value' in column))
   return `// Generated from ${sourceOf(options)}; regenerate it rather than edit it.
 import { MicroSBOMBuilder } from './builder.js'
@@ -620,8 +637,10 @@ export class MicroSBOMScope extends FactScope {
 ${walkMembers.join('\n')}
   }
 
-  readonly closure = {
-${closureMembers.join('\n')}
+  get closure() {
+    return {
+${nested(tree(read.predicates.filter(closes)), '      ', closureLeaf)}
+    }
   }
 
 ${body(tree(read.predicates), scopeLeaf('MICRO_SBOM_DECLARATIONS'))}
