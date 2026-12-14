@@ -115,7 +115,7 @@ export class MicroSBOMScope extends FactScope {
     }
   }
 
-  /** `package(dependency, packageTerm)`, identifying. */
+  /** `package(dependency, package)`, identifying. */
   package(dependency?: FactSlot<'dependency'>, packageTerm?: FactWordSlot): readonly [FactVar<'dependency'>, FactVar<'word'>] {
     return this.defined('package', [this.term<'dependency'>(dependency), this.word(packageTerm)] as const)
   }
@@ -180,7 +180,7 @@ export class MicroSBOMScope extends FactScope {
     return this.stated('root', [this.term<'workspace'>(workspace), this.word(key)] as const)
   }
 
-  /** `memberPackage(workspace, key, packageTerm)`, stated. */
+  /** `memberPackage(workspace, key, package)`, stated. */
   memberPackage(workspace?: FactSlot<'workspace'>, key?: FactWordSlot, packageTerm?: FactWordSlot): readonly [FactVar<'workspace'>, FactVar<'word'>, FactVar<'word'>] & { readonly graph: FactVar<'graph'> } {
     return this.stated('memberPackage', [this.term<'workspace'>(workspace), this.word(key), this.word(packageTerm)] as const)
   }

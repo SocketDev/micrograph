@@ -1,8 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 
-import { MicroSBOMScope, MicroSBOMStatements } from './micro-sbom-facts.generated.js'
+import { MICRO_SBOM_DECLARATIONS, MicroSBOMScope, MicroSBOMStatements } from './micro-sbom-facts.generated.js'
 import { FactScope } from './query.js'
+import { engine } from '../engine/engine.js'
+import { GraphRecordError, engineError } from '../graph/graph-errors.js'
+import { isJsonObject } from '../util/canonical-json.js'
 
 import type { JsonValue as Json } from '../util/canonical-json.js'
 
@@ -188,7 +191,7 @@ function givenRoles(columns: readonly Column[], given: readonly string[], name: 
   if (given.length !== columns.length) {
     fail(`${name} names ${given.length} roles for ${columns.length} columns`)
   }
-  return columns.map((column, at) => ({ ...column, role: given[at] ?? column.role }))
+  return given.map((role, at) => ({ ...(columns[at] ?? fail(`${name} has no column ${at}`)), role }))
 }
 
 function param(column: Column): string {
@@ -206,6 +209,9 @@ function readDeclarations(declarations: unknown): Read {
   const written: [string, Json][] = []
   for (const [name, found] of entries) {
     if (!found.has('context')) {
+      if (!found.has('value')) {
+        fail(`${name} has neither context nor value`)
+      }
       only(found, ['value'], name)
       written.push([name, { value: types.of(found.get('value'), `${name}.value`) }])
       continue
@@ -276,8 +282,11 @@ function tree(predicates: readonly Predicate[]): Tree {
       }
       const found = at.get(segment)
       if (depth === path.length - 1) {
-        if (found !== undefined) {
+        if (found instanceof Map) {
           fail(`${predicate.name} is also a namespace of other predicates`)
+        }
+        if (found !== undefined) {
+          fail(`${predicate.name} is declared twice`)
         }
         at.set(segment, predicate)
         return
@@ -343,7 +352,7 @@ function scopeLeaf(declarations: string): Leaf {
     const returned = predicate.stated ? `${tuple} & { readonly graph: FactVar<'graph'> }` : tuple
     const call = `this.${predicate.stated ? 'stated' : 'defined'}(${quoted(predicate.name)}, [${slots.map((slot) => slot.call).join(', ')}] as const)`
     const head = signature(form, predicate.name.split('.').at(-1) ?? predicate.name, generics.length === 0 ? '' : `<${generics.join(', ')}>`, slots.map((slot) => slot.param).join(', '), returned)
-    const doc = `${indent}/** \`${predicate.name}(${predicate.columns.map(param).join(', ')})\`, ${predicate.stated ? 'stated' : 'identifying'}. */`
+    const doc = `${indent}/** \`${predicate.name}(${predicate.columns.map((column) => column.role).join(', ')})\`, ${predicate.stated ? 'stated' : 'identifying'}. */`
     return form === 'method' ? `${doc}\n${indent}${head}\n${indent}  return ${call}\n${indent}}` : `${doc}\n${indent}${head}\n${indent}  ${call},`
   }
 }
@@ -396,9 +405,37 @@ function inherited(name: string): boolean {
   return name in Object.prototype
 }
 
+// A literal's `__proto__:` sets the prototype; a computed key makes it a member.
+function member(name: string): string {
+  return name === '__proto__' ? `[${JSON.stringify(name)}]` : JSON.stringify(name)
+}
+
+function literal(value: Json): string {
+  if (typeof value !== 'object' || value === null) {
+    return JSON.stringify(value)
+  }
+  if (isJsonObject(value)) {
+    return `{${Object.entries(value).map(([name, inner]) => `${member(name)}:${literal(inner)}`).join(',')}}`
+  }
+  return `[${value.map(literal).join(',')}]`
+}
+
 function json(declarations: { readonly [name: string]: Json }): string {
-  const entries = Object.entries(declarations).map(([name, entry]) => `  ${JSON.stringify(name)}: ${JSON.stringify(entry)},`)
+  const entries = Object.entries(declarations).map(([name, entry]) => `  ${member(name)}: ${literal(entry)},`)
   return entries.length === 0 ? '{}' : `{\n${entries.join('\n')}\n}`
+}
+
+// What the builder would declare, so a module the writer refuses is never written.
+function declaredByWriter(declarations: { readonly [name: string]: Json }): void {
+  const builtIn = Object.keys(declarations).find((name) => Object.hasOwn(MICRO_SBOM_DECLARATIONS, name))
+  if (builtIn !== undefined) {
+    fail(`${builtIn} is declared by MicroSBOM`)
+  }
+  try {
+    new (engine().NativeFactWriter)(JSON.stringify(Object.entries({ ...MICRO_SBOM_DECLARATIONS, ...declarations })))
+  } catch (error) {
+    throw engineError(error, (rule, message) => new GraphRecordError(rule, message))
+  }
 }
 
 /** A client's module of `declarations`, a JSON object in the writer's form: their typed constant, query scope and statements, and its queries and builder. */
@@ -409,6 +446,7 @@ export function generateMicroSBOMModule(declarations: unknown, options: MicroSBO
   refuseTaken(read.predicates, (first) => first in scope, 'a scope member or MicroSBOM predicate')
   refuseTaken(read.predicates, (first) => first in statements, 'a statement member or MicroSBOM predicate')
   const root = tree(read.predicates)
+  declaredByWriter(read.declarations)
   const closing = read.predicates.filter(closes)
   const closures =
     closing.length === 0
@@ -485,7 +523,7 @@ function specPredicates(spec: ReadonlyMap<string, unknown>, registries: readonly
       name,
       {
         context: context.map((sort) => (sort === 'node' ? ['dependency', 'group'] : sort)),
-        ...(values.length === 1 ? { value: values[0] ?? null } : { values }),
+        ...(values.length === 1 && values[0] !== undefined ? { value: values[0] } : { values }),
       },
     ])
   }
