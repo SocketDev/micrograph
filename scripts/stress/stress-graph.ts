@@ -1,17 +1,18 @@
 import { microSBOMListFlags } from '@socketsecurity/micrograph/document'
-import { MicroSBOMBuilder } from '@socketsecurity/micrograph/fact-builder'
-import { defineMicroSBOMPredicates } from '@socketsecurity/micrograph/fact-predicates'
 import { LockfileWorkspace, lockfileGraph } from '@socketsecurity/micrograph/lockfile'
 import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
 import { MICRO_SBOM_OVERLAY_DECLARATIONS, defineGraphOverlayRegistry } from '@socketsecurity/micrograph/overlay-registry'
-import { MAVEN_SCOPES, SOCKET_OVERLAY_DECLARATIONS } from '@socketsecurity/micrograph/socket-overlays'
+import { SOCKET_OVERLAY_DECLARATIONS } from '@socketsecurity/micrograph/socket-overlays'
 import { MicroSBOMStore } from '@socketsecurity/micrograph/store'
+
+import { builder } from './stress-facts.generated.js'
 
 import type { LockfileGroup, LockfileSubject } from '@socketsecurity/micrograph/lockfile'
 import type { GraphOverlayValues } from '@socketsecurity/micrograph/overlay-registry'
 import type { MavenScope } from '@socketsecurity/micrograph/socket-overlays'
 import type { MicroSBOMDocument } from '@socketsecurity/micrograph/fact-document'
-import type { MicroSBOMDependency, MicroSBOMMember, MicroSBOMProducer } from '@socketsecurity/micrograph/fact-builder'
+import type { MicroSBOMBuilder, MicroSBOMDependency, MicroSBOMMember, MicroSBOMProducer } from '@socketsecurity/micrograph/fact-builder'
+import type { Statements } from './stress-facts.generated.js'
 
 export const STRESS_REGISTRY = defineGraphOverlayRegistry({
   ...MICRO_SBOM_OVERLAY_DECLARATIONS,
@@ -53,29 +54,6 @@ export const STRESS_REGISTRY = defineGraphOverlayRegistry({
 
 export type StressValues = GraphOverlayValues<typeof STRESS_REGISTRY>
 
-const USE = ['workspace', 'word', 'group', 'dependency'] as const
-
-export const STRESS_PREDICATES = defineMicroSBOMPredicates({
-  'example.license': { context: ['word'], value: { type: 'string' } },
-  'example.stage': { context: USE, value: { type: 'string' } },
-  'example.repository': { context: ['word'], value: { type: 'string' } },
-  'example.digest': { context: ['word'], value: { type: 'hex' } },
-  'example.advisory': {
-    context: ['word'],
-    value: {
-      type: 'object',
-      properties: {
-        id: { type: 'string' },
-        severity: { type: 'enum', values: ['low', 'medium', 'high', 'critical'] },
-        score: { type: 'natural' },
-      },
-      required: ['id', 'severity', 'score'],
-    },
-  },
-  'maven.scope': { context: USE, value: { type: 'ref', name: 'mavenScope', value: { type: 'enum', values: MAVEN_SCOPES } } },
-  'socket.dev': { context: USE, value: { type: 'true' } },
-  'socket.unknown': { context: ['word'], value: { type: 'true' } },
-})
 
 /** What a generated graph's size follows: everything else is drawn from `seed`. */
 export type StressShape = {
@@ -498,7 +476,7 @@ export async function buildStressFacts(
   shape: StressShape,
   progress: StressProgress = () => undefined,
 ): Promise<{ document: MicroSBOMDocument; counts: StressCounts }> {
-  const b = new MicroSBOMBuilder(STRESS_PREDICATES)
+  const b = builder()
   const universe = new Universe(shape.seed, shape.names)
   const counts: StressCounts = { producers: 0, workspaces: 0, members: 0, positions: 0, values: 0 }
   const counted = () => {
@@ -534,16 +512,16 @@ export async function buildStressFacts(
     for (const [id, key] of reached) {
       const name = Math.floor(key / (1 << VERSION_BITS))
       const pkg = producer.package(id)
-      b.state('example.license', pkg, at(LICENSES, hash(shape.seed, name) % LICENSES.length))
+      b.state.example.license(pkg, at(LICENSES, hash(shape.seed, name) % LICENSES.length))
       counted()
       if (!stated.has(id)) {
         stated.add(id)
         const { repository, digest, advisories } = packageValues(shape.seed, ecosystem, key)
         const known = host.package(id)
-        b.state('example.repository', known, repository)
-        b.state('example.digest', known, digest)
+        b.state.example.repository(known, repository)
+        b.state.example.digest(known, digest)
         for (const advisory of advisories) {
-          b.state('example.advisory', known, advisory)
+          b.state.example.advisory(known, advisory)
         }
         counts.values += 2 + advisories.length
       }
@@ -555,7 +533,7 @@ export async function buildStressFacts(
   return { document: await b.finish(), counts }
 }
 
-type StressBuilder = MicroSBOMBuilder<typeof STRESS_PREDICATES>
+type StressBuilder = MicroSBOMBuilder<Statements>
 
 // Workspaces a facts build encodes at once.
 const IN_FLIGHT = 4
@@ -599,7 +577,7 @@ function stateWorkspace(
   }
   counts.members += memberCount
   const ws = producer.workspace()
-  b.state('environment', ws, environmentOf(ecosystem, workspace))
+  b.state.environment(ws, environmentOf(ecosystem, workspace))
   counted()
   const members = keys.map(key => ws.member(key))
   const byKey = new Map(keys.map((key, j) => [key, at(members, j)]))
@@ -645,11 +623,11 @@ function stateWorkspace(
     }
     const memberDir = j === 0 ? dir : `${dir}${ecosystem.name === 'maven' ? '' : 'packages/'}${word(j)}/`
     const manifest = `${memberDir}${ecosystem.manifest}`
-    b.state('definedAt', member, { file: manifest })
+    b.state.definedAt(member, { file: manifest })
     counted()
     for (const [k, node] of perDependency ? graph.declared.entries() : []) {
       const line = 10 + k * 3
-      b.state('declaredAt', member.dependency(at(entries, node)), { file: manifest, start: line, end: line + 2 })
+      b.state.declaredAt(member.dependency(at(entries, node)), { file: manifest, start: line, end: line + 2 })
       counted()
     }
     const written = new Set<number>()
@@ -664,13 +642,13 @@ function stateWorkspace(
       if (!perDependency) {
         continue
       }
-      b.state('example.stage', handle, weighted(STAGES, unit(universe.seed, SALT.stage, workspace, j, g)))
+      b.state.example.stage(handle, weighted(STAGES, unit(universe.seed, SALT.stage, workspace, j, g)))
       counted()
       if (group.scope !== undefined) {
-        b.state('maven.scope', handle, group.scope)
+        b.state.maven.scope(handle, group.scope)
         counted()
       } else if (group.dev) {
-        b.state('socket.dev', handle, true)
+        b.state.socket.dev(handle, true)
         counted()
       }
       if (ecosystem.lockfile === undefined) {
@@ -693,13 +671,13 @@ function stateWorkspace(
           line = 1 + lines.size * 6
           lines.set(id, line)
         }
-        b.state('writtenAt', member.dependency(at(entries, node)), { file: lockfileFile, start: line, end: line + 5 })
+        b.state.writtenAt(member.dependency(at(entries, node)), { file: lockfileFile, start: line, end: line + 5 })
         counted()
       }
     }
   }
   for (const id of perDependency ? unknown : []) {
-    b.state('socket.unknown', host.package(id), true)
+    b.state.socket.unknown(host.package(id), true)
     counted()
   }
   return ws.commit()

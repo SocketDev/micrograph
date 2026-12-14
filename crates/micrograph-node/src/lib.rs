@@ -3,6 +3,7 @@
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 mod copied;
+pub mod fact_engine;
 pub mod facts;
 mod held;
 pub mod loaded;
@@ -30,7 +31,7 @@ mod store;
 
 use micrograph::{
     Budget, Chunk, Cursor, Done, Drawn, Engine, Fail, HeapBytes, HostMarks, LIMITS, Ledger, Limits,
-    Memory, Meter, Node, Numbering, OverlayValues, Overlays, ParamValue, Plan, Problem,
+    Memory, Meter, Node, Numbering, OverlayValues, Overlays, ParamValue, Params, Plan, Problem,
     RUN_CHUNK_BYTES, Records, Refusal, Registry, Rule, RunOptions, Spec, SubjectSet, Table,
     Universe, Unknown, UnknownParts, ValuesBuilder, compile, core_problems, js_number,
     read_optional_number, shared_bytes,
@@ -38,9 +39,9 @@ use micrograph::{
 
 // V8's String::kMaxLength on 64-bit hosts, in UTF-16 code units; a string has
 // no more of those than UTF-8 bytes.
-const LARGEST_STRING: usize = (1 << 29) - 24;
+pub(crate) const LARGEST_STRING: usize = (1 << 29) - 24;
 
-fn bytes(count: f64) -> napi::Result<usize> {
+pub(crate) fn bytes(count: f64) -> napi::Result<usize> {
     if count.is_nan() || count < 0.0 {
         return Err(invalid(format!("A chunk cannot hold {count} bytes")));
     }
@@ -361,18 +362,42 @@ enum Param {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Options {
+pub(crate) struct Options {
     #[serde(default)]
     params: HashMap<String, Param>,
     #[serde(default, deserialize_with = "read_optional_number")]
-    budget: Option<f64>,
+    pub budget: Option<f64>,
     #[serde(default, deserialize_with = "read_optional_number")]
-    time_limit_ms: Option<f64>,
+    pub time_limit_ms: Option<f64>,
     #[serde(default, deserialize_with = "read_optional_number")]
-    memory_limit: Option<f64>,
-    limits: Option<Limits>,
+    pub memory_limit: Option<f64>,
+    pub limits: Option<Limits>,
     #[serde(default, deserialize_with = "read_optional_number")]
-    waited_ms: Option<f64>,
+    pub waited_ms: Option<f64>,
+}
+
+impl Options {
+    pub(crate) fn meter(&self, asked: Instant) -> Meter {
+        Meter {
+            budget: self.budget.unwrap_or(f64::INFINITY),
+            time_limit_ms: self.time_limit_ms.unwrap_or(f64::INFINITY),
+            memory_limit: self.memory_limit.unwrap_or(f64::INFINITY),
+            asked: asked_before(asked, self.waited_ms.unwrap_or(0.0)),
+        }
+    }
+
+    pub(crate) fn params(&mut self) -> Params {
+        std::mem::take(&mut self.params)
+            .into_iter()
+            .map(|(name, value)| {
+                let value = match value {
+                    Param::One(value) => ParamValue::One(value),
+                    Param::Many(values) => ParamValue::Many(values),
+                };
+                (name, value)
+            })
+            .collect()
+    }
 }
 
 #[napi(object)]
@@ -403,7 +428,7 @@ pub(crate) struct Slot {
     answers: Mutex<Vec<Weak<dyn Release>>>,
 }
 
-trait Release: Send + Sync {
+pub(crate) trait Release: Send + Sync {
     fn release(&self);
 }
 
@@ -932,7 +957,7 @@ pub struct NativeListOptions {
 }
 
 // Timed from when the wrapper was asked, not from when the engine was free.
-fn asked_before(now: Instant, waited_ms: f64) -> Instant {
+pub(crate) fn asked_before(now: Instant, waited_ms: f64) -> Instant {
     Some(waited_ms)
         .filter(|waited| waited.is_finite() && *waited > 0.0)
         .and_then(|waited| now.checked_sub(Duration::from_secs_f64(waited / 1000.0)))
@@ -993,20 +1018,9 @@ impl Task for StartTask {
 
     fn compute(&mut self) -> napi::Result<Cursor> {
         let node = Node::parse(&self.node).map_err(thrown)?;
-        let options: Options =
+        let mut options: Options =
             serde_json::from_str(&self.options).map_err(|problem| invalid(problem.to_string()))?;
-        let params = options
-            .params
-            .into_iter()
-            .map(|(name, value)| {
-                let value = match value {
-                    Param::One(value) => ParamValue::One(value),
-                    Param::Many(values) => ParamValue::Many(values),
-                };
-                (name, value)
-            })
-            .collect();
-        let asked = asked_before(self.asked, options.waited_ms.unwrap_or(0.0));
+        let params = options.params();
         let plan = Plan {
             sort: String::new(),
             params: std::mem::take(&mut self.params),
@@ -1016,12 +1030,7 @@ impl Task for StartTask {
             let run = RunOptions {
                 params,
                 limits: options.limits.unwrap_or(LIMITS),
-                meter: Meter {
-                    budget: options.budget.unwrap_or(f64::INFINITY),
-                    time_limit_ms: options.time_limit_ms.unwrap_or(f64::INFINITY),
-                    memory_limit: options.memory_limit.unwrap_or(f64::INFINITY),
-                    asked,
-                },
+                meter: options.meter(self.asked),
             };
             engine.start(&node, &plan, &run, overlays)
         })

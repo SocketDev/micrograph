@@ -1,0 +1,312 @@
+import { describe, expect, it } from 'vitest'
+
+import { factEngine } from '@socketsecurity/micrograph/fact-engine'
+import { FactParamQuery, eq, field, glob } from '@socketsecurity/micrograph/fact-query'
+import { microSBOMBuilder, microSBOMQueries } from '@socketsecurity/micrograph/micro-sbom-facts'
+
+import { DECLARATIONS, builder, queries } from '../helpers/example-facts.generated.js'
+import { FAILUREACCESS, example } from '../helpers/test-domain.js'
+
+import type { MicroSBOMDocument } from '@socketsecurity/micrograph/fact-document'
+import type { FactResult } from '@socketsecurity/micrograph/fact-engine'
+import type { FactBinding, FactExpr, FactQueryJson, FactTerm } from '@socketsecurity/micrograph/fact-query'
+
+const FA1 = 'pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar'
+const FA2 = FAILUREACCESS
+const GUAVA = 'pkg:maven/com.google.guava/guava@33.0.0-jre?type=jar'
+const JIMFS = 'pkg:maven/com.google.jimfs/jimfs@1.3.0?type=jar'
+
+/** RS §10's Maven reactor, as docs/query-language.md §10 lists it. */
+async function reactor(): Promise<MicroSBOMDocument> {
+  const b = microSBOMBuilder()
+  const workspace = b.producer({ tool: 'maven', source: 'pom.xml' }).workspace()
+  const parent = workspace.member('org.example:parent').root()
+  const a = workspace.member('org.example:a').memberPackage('pkg:maven/org.example/a@1.0')
+  const bee = workspace.member('org.example:b')
+  const fa1 = workspace.dependency(FA1)
+  const fa2 = workspace.dependency(FA2)
+  const guava = workspace.dependency(GUAVA).dependsOn(fa2)
+  const managed = workspace.dependency(GUAVA).dependsOn(fa1)
+  a.group('main').direct(guava)
+  a.group('test').direct(guava)
+  bee.group('main').direct(workspace.dependency(JIMFS).dependsOn(managed), workspace.module(a).dependsOn(managed))
+  b.state.environment(workspace, { java: '21.0.3', maven: '3.9.9' })
+  b.state.definedAt(parent, { file: 'pom.xml' })
+  b.state.definedAt(a, { file: 'a/pom.xml' })
+  b.state.definedAt(bee, { file: 'b/pom.xml' })
+  b.state.declaredAt(a.dependency(guava), { file: 'a/pom.xml', start: 812, end: 961 })
+  await workspace.commit()
+  return b.finish()
+}
+
+type Case = { readonly query: FactQueryJson; readonly params?: { readonly [name: string]: readonly string[] }; readonly answer: unknown }
+
+function documented(): readonly Case[] {
+  return JSON.parse(example('query-language.md'))
+}
+
+function items<I>(result: FactResult<I>): readonly I[] | FactResult<I> {
+  return result.status === 'ok' ? result.items : result
+}
+
+// Variables by first appearance in each match, so a query reads the same whatever it names them.
+function renamed(json: unknown, names = new Map<string, string>()): unknown {
+  if (typeof json === 'string') {
+    if (!json.startsWith('?')) {
+      return json
+    }
+    const known = names.get(json) ?? `?${names.size}`
+    names.set(json, known)
+    return known
+  }
+  if (Array.isArray(json)) {
+    return json.map((item: unknown) => renamed(item, names))
+  }
+  if (typeof json === 'object' && json !== null) {
+    const scope = 'patterns' in json ? new Map<string, string>() : names
+    return Object.fromEntries(Object.entries(json).map(([name, member]) => [name, renamed(member, scope)]))
+  }
+  return json
+}
+
+const q = microSBOMQueries()
+
+const packageNamed = (id: string) =>
+  q.match(($) => {
+    const [, pkg] = $.package(undefined, id)
+    return [pkg]
+  })
+
+const dependencyOf = (id: string) =>
+  q.match(($) => {
+    const [d] = $.package(undefined, id)
+    return [d]
+  })
+
+const memberGroups = q.match(($) => {
+  const [w, k, grp] = $.group()
+  return [w, k, grp]
+})
+
+const ids = q.query({ ids: 'list' }, (param) =>
+  q.match(($) => {
+    const [d, x] = $.package(undefined, param('ids'))
+    return [x, d]
+  }),
+)
+
+const EXAMPLES: readonly (FactExpr<'rows' | 'answer', unknown, FactBinding> | typeof ids)[] = [
+  q.match(($) => {
+    const [w, k, grp] = $.group()
+    $.name(grp, 'test')
+    const [, d] = $.walk.group(grp)
+    return [w, k, grp, d]
+  }),
+  q.match(($) => {
+    const [j] = $.package(undefined, JIMFS)
+    const [, d] = $.closure.dependsOn(j)
+    const [, x] = $.package(d)
+    return [x]
+  }),
+  ids,
+  q.match(($) => {
+    const tool = $.tool()
+    return [tool.graph, tool[0]]
+  }),
+  q.except(
+    q.match(($) => {
+      const [w, k] = $.member()
+      return [w, k]
+    }),
+    q.match(($) => {
+      const [w, k] = $.group()
+      return [w, k]
+    }),
+  ),
+  q.match(($) => {
+    const [d] = $.rows(dependencyOf(GUAVA))
+    const [grp] = $.direct(undefined, d)
+    return [grp]
+  }),
+  q.match(($, test) => {
+    const [, k, at] = $.definedAt()
+    test(at, field('file', glob('*/pom.xml')))
+    return [k]
+  }),
+  q.terms('workspace'),
+  q.count(q.paths('group', q.terms('group'), dependencyOf(FA2))),
+  q.depth(q.paths('group', memberGroups, dependencyOf(FA2)), { bySource: true }),
+  q.sources(q.paths('group', memberGroups, dependencyOf(FA1))),
+  q.why({ packages: packageNamed(FA2), k: 3, total: true, bySource: true }),
+  q.introducedBy(packageNamed(FA2)),
+  q.dependents(packageNamed(FA1)),
+  q.dependencies(packageNamed(JIMFS)),
+  q.dropped({ packages: packageNamed(GUAVA), bySource: true }),
+  q.variants(),
+  q.countBy(q.terms('workspace'), ($, [workspace]) => $.environment(workspace)[1], { by: ['java'] }),
+  q.explain({
+    packages: packageNamed(FA2),
+    sources: q.domainSources,
+    attach: {
+      declaredAt: ($, [w, k, , d]) => $.declaredAt(w, k, d)[3],
+      definedAt: ($, [w, k]) => $.definedAt(w, k)[2],
+    },
+  }),
+]
+
+describe('typed fact queries', () => {
+  it('write the documented examples', () => {
+    const cases = documented()
+    expect(EXAMPLES.map((query) => renamed(query.json))).toEqual(cases.map((known) => renamed(known.query)))
+  })
+
+  it('answer the documented examples', async () => {
+    const engine = await factEngine(await reactor())
+    const cases = documented()
+    for (const [at, query] of EXAMPLES.entries()) {
+      const known = cases[at]
+      const answer =
+        query instanceof FactParamQuery ? await engine.run(query, { params: { ids: [GUAVA, JIMFS] } }) : await engine.run(query)
+      expect(items(answer), JSON.stringify(known?.query)).toEqual(known?.answer)
+    }
+    engine.close()
+  })
+
+  it('stream chunks as they are written, runs at once on one engine', async () => {
+    const engine = await factEngine(await reactor())
+    const reads = EXAMPLES[0]
+    if (reads === undefined || reads instanceof FactParamQuery) {
+      throw new Error('No first example')
+    }
+    const chunks = []
+    for await (const chunk of engine.stream(reads, { maxChunkBytes: 1 })) {
+      chunks.push(chunk)
+    }
+    expect(chunks.map((chunk) => (chunk.chunk === 'items' ? chunk.value.items.length : chunk.status))).toEqual([1, 1, 'ok'])
+    const answers = await Promise.all(Array.from({ length: 8 }, () => engine.run(q.terms('dependency'))))
+    for (const answer of answers) {
+      expect(items(answer)).toEqual([[0], [1], [2], [3], [4], [5]])
+    }
+    engine.close()
+  })
+
+  it('type rows by their variables', async () => {
+    const engine = await factEngine(await reactor())
+    const answer = await engine.run(
+      q.match(($) => {
+        const [w, k, grp] = $.group()
+        return [w, k, grp]
+      }),
+    )
+    const rows: readonly (readonly [FactTerm<'graph'>, FactTerm<'workspace'>, FactTerm<'word'>, FactTerm<'group'>])[] =
+      answer.status === 'ok' ? answer.items : []
+    expect(rows).toEqual([[0, 0, 2, 1], [0, 0, 2, 2], [0, 0, 3, 0]])
+    engine.close()
+  })
+
+  it('pass budgets through and fail whole', async () => {
+    const engine = await factEngine(await reactor())
+    const steps = await engine.run(q.terms('dependency'), { budget: 1 })
+    expect(steps.status === 'error' ? steps.error.kind : steps.status).toBe('steps')
+    const memory = await engine.run(q.terms('dependency'), { memoryLimit: 1 })
+    expect(memory.status === 'error' ? memory.error.kind : memory.status).toBe('memory')
+    const missing = await engine.run(ids, { params: { ids: [] } })
+    expect(items(missing)).toEqual([])
+    await expect(engine.run(q.match(($) => [$.package()[0]]), { limits: { maxDepth: 64, maxNodes: 1, maxParamValues: 1 } })).rejects.toThrow(/limit/)
+    engine.close()
+    await expect(engine.run(q.terms('dependency'))).rejects.toThrow(/closed/)
+  })
+
+  it('read a sub-query anew for each rows pattern, and through nested ones', async () => {
+    const engine = await factEngine(await reactor())
+    const guavas = dependencyOf(GUAVA)
+    const twice = q.match(($) => {
+      const [one] = $.rows(guavas)
+      const [other] = $.rows(guavas)
+      return [one, other]
+    })
+    const pairs = await engine.run(twice)
+    expect(items(pairs)).toHaveLength(4)
+    const children = q.match(($) => {
+      const [d] = $.rows(guavas)
+      const [, child] = $.dependsOn(d)
+      return [d, child]
+    })
+    const named = q.match(($) => {
+      const [, child] = $.rows(children)
+      const [, pkg] = $.package(child)
+      return [pkg]
+    })
+    const fa = q.union(packageNamed(FA1), packageNamed(FA2))
+    const [read, known] = await Promise.all([engine.run(named), engine.run(fa)])
+    expect(items(read)).toEqual(items(known))
+    engine.close()
+  })
+
+  it('read the domain sources by the names they select', async () => {
+    const engine = await factEngine(await reactor())
+    expect(q.domainSources.json['select']).toEqual(q.domainSources.names)
+    const [given, known] = await Promise.all([
+      engine.run(q.countBy(q.domainSources, ($, [workspace]) => $.environment(workspace)[1], { by: ['java'] })),
+      engine.run(
+        q.countBy(
+          q.match(($) => {
+            const [w, k, grp] = $.group()
+            return [w, k, grp]
+          }),
+          ($, [workspace]) => $.environment(workspace)[1],
+          { by: ['java'] },
+        ),
+      ),
+    ])
+    expect(items(given)).toEqual(items(known))
+    engine.close()
+  })
+
+  it("query a client's predicates by the declarations it builds with", async () => {
+    const b = builder()
+    const producer = b.producer({ tool: 'example' })
+    const workspace = producer.workspace()
+    const app = workspace.member('app')
+    const alpha = workspace.dependency('alpha@1.0.0')
+    app.group('main').direct(alpha)
+    await workspace.commit()
+    b.state.example.registry(producer.package('alpha@1.0.0'), 'https://registry.example')
+    b.state.example.registry(producer.package('beta@1.0.0'), 'file:///mirror')
+    b.state.example.advisory(producer.package('alpha@1.0.0'), { id: 'EX-1', severity: 'high' })
+    b.state.example.pair(producer.terms('alpha@1.0.0', 'beta@1.0.0'), 'pinned-by', 3)
+    const document = await b.finish()
+    const client = queries()
+    const remote = client.match(($, test) => {
+      const [pkg, registry] = $.example.registry()
+      test(registry, glob('https://*'))
+      const [d] = $.package(undefined, pkg)
+      return [d, registry]
+    })
+    const severe = client.match(($, test) => {
+      const [, advisory] = $.example.advisory()
+      test(advisory, field('severity', eq('high')))
+      return [advisory]
+    })
+    const pinned = client.match(($) => {
+      const [, , reason, rank] = $.example.pair()
+      return [reason, rank]
+    })
+    const engine = await factEngine(document, { predicates: DECLARATIONS })
+    const [registries, advisories, pairs] = await Promise.all([engine.run(remote), engine.run(severe), engine.run(pinned)])
+    expect(items(registries)).toEqual([[0, 'https://registry.example']])
+    expect(items(advisories)).toEqual([[{ id: 'EX-1', severity: 'high' }]])
+    expect(items(pairs)).toEqual([['pinned-by', 3]])
+    engine.close()
+    const spec = await factEngine(document)
+    await expect(spec.run(remote)).rejects.toThrow(/example\.registry/)
+    spec.close()
+  })
+
+  it('count marked dependencies as unresolved', async () => {
+    const engine = await factEngine(await reactor(), { marks: dependencyOf(FA1) })
+    const answer = await engine.run(q.dependents(packageNamed(FA1)))
+    expect(answer.status === 'ok' ? answer.problems : answer).toEqual([{ kind: 'unresolved', dependencies: [1] }])
+    engine.close()
+  })
+})
