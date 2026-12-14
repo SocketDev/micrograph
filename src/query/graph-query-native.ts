@@ -233,7 +233,15 @@ export type NativeFactDocument = {
   graphs(): number
   // Each graph's number of workspaces, in graph order.
   workspaces(): number[]
+  words(): number
+  // Throws `InvalidArg` for an index past the words.
+  word(index: number): string
+  wordOf(text: string): number | null
+  // As `NativeFactWriter` takes them.
+  declarations(): string
 }
+
+export type NativeFormBreak = { graph: number; workspace: number; detail: string }
 
 export type NativeFactText = {
   next(): Promise<Uint8Array | null>
@@ -515,9 +523,11 @@ export type GraphQueryNative = {
   NativeFactWriter: new (declarations: string) => NativeFactWriter
   readFactDocument(bytes: Uint8Array): Promise<NativeFactDocument>
   composeFactDocuments(documents: NativeFactDocument[]): Promise<NativeFactDocument>
-  // `predicates`: a client's declarations as `[name, entry]` pairs' JSON text; `marks`: a query
-  // of one column of dependencies the host could not resolve.
-  factEngineOf(document: NativeFactDocument, predicates: string, marks?: string): Promise<NativeFactEngine>
+  // `options`: `{ budget?, timeLimitMs?, memoryLimit? }`' JSON text.
+  factFormBreaks(document: NativeFactDocument, options: string): Promise<NativeFormBreak[]>
+  // `predicates`: a client's declarations as `[name, entry]` pairs' JSON text, or else the
+  // document's; `marks`: a query of one column of dependencies the host could not resolve.
+  factEngineOf(document: NativeFactDocument, predicates: string | undefined, marks?: string): Promise<NativeFactEngine>
   NativeLockfileWorkspace: new (flags: number) => NativeLockfileWorkspace
   // Flag bits in the order `flags` lists the spec's lockfileForm flags.
   NativeLockfileWriter: new (store: NativeStore, flags: string[]) => NativeLockfileWriter
