@@ -2,7 +2,7 @@ use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 
 #[expect(
     clippy::disallowed_types,
@@ -312,10 +312,7 @@ impl NativeFactDocument {
                     out.flush_piece()
                         .map_err(|problem| Fail::Error(problem.to_string()))
                 });
-                written.map_err(|fail| match out.short.take() {
-                    Some(short) => drawing(short),
-                    None => thrown(fail),
-                })
+                written.map_err(|fail| drawing(out.short.take().unwrap_or(fail)))
             }))
             .unwrap_or_else(|cause| Err(failed("write", cause)));
             if let Err(problem) = written {
@@ -384,8 +381,7 @@ impl Pieces {
         drawn.settle(piece.capacity());
         self.pieces
             .send(Ok((piece, drawn)))
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "the text was dropped"))?;
-        self.open()
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "the text was dropped"))
     }
 }
 
@@ -393,8 +389,18 @@ const TEXT: &str = "A fact text";
 
 impl io::Write for Pieces {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "the text was closed",
+            ));
+        }
         let mut rest = bytes;
         while !rest.is_empty() {
+            // Opened only for more bytes, so the last piece draws nothing past the text.
+            if self.piece.capacity() == 0 {
+                self.open()?;
+            }
             let taken = rest.len().min(self.size - self.piece.len());
             self.piece.extend_from_slice(&rest[..taken]);
             let room = self.piece.capacity();
@@ -443,8 +449,10 @@ impl NativeFactText {
     #[napi]
     pub fn close(&self) {
         self.closed.store(true, Ordering::Release);
-        if let Ok(mut pieces) = self.pieces.try_lock() {
-            pieces.take();
+        match self.pieces.try_lock() {
+            Ok(mut pieces) => drop(pieces.take()),
+            Err(TryLockError::Poisoned(poisoned)) => drop(poisoned.into_inner().take()),
+            Err(TryLockError::WouldBlock) => {}
         }
     }
 }
@@ -479,10 +487,12 @@ impl Task for PieceTask {
     fn resolve(&mut self, _: Env, piece: Option<(Vec<u8>, Drawn)>) -> napi::Result<Option<Buffer>> {
         Ok(piece.map(|(piece, _drawn)| Buffer::from(piece)))
     }
+}
 
-    fn finally(self, _: Env) -> napi::Result<()> {
+// On drop, not in `finally`: a task that never queues frees the text too.
+impl Drop for PieceTask {
+    fn drop(&mut self) {
         self.pending.store(false, Ordering::Release);
-        Ok(())
     }
 }
 
