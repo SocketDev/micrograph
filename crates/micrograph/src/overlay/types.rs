@@ -306,7 +306,7 @@ impl ValueType {
         }
     }
 
-    fn named(&self) -> &ValueType {
+    pub(crate) fn named(&self) -> &ValueType {
         let mut at = self;
         while let ValueType::Named { value, .. } = at {
             at = value;

@@ -240,7 +240,7 @@ impl Values {
     }
 
     pub fn accepts(&self, value_type: &ValueType, id: ValueId) -> bool {
-        let value_type = named(value_type);
+        let value_type = value_type.named();
         let value = self.get(id);
         match value_type {
             ValueType::Named { .. } => unreachable!("named types are followed"),
@@ -302,13 +302,6 @@ impl Values {
             },
         }
     }
-}
-
-fn named(mut value_type: &ValueType) -> &ValueType {
-    while let ValueType::Named { value, .. } = value_type {
-        value_type = value;
-    }
-    value_type
 }
 
 fn number_text(written: &serde_json::Number) -> String {
