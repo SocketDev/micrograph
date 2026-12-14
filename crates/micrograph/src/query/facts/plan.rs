@@ -476,10 +476,11 @@ pub enum Plan {
 }
 
 pub struct Compiled {
-    pub plan: Plan,
-    pub params: Vec<String>,
-    pub slots: usize,
-    pub max_param_values: f64,
+    pub(crate) engine: u64,
+    pub(crate) plan: Plan,
+    pub(crate) params: Vec<String>,
+    pub(crate) slots: usize,
+    pub(crate) max_param_values: f64,
 }
 
 #[derive(Clone)]
@@ -511,7 +512,7 @@ fn positive(value: f64, what: &str, op: &str) -> Done<u32> {
     Ok(value as u32)
 }
 
-pub fn compile(catalog: &Catalog, query: &Query, limits: Limits) -> Done<Compiled> {
+pub fn compile(engine: u64, catalog: &Catalog, query: &Query, limits: Limits) -> Done<Compiled> {
     let mut compiler = Compiler {
         catalog,
         limits,
@@ -521,7 +522,11 @@ pub fn compile(catalog: &Catalog, query: &Query, limits: Limits) -> Done<Compile
         scopes: Vec::new(),
     };
     let plan = compiler.any(query, 1)?;
+    if let Plan::Paths(_) = plan {
+        return sort_error("Paths give an answer through a selector such as count or all".into());
+    }
     Ok(Compiled {
+        engine,
         plan,
         params: compiler.params,
         slots: compiler.slots,
@@ -565,34 +570,32 @@ impl Compiler<'_> {
     }
 
     fn any(&mut self, query: &Query, depth: usize) -> Done<Plan> {
-        match query {
-            Query::Paths { .. } => Ok(Plan::Paths(self.paths(query, depth)?)),
-            Query::Ref { name } => match self.lookup(name)? {
-                Scoped::Rows(..) => Ok(Plan::Rows(self.rows(query, depth)?)),
-                Scoped::Paths(..) => Ok(Plan::Paths(self.paths(query, depth)?)),
-            },
-            Query::Let { body, .. } => match self.any_kind(body)? {
-                Kind::Rows => Ok(Plan::Rows(self.rows(query, depth)?)),
-                Kind::Paths => Ok(Plan::Paths(self.paths(query, depth)?)),
-                Kind::Answer => Ok(Plan::Answer(self.answer(query, depth)?)),
-            },
-            _ => match self.any_kind(query)? {
-                Kind::Rows => Ok(Plan::Rows(self.rows(query, depth)?)),
-                Kind::Paths => Ok(Plan::Paths(self.paths(query, depth)?)),
-                Kind::Answer => Ok(Plan::Answer(self.answer(query, depth)?)),
-            },
+        match self.any_kind(query, &mut Vec::new())? {
+            Kind::Rows => Ok(Plan::Rows(self.rows(query, depth)?)),
+            Kind::Paths => Ok(Plan::Paths(self.paths(query, depth)?)),
+            Kind::Answer => Ok(Plan::Answer(self.answer(query, depth)?)),
         }
     }
 
-    // The kind a query gives, a `let` its body's and a `ref` its binding's.
-    fn any_kind(&self, query: &Query) -> Done<Kind> {
+    // The kind a query gives, a `let` its body's and a `ref` its binding's; `local` holds the
+    // lets entered on the way, which are not yet in scope.
+    fn any_kind<'q>(&self, query: &'q Query, local: &mut Vec<(&'q str, Kind)>) -> Done<Kind> {
         Ok(match query {
             Query::Paths { .. } => Kind::Paths,
-            Query::Ref { name } => match self.lookup(name)? {
-                Scoped::Rows(..) => Kind::Rows,
-                Scoped::Paths(..) => Kind::Paths,
+            Query::Ref { name } => match local.iter().rev().find(|(bound, _)| bound == name) {
+                Some(&(_, kind)) => kind,
+                None => match self.lookup(name)? {
+                    Scoped::Rows(..) => Kind::Rows,
+                    Scoped::Paths(..) => Kind::Paths,
+                },
             },
-            Query::Let { body, .. } => self.any_kind(body)?,
+            Query::Let { name, value, body } => {
+                let kind = self.any_kind(value, local)?;
+                local.push((name, kind));
+                let kind = self.any_kind(body, local);
+                local.pop();
+                kind?
+            }
             Query::IntroducedBy { by_package, .. } => match by_package {
                 Some(true) => Kind::Answer,
                 _ => Kind::Rows,
@@ -711,7 +714,13 @@ impl Compiler<'_> {
                 };
                 (sorts, names, node)
             }
-            Query::IntroducedBy { packages, .. } => {
+            Query::IntroducedBy {
+                packages,
+                by_package,
+            } => {
+                if *by_package == Some(true) {
+                    return sort_error("introducedBy byPackage gives an answer, not rows".into());
+                }
                 let domain = self.domain("introducedBy")?;
                 let packages = self.words(packages, "introducedBy", next)?;
                 let sources = &catalog.spec.predicates[domain.sources];
@@ -1172,7 +1181,7 @@ impl Compiler<'_> {
         }
         for test in tests {
             self.enter(depth)?;
-            let Some(at) = plan.vars.iter().position(|var| var.name == test.var) else {
+            let Some(at) = bound(&plan, &test.var) else {
                 return sort_error(format!("No pattern binds {}", test.var));
             };
             match &plan.vars[at].sort {
@@ -1193,7 +1202,7 @@ impl Compiler<'_> {
             plan.tests.push((at, TestPlan::Pred(test.test.clone())));
         }
         for name in select {
-            match plan.vars.iter().position(|var| &var.name == name) {
+            match bound(&plan, name) {
                 Some(at) => plan.select.push(at),
                 _ => return sort_error(format!("No pattern binds {name}")),
             }
@@ -1359,6 +1368,15 @@ impl Compiler<'_> {
     }
 }
 
+// Anonymous slots are variables too, named so no `?` name finds them.
+fn bound(plan: &MatchPlan, name: &str) -> Option<usize> {
+    match name.starts_with('?') {
+        true => plan.vars.iter().position(|var| var.name == name),
+        false => None,
+    }
+}
+
+#[derive(Clone, Copy)]
 enum Kind {
     Rows,
     Paths,

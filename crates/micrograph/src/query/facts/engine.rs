@@ -1,11 +1,12 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rustc_hash::FxHashSet;
 
-use crate::cache::{Cache, Ledger, Victims, locked};
+use crate::cache::{Cache, Ledger, Settler, Victims, locked};
 use crate::facts::Document;
 use crate::memory::Memory;
-use crate::query::engine::{ParamValue, Params};
+use crate::query::engine::{Params, check_params};
 use crate::query::facts::answer::{self, Answer};
 use crate::query::facts::ast::Query;
 use crate::query::facts::eval::Run;
@@ -18,7 +19,9 @@ use crate::query::model::{Model, Reverses};
 use crate::query::node::Limits;
 use crate::util::bytes::{HeapBytes, arc_bytes};
 use crate::util::hybrid::{Chunk, Chunks, HybridSet};
-use crate::work::{Done, Meter, Rule, Work, default_cache_limit, query_error};
+use crate::work::{Done, Meter, Rule, Ticket, Work, default_cache_limit, error, query_error};
+
+static ENGINES: AtomicU64 = AtomicU64::new(0);
 
 /// Queries over a document of facts.
 pub struct FactEngine {
@@ -33,6 +36,8 @@ pub struct FactEngine {
     chunks: Mutex<Chunks>,
     marks: Vec<u32>,
     ledger: Arc<Ledger>,
+    settler: Settler,
+    id: u64,
 }
 
 impl FactEngine {
@@ -44,15 +49,14 @@ impl FactEngine {
         marks: Option<&Query>,
     ) -> Done<FactEngine> {
         let bytes = document_bytes(&document);
-        let unlimited = Meter {
+        let meter = Meter {
             budget: f64::INFINITY,
             time_limit_ms: f64::INFINITY,
             memory_limit: f64::INFINITY,
             asked: std::time::Instant::now(),
         };
-        let mut work = Work::new("marks", &unlimited);
         let catalog = Catalog::new(spec, &document)?;
-        let space = Space::new(&document, &mut work)?;
+        let space = Space::new(&document, &mut Work::new("space", &meter))?;
         let reverses = catalog.walks.iter().map(|_| Arc::default()).collect();
         let mut engine = FactEngine {
             document,
@@ -66,6 +70,8 @@ impl FactEngine {
             chunks: Mutex::default(),
             marks: Vec::new(),
             ledger: Ledger::new(default_cache_limit(bytes), Memory::engine().clone()),
+            settler: Settler::default(),
+            id: ENGINES.fetch_add(1, Ordering::Relaxed),
         };
         if let Some(marks) = marks {
             let compiled = engine.compile(marks, crate::query::node::LIMITS)?;
@@ -78,9 +84,12 @@ impl FactEngine {
                     "The marks are one column of dependencies".into(),
                 );
             }
-            let params = Params::default();
-            let run = Run::new(&engine, &params, compiled.slots);
-            let marked = run.rows(rows, &mut work)?.column(0, &mut work)?;
+            let marked = {
+                let mut work = engine.work("marks", &meter);
+                let params = Params::default();
+                let run = Run::new(&engine, &params, compiled.slots);
+                run.rows(rows, &mut work)?.column(0, &mut work)?
+            };
             engine.marks = marked;
             engine.walks = Cache::default();
             engine.models = Cache::default();
@@ -104,39 +113,39 @@ impl FactEngine {
     }
 
     pub fn compile(&self, query: &Query, limits: Limits) -> Done<Compiled> {
-        compile(&self.catalog, query, limits)
+        compile(self.id, &self.catalog, query, limits)
     }
 
     /// Runs a compiled query to its answer, as JSON.
-    pub fn run(&self, compiled: &Compiled, params: &Params, work: &mut Work) -> Done<Answer> {
-        for name in &compiled.params {
-            match params.get(name) {
-                None => return query_error(Rule::Param, format!("No value for ${name}")),
-                Some(ParamValue::Many(values))
-                    if values.len() as f64 > compiled.max_param_values =>
-                {
-                    return query_error(
-                        Rule::Limit,
-                        format!(
-                            "${name} has more than {} values",
-                            crate::util::js::number(compiled.max_param_values)
-                        ),
-                    );
-                }
-                Some(_) => {}
-            }
+    pub fn run(&self, compiled: &Compiled, params: &Params, meter: &Meter) -> Done<Answer> {
+        if compiled.engine != self.id {
+            return error("The plan was compiled for another engine");
         }
-        let run = Run::new(self, params, compiled.slots);
-        answer::answer(&run, &compiled.plan, work)
+        self.settle();
+        let mut work = self.work("query", meter);
+        let outcome = meter
+            .checked()
+            .and_then(|()| check_params(params, &compiled.params, compiled.max_param_values))
+            .and_then(|()| {
+                let run = Run::new(self, params, compiled.slots);
+                answer::answer(&run, &compiled.plan, &mut work)
+            });
+        work.unpin();
+        self.settle();
+        outcome
     }
 
     /// Drops the entries no run uses that take the cache past its limit.
     pub fn settle(&self) {
+        self.settler.settle(|| self.settle_once());
+    }
+
+    fn settle_once(&self) {
         let mut held = FxHashSet::default();
         loop {
             let victims = self.ledger.victims_within(None, &held);
             if victims.is_empty() {
-                return;
+                break;
             }
             let victims = Victims::waiting(victims);
             self.indexes.evict(&victims);
@@ -147,7 +156,6 @@ impl FactEngine {
                 reverses.evict(&victims);
             }
             self.readings.evict(&victims);
-            locked(&self.chunks).prune();
             held.extend(
                 victims
                     .into_ids()
@@ -155,6 +163,7 @@ impl FactEngine {
                     .filter(|&id| self.ledger.alive(id)),
             );
         }
+        locked(&self.chunks).prune();
     }
 
     /// The facts of a predicate over `layout`, as an index built once.
@@ -234,12 +243,14 @@ impl FactEngine {
         work: &mut Work,
     ) -> Done<Model> {
         let lists = self.walk_lists(walk, work)?;
-        let base = self.models.get(work, &walk, |_, _| {
+        let load = |_: &mut Ticket, _: &mut Work| {
             Ok(Model::of_facts(
                 Arc::new(FactWalk::new(lists.clone(), None)),
                 &self.reverses[walk],
             ))
-        })?;
+        };
+        let hold = |model: &Arc<Model>, id| model.held_by(id);
+        let base = self.models.get_holding(work, &walk, load, hold)?;
         Ok(base.with_owners(Arc::new(FactWalk::new(lists, owners))))
     }
 

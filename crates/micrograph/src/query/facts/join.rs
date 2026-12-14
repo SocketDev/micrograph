@@ -146,10 +146,11 @@ pub fn matched(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Rows> {
         Some(var) == plan.select.last().copied()
             && last_selected + 1 == order.len()
             && checks[var].is_empty()
-            && matches!(
-                (providers.next(), providers.next()),
-                (Some(Access::Walk { .. } | Access::Closure { .. }), None)
-            )
+            && match (providers.next(), providers.next()) {
+                (Some(Access::Walk { source, node, .. }), None) => *node == var && *source != var,
+                (Some(Access::Closure { from, to, .. }), None) => from != to,
+                _ => false,
+            }
     });
     let mut join = Join {
         run,
@@ -181,6 +182,7 @@ pub fn matched(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Rows> {
     let width = plan.select.len();
     let Join { mut out, tails, .. } = join;
     if tail {
+        debug_assert_eq!(out.len(), tails.len() * (width - 1));
         let (data, tails) = sort_tails(width, out, tails, work)?;
         return Ok(Rows {
             width,

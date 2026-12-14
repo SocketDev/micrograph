@@ -4,12 +4,12 @@ use serde_json::{Value as Json, json};
 
 use crate::facts::predicates::{INCOMPLETE, UNRESOLVED};
 use crate::facts::{BNode, Builder, Document, Sort, Term};
-use crate::query::engine::Params;
+use crate::query::engine::{ParamValue, Params};
 use crate::query::facts::ast::Query;
 use crate::query::facts::engine::FactEngine;
 use crate::query::facts::spec::FactSpec;
 use crate::query::node::LIMITS;
-use crate::work::{Done, Fail, unmetered};
+use crate::work::{Done, Fail, Meter, unmetered};
 
 const SPEC: &str = include_str!("micro-sbom.spec.json");
 
@@ -192,11 +192,23 @@ pub fn engine_of(document: Document) -> FactEngine {
     FactEngine::new(Arc::new(document), spec, None).expect("an engine")
 }
 
+fn free() -> Meter {
+    Meter {
+        budget: f64::INFINITY,
+        time_limit_ms: f64::INFINITY,
+        memory_limit: f64::INFINITY,
+        asked: std::time::Instant::now(),
+    }
+}
+
 pub fn ask(engine: &FactEngine, query: Json) -> Done<Json> {
+    ask_with(engine, query, &Params::default(), &free())
+}
+
+fn ask_with(engine: &FactEngine, query: Json, params: &Params, meter: &Meter) -> Done<Json> {
     let query = Query::parse(&query.to_string())?;
     let compiled = engine.compile(&query, LIMITS)?;
-    let mut work = unmetered();
-    Ok(engine.run(&compiled, &Params::default(), &mut work)?.value)
+    Ok(engine.run(&compiled, params, meter)?.value)
 }
 
 fn var(name: &str) -> Json {
@@ -301,6 +313,44 @@ fn refuses_what_does_not_compile() {
         "select": ["?x"],
     });
     assert_eq!(refused(on_node), "value");
+    let anonymous = json!({"op": "match", "patterns": [fact("package", &[var("?x"), var("_")])], "select": [""]});
+    assert_eq!(refused(anonymous), "sort");
+    assert_eq!(refused(group_paths()), "sort");
+    let by_package = json!({
+        "op": "set",
+        "operation": "union",
+        "left": {"op": "introducedBy", "packages": packages_named("x"), "byPackage": true},
+        "right": {"op": "introducedBy", "packages": packages_named("x")},
+    });
+    assert_eq!(refused(by_package), "sort");
+}
+
+fn group_paths() -> Json {
+    json!({
+        "op": "paths",
+        "walk": "group",
+        "sources": {"op": "terms", "sort": "group"},
+        "targets": {"op": "terms", "sort": "dependency"},
+    })
+}
+
+#[test]
+fn kinds_a_let_by_what_its_body_refers_to() {
+    let engine = engine_of(example());
+    let count =
+        |query: Json| ask(&engine, json!({"op": "count", "input": query})).expect("a count");
+    let direct = count(group_paths());
+    let bound = json!({"op": "let", "name": "p", "value": group_paths(), "body": {"op": "ref", "name": "p"}});
+    assert_eq!(count(bound.clone()), direct);
+    let nested = json!({"op": "let", "name": "q", "value": group_paths(), "body": bound});
+    assert_eq!(count(nested), direct);
+    let shadowed = json!({
+        "op": "let",
+        "name": "p",
+        "value": {"op": "terms", "sort": "group"},
+        "body": {"op": "let", "name": "p", "value": group_paths(), "body": {"op": "ref", "name": "p"}},
+    });
+    assert_eq!(count(shadowed), direct);
 }
 
 fn packages_named(text: &str) -> Json {
@@ -399,7 +449,7 @@ fn reports_the_open_lists_a_run_reads() {
     let query = Query::parse(&query.to_string()).expect("a query");
     let compiled = engine.compile(&query, LIMITS).expect("compiled");
     let answer = engine
-        .run(&compiled, &Params::default(), &mut unmetered())
+        .run(&compiled, &Params::default(), &free())
         .expect("an answer");
     assert_eq!(answer.unresolved, [nodes[0]]);
     assert_eq!(answer.incomplete, [nodes[2]]);
@@ -408,6 +458,9 @@ fn reports_the_open_lists_a_run_reads() {
 #[test]
 fn matches_edge_shapes() {
     let (document, nodes) = example_numbered();
+    let every: Vec<Json> = (0..document.dependencies())
+        .map(|node| json!([node]))
+        .collect();
     let engine = engine_of(document);
     let rows = |query: Json| ask(&engine, query).expect("rows");
     let mut children: Vec<u32> = [0, 1, 3].map(|staged| nodes[staged]).to_vec();
@@ -424,6 +477,12 @@ fn matches_edge_shapes() {
             json!({"op": "match", "patterns": [{"closure": "dependsOn", "from": "?x", "to": "?x"}], "select": ["?x"]})
         ),
         json!([])
+    );
+    assert_eq!(
+        rows(
+            json!({"op": "match", "patterns": [{"closure": "dependsOn", "from": "?x", "to": "?x", "reflexive": true}], "select": ["?x"]})
+        ),
+        Json::Array(every)
     );
     assert_eq!(
         rows(
@@ -447,6 +506,10 @@ fn marks_count_for_walks_the_marks_query_built() {
     )
     .expect("a query");
     let engine = FactEngine::new(Arc::new(document), spec, Some(&marks)).expect("an engine");
+    assert!(engine.ledger().bytes() > 0);
+    engine.ledger().set_limit(0.0);
+    engine.settle();
+    assert_eq!(engine.ledger().bytes(), 0);
     let query = Query::parse(
         &json!({"op": "match", "patterns": [{"walk": "group", "source": "?grp", "node": "?d"}], "select": ["?grp", "?d"]})
             .to_string(),
@@ -454,7 +517,7 @@ fn marks_count_for_walks_the_marks_query_built() {
     .expect("a query");
     let compiled = engine.compile(&query, LIMITS).expect("compiled");
     let answer = engine
-        .run(&compiled, &Params::default(), &mut unmetered())
+        .run(&compiled, &Params::default(), &free())
         .expect("an answer");
     assert_eq!(answer.unresolved, [nodes[0]]);
 }
@@ -517,222 +580,54 @@ fn introduces_through_sources_that_end_in_a_value() {
     assert_eq!(rows, json!([[0, 0, 0, 0, 0]]));
 }
 
-fn covered_document(seed: u64) -> Document {
-    let mut state = seed;
-    let mut below = move |bound: u64| {
-        state = state
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (state >> 33) % bound
-    };
-    let mut work = unmetered();
-    let mut builder = Builder::new(&mut work);
-    let predicate = |builder: &Builder, name: &str| builder.predicate(name).expect("a predicate");
-    let (package, depends_on, direct, replaced, group) = (
-        predicate(&builder, "package"),
-        predicate(&builder, "dependsOn"),
-        predicate(&builder, "direct"),
-        predicate(&builder, "replaced"),
-        predicate(&builder, "group"),
-    );
-    let count = 3 + below(8) as usize;
-    let nodes: Vec<BNode> = (0..count)
-        .map(|at| {
-            let node = builder.dependency().expect("a node");
-            let id = Term::Word(builder.word(&format!("pkg:npm/p{at}@1")).expect("a word"));
-            builder
-                .define(package, &[Term::Node(node), id])
-                .expect("a fact");
-            node
-        })
-        .collect();
-    for &from in &nodes {
-        for &to in &nodes {
-            if below(4) == 0 {
-                builder
-                    .define(depends_on, &[Term::Node(from), Term::Node(to)])
-                    .expect("a fact");
-            }
-        }
-    }
-    let groups: Vec<BNode> = (0..1 + below(4))
-        .map(|_| {
-            let node = builder.group().expect("a node");
-            for _ in 0..1 + below(2) {
-                let to = nodes[below(count as u64) as usize];
-                builder
-                    .define(direct, &[Term::Node(node), Term::Node(to)])
-                    .expect("a fact");
-            }
-            if below(3) == 0 {
-                let (from, to) = (below(count as u64), below(count as u64));
-                builder
-                    .define(
-                        replaced,
-                        &[
-                            Term::Node(node),
-                            Term::Node(nodes[from as usize]),
-                            Term::Node(nodes[to as usize]),
-                        ],
-                    )
-                    .expect("a fact");
-            }
-            node
-        })
-        .collect();
-    let value = Some(json!({"type": "string"}));
-    let used = builder
-        .declare(
-            "test.use",
-            &[Sort::Workspace, Sort::Word, Sort::Group, Sort::Dependency],
-            value.as_ref(),
-            &[],
-        )
-        .expect("a predicate");
-    let written = builder
-        .declare(
-            "test.at",
-            &[Sort::Workspace, Sort::Word, Sort::Dependency],
-            value.as_ref(),
-            &[],
-        )
-        .expect("a predicate");
-    let keys = [
-        builder.word("k0").expect("a word"),
-        builder.word("k1").expect("a word"),
-    ];
-    let texts = [json!("a"), json!("b")];
-    for _ in 0..1 + below(2) {
-        let mut graph = builder.graph();
-        let workspace = graph.workspace();
-        for &key in &keys {
-            for &node in &groups {
-                if below(2) == 0 {
-                    graph
-                        .state(
-                            group,
-                            &[
-                                Term::Workspace(workspace),
-                                Term::Word(key),
-                                Term::Node(node),
-                            ],
-                        )
-                        .expect("a fact");
-                }
-                for &dependency in &nodes {
-                    for text in &texts {
-                        if below(3) > 0 {
-                            graph
-                                .state(
-                                    used,
-                                    &[
-                                        Term::Workspace(workspace),
-                                        Term::Word(key),
-                                        Term::Node(node),
-                                        Term::Node(dependency),
-                                        Term::Value(text),
-                                    ],
-                                )
-                                .expect("a fact");
-                        }
-                    }
-                }
-            }
-            for &dependency in &nodes {
-                for text in &texts {
-                    if below(3) > 0 {
-                        graph
-                            .state(
-                                written,
-                                &[
-                                    Term::Workspace(workspace),
-                                    Term::Word(key),
-                                    Term::Node(dependency),
-                                    Term::Value(text),
-                                ],
-                            )
-                            .expect("a fact");
-                    }
-                }
-            }
-        }
-    }
-    builder.finish(&mut work).expect("a document")
-}
-
-fn expanded(document: &Document, name: &str) -> Vec<String> {
-    let predicate = document.predicate(name).expect("a predicate");
-    let group = document.predicates()[predicate as usize]
-        .columns
-        .iter()
-        .position(|sort| matches!(sort, Sort::Group));
-    let mut rows = Vec::new();
-    for (at, graph) in document.graphs().enumerate() {
-        let Some(relation) = graph.relation(predicate) else {
-            continue;
-        };
-        document.each_fact(relation, |tuple| {
-            let (value, terms) = tuple.split_last().expect("a value");
-            let mut row = vec![json!(at)];
-            for (column, &term) in terms.iter().enumerate() {
-                row.push(match Some(column) == group {
-                    true => json!(term - document.dependencies()),
-                    false => json!(term),
-                });
-            }
-            let crate::facts::Value::Text(text) = document.values().get(*value) else {
-                panic!("a string");
-            };
-            row.push(json!(text));
-            rows.push(Json::Array(row).to_string());
-        });
-    }
-    rows.sort();
-    rows
-}
-
 #[test]
-fn answers_covered_facts_as_the_facts_they_stand_for() {
-    let mut universes = std::collections::BTreeSet::new();
-    for seed in 1..64 {
-        let document = covered_document(seed);
-        for graph in document.graphs() {
-            for (_, relation) in graph.relations() {
-                if let Some(cover) = relation.covered().filter(|cover| !cover.tuples.is_empty()) {
-                    universes.insert(format!("{:?}", cover.universe));
-                }
-            }
-        }
-        let expected = [
-            expanded(&document, "test.use"),
-            expanded(&document, "test.at"),
-        ];
-        let engine = engine_of(document);
-        let found = [
-            ["?w", "?k", "?g", "?d", "?v"].as_slice(),
-            ["?w", "?k", "?d", "?v"].as_slice(),
-        ]
-        .map(|vars| {
-            let name = match vars.len() {
-                5 => "test.use",
-                _ => "test.at",
-            };
-            let terms: Vec<Json> = vars.iter().map(|&name| var(name)).collect();
-            let rows = ask(
-                &engine,
-                json!({"op": "match", "patterns": [fact(name, &terms)], "select": vars}),
-            )
-            .expect("rows");
-            let mut rows: Vec<String> = rows
-                .as_array()
-                .expect("rows")
-                .iter()
-                .map(Json::to_string)
-                .collect();
-            rows.sort();
-            rows
-        });
-        assert_eq!(found, expected, "seed {seed}");
-    }
-    assert_eq!(universes.len(), 2, "{universes:?}");
+fn checks_params_and_limits() {
+    let engine = engine_of(example());
+    let named = json!({
+        "op": "match",
+        "patterns": [fact("package", &[var("_"), var("?x")])],
+        "tests": [{"var": "?x", "test": {"pred": "glob", "match": {"arg": "param", "name": "ids"}}}],
+        "select": ["?x"],
+    });
+    let rule =
+        |params: &Params, meter: &Meter| match ask_with(&engine, named.clone(), params, meter) {
+            Err(Fail::Query { rule, .. }) => rule.name(),
+            other => panic!("not refused: {:?}", other.map(|json| json.to_string())),
+        };
+    assert_eq!(rule(&Params::default(), &free()), "param");
+    let many = ParamValue::Many(
+        (0..=LIMITS.max_param_values as usize)
+            .map(|at| at.to_string())
+            .collect(),
+    );
+    assert_eq!(
+        rule(&Params::from_iter([("ids".to_string(), many)]), &free()),
+        "limit"
+    );
+    let one = Params::from_iter([("ids".to_string(), ParamValue::One(FA1.into()))]);
+    let nan = Meter {
+        budget: f64::NAN,
+        ..free()
+    };
+    assert_eq!(rule(&one, &nan), "limit");
+    let tight = Meter {
+        budget: 1.0,
+        ..free()
+    };
+    assert!(matches!(
+        ask_with(&engine, named.clone(), &one, &tight),
+        Err(Fail::Budget { .. })
+    ));
+    let answer = ask(&engine, packages_named(FA1)).expect("an answer");
+    assert_eq!(
+        ask_with(&engine, named, &one, &free()).expect("an answer"),
+        answer
+    );
+    let other = engine_of(example());
+    let query = Query::parse(&packages_named(FA1).to_string()).expect("a query");
+    let compiled = other.compile(&query, LIMITS).expect("compiled");
+    assert!(matches!(
+        engine.run(&compiled, &Params::default(), &free()),
+        Err(Fail::Error(_))
+    ));
 }

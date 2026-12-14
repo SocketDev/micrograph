@@ -22,7 +22,7 @@ pub fn answer(run: &Run, plan: &Plan, work: &mut Work) -> Done<Answer> {
             let rows = run.rows(plan, work)?;
             rows_json(run, &plan.sorts, &rows, work)?
         }
-        Plan::Paths(_) => json!({"paths": true}),
+        Plan::Paths(_) => unreachable!("compile refuses paths as an answer"),
         Plan::Answer(plan) => paths::answer(run, plan, work)?,
     };
     let (unresolved, incomplete) = run.caveat();
