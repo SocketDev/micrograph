@@ -1,3 +1,4 @@
+pub mod bridge;
 mod build;
 mod cache;
 pub mod facts;
@@ -63,4 +64,4 @@ pub use util::js::{number as js_number, read_optional_number};
 pub use util::lists::starts_cover;
 #[cfg(feature = "measure")]
 pub use work::audit;
-pub use work::{Budget, Done, Fail, Meter, Rule, Stats};
+pub use work::{Budget, Done, Fail, Meter, Rule, Stats, Work};

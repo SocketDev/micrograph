@@ -238,6 +238,33 @@ fn sorts_and_value_types_are_checked() {
 }
 
 #[test]
+fn a_natural_term_is_exact_and_only_natural() {
+    let mut builder = Builder::new(&mut unmetered());
+    let declare = |builder: &mut Builder, name: &str, value_type| {
+        builder
+            .declare(name, &[Sort::Workspace], Some(&value_type), &[])
+            .unwrap()
+    };
+    let count = declare(&mut builder, "test.count", json!({"type": "natural"}));
+    let note = declare(&mut builder, "test.note", json!({"type": "json"}));
+    let mut graph = builder.graph();
+    let workspace = graph.workspace();
+    let huge = u128::MAX;
+    graph
+        .state(count, &[Term::Workspace(workspace), Term::Natural(huge)])
+        .unwrap();
+    assert!(
+        graph
+            .state(note, &[Term::Workspace(workspace), Term::Natural(1)])
+            .is_err()
+    );
+    let document = builder.finish(&mut unmetered()).unwrap();
+    let relation = document.graph(0).relation(count).unwrap();
+    let value = relation.stated().column(1).get(0);
+    assert_eq!(document.values().canonical(value), huge.to_string());
+}
+
+#[test]
 fn values_are_exact_and_canonical() {
     let mut builder = Builder::new(&mut unmetered());
     let note = builder

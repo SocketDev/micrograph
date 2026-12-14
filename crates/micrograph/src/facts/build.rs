@@ -39,6 +39,8 @@ pub enum Term<'a> {
     Node(BNode),
     Workspace(u32),
     Value(&'a serde_json::Value),
+    /// An exact natural, for a `natural` column.
+    Natural(u128),
     /// A value of another document, as it is there.
     Stored(&'a Document, ValueId),
     /// A value of other values, as it is there.
@@ -353,6 +355,11 @@ impl Builder {
                 (Sort::Value(value_type), Term::Value(json)) => {
                     let value = self.values.json(json);
                     Some(self.typed(value_type, value, predicate, column)?)
+                }
+                (Sort::Value(value_type), Term::Natural(natural))
+                    if matches!(value_type.named(), ValueType::Natural) =>
+                {
+                    Some(self.values.number(&natural.to_string()))
                 }
                 (Sort::Value(value_type), Term::Stored(document, value)) => {
                     let value = self.values.copy(document.values(), *value);
