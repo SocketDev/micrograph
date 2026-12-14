@@ -615,3 +615,58 @@ fn cuts_one_workspace_and_leaves_another_sharing_its_nodes() {
     );
     assert_eq!((cut.dropped, cut.ambiguous), (1, 0));
 }
+
+fn defined_text(doc: &Document) -> String {
+    written(doc)
+        .lines()
+        .take_while(|line| !line.starts_with("graph "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn graph_facts(doc: &Document, at: usize) -> Vec<String> {
+    let text = written(doc);
+    let mut graphs = text.split("\ngraph ").skip(1);
+    let graph = graphs.nth(at).expect("a graph");
+    graph.lines().skip(1).map(str::to_string).collect()
+}
+
+// Composing a cut with its document gives the document back where the cut
+// states nothing the document does not: its facts are then the document's
+// less the removed part.
+fn composes_back(doc: &Document, cut: &Document) -> bool {
+    let composed = crate::facts::compose(&[doc, cut], &mut unmetered()).expect("composed");
+    if defined_text(&composed) != defined_text(doc) {
+        return false;
+    }
+    let graphs = composed.graphs().len();
+    let all: Vec<Vec<String>> = (0..graphs).map(|at| graph_facts(&composed, at)).collect();
+    let within = |small: &[String], large: &[String]| small.iter().all(|fact| large.contains(fact));
+    match all.as_slice() {
+        [one] => *one == graph_facts(doc, 0),
+        [x, y] => within(x, y) || within(y, x),
+        _ => false,
+    }
+}
+
+#[test]
+fn composes_a_cut_of_an_unreached_dependency_back() {
+    let mut facts = Facts::new();
+    let a = facts.package("a");
+    let b = facts.package("b");
+    let main = facts.group("main", &[a], &[]);
+    facts.member("app", &[main]);
+    facts.state("unreached", &[Stated::Node(b)]);
+    let doc = facts.finish();
+    assert_eq!(breaks(&doc), Vec::new());
+    let cut = cut_out(&doc, &["b"]);
+    assert!(composes_back(&doc, &cut.document));
+    let nothing = cut_out(&doc, &[]);
+    assert!(composes_back(&doc, &nothing.document));
+}
+
+#[test]
+fn composes_no_cut_back_that_changes_what_a_kept_dependency_brings_in() {
+    let cut = cut_out(&chain(), &["b"]);
+    assert!(!composes_back(&chain(), &cut.document));
+}
