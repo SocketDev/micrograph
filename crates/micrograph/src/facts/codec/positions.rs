@@ -174,12 +174,20 @@ impl<R: Rows> Universes<R> {
         }
         alone.sort_unstable();
         alone.dedup();
+        let held = self.held();
+        let ticket = &mut self.ticket;
         let mut walk = |reach: &mut Reach<R>,
                         starts: &[NodeId],
                         replaced: Range<usize>,
                         found: &mut Vec<NodeId>| {
             let first = found.len();
-            let walked = reach.walk(starts, replaced, usize::MAX, found, |rows| work.steps(rows));
+            let step = |rows: usize, nodes: usize| {
+                work.steps(rows)?;
+                // `found` and the walk's stack each hold at most this many.
+                let bytes = held + 2 * size_of::<u32>() * (nodes + rows);
+                ticket.resize(bytes.max(ticket.bytes()))
+            };
+            let walked = reach.walk(starts, replaced, usize::MAX, found, step);
             reach.forget(&found[first..]);
             walked
         };
@@ -191,8 +199,10 @@ impl<R: Rows> Universes<R> {
         walk(&mut self.reach, &starts, 0..0, &mut found)?;
         found.sort_unstable_by_key(|&node| rank(&self.ranks, node));
         found.dedup();
+        self.charge(2 * size_of::<u32>() * found.len())?;
+        let found: Rc<[u32]> = found.into();
         self.charge(size_of::<u32>() * found.len())?;
-        Ok(found.into())
+        Ok(found)
     }
 
     fn held(&self) -> usize {

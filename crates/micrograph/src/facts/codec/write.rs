@@ -739,6 +739,7 @@ fn write_numbers_of(
         if within.is_none() || !tuple.iter().copied().eq(leading.clone()) {
             tuple.clear();
             tuple.extend(leading);
+            drop(within.take());
             within = Some(universes.of(universe, &tuple, work)?);
         }
         let Ok(position) = within

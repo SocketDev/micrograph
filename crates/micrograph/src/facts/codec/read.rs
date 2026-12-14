@@ -763,7 +763,8 @@ impl Tables<'_> {
             }
             _ => None,
         };
-        let mut rows = Vec::with_capacity(count * sorts.len());
+        let cells = count.checked_mul(sorts.len());
+        let mut rows = held(self.ticket, cells.unwrap_or(usize::MAX))?;
         for tuple in 0..count {
             let start = rows.len();
             for (column, sort) in sorts.iter().enumerate() {

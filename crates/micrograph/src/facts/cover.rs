@@ -90,7 +90,7 @@ impl<R: Rows> Reach<R> {
         let starts: Vec<NodeId> = self.direct_of(group).collect();
         let mut found = Vec::new();
         let replaced = self.replaced.rows_of(group);
-        let Ok(within) = self.walk(&starts, replaced, most, &mut found, |_| {
+        let Ok(within) = self.walk(&starts, replaced, most, &mut found, |_, _| {
             Ok::<(), Infallible>(())
         });
         self.forget(&found);
@@ -103,14 +103,15 @@ impl<R: Rows> Reach<R> {
 
     /// Adds to `found` what `starts` reach, read with the replacements in
     /// rows `replaced`, past what is already seen; false once past `most`.
-    /// `step` is told the rows each node it leaves from costs.
+    /// `step` is told the rows each node it leaves from costs, and how many
+    /// nodes `found` holds, before it adds what those rows reach.
     pub fn walk<E>(
         &mut self,
         starts: &[NodeId],
         replaced: Range<usize>,
         most: usize,
         found: &mut Vec<NodeId>,
-        mut step: impl FnMut(usize) -> Result<(), E>,
+        mut step: impl FnMut(usize, usize) -> Result<(), E>,
     ) -> Result<bool, E> {
         let first = found.len();
         let mut stack = Vec::new();
@@ -143,7 +144,7 @@ impl<R: Rows> Reach<R> {
                 Some(&[start, end]) => start as usize..end as usize,
                 _ => self.depends_on.rows_of(node),
             };
-            step(1 + children.len())?;
+            step(1 + children.len(), found.len())?;
             for at in children {
                 push(self.depends_on.at(1, at), found, &mut stack);
             }
