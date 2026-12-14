@@ -117,28 +117,41 @@ fn natural_of<W>(value: &Json) -> Done<Of<'_, W>> {
     }
 }
 
-fn holds_natural(value_type: &ValueType) -> bool {
+// From 2^53 to 1e21 JSON writes a whole binary64 in digits that need not be
+// its integer; from 1e21 it writes an exponent, read as that binary64.
+fn integer(number: &serde_json::Number) -> Option<i128> {
+    const EXACT: f64 = 9_007_199_254_740_992.0;
+    if number.as_u64().is_some() || number.as_i64().is_some() {
+        return None;
+    }
+    let whole = number.as_f64()?;
+    let digits = whole.fract() == 0.0 && (EXACT..1e21).contains(&whole.abs());
+    digits.then_some(whole as i128)
+}
+
+fn holds_number(value_type: &ValueType) -> bool {
     match value_type.named() {
-        ValueType::Natural => true,
+        ValueType::Natural | ValueType::Json => true,
         ValueType::Union(alternatives) => alternatives
             .iter()
-            .any(|(_, alternative)| deeper(|| holds_natural(alternative))),
-        ValueType::List { items, .. } => deeper(|| holds_natural(items)),
-        ValueType::Map { values, .. } => deeper(|| holds_natural(values)),
+            .any(|(_, alternative)| deeper(|| holds_number(alternative))),
+        ValueType::List { items, .. } => deeper(|| holds_number(items)),
+        ValueType::Map { values, .. } => deeper(|| holds_number(values)),
         ValueType::Object { properties, .. } => properties
             .iter()
-            .any(|(_, property)| deeper(|| holds_natural(property))),
+            .any(|(_, property)| deeper(|| holds_number(property))),
         _ => false,
     }
 }
 
 // A JSON value writes a whole binary64 as its shortest text, which is not
-// its integer, so a value that may have one at a natural position is held exact.
+// always its integer, so a value that may hold one is held exact.
 fn inexact(value_type: &ValueType, value: &Json) -> bool {
     match (value_type.named(), value) {
         (ValueType::Natural, Json::Number(number)) => {
             number.as_u64().is_none() && whole(number).is_some()
         }
+        (ValueType::Json, _) => inexact_json(value),
         (ValueType::Union(alternatives), _) => any_inexact(
             alternatives
                 .iter()
@@ -163,6 +176,41 @@ fn any_inexact<'v>(mut within: impl Iterator<Item = (&'v ValueType, &'v Json)>) 
     within.any(|(value_type, value)| deeper(|| inexact(value_type, value)))
 }
 
+fn inexact_json(value: &Json) -> bool {
+    match value {
+        Json::Number(number) => integer(number).is_some(),
+        Json::Array(list) => list.iter().any(|item| deeper(|| inexact_json(item))),
+        Json::Object(members) => members
+            .values()
+            .any(|member| deeper(|| inexact_json(member))),
+        _ => false,
+    }
+}
+
+fn exact_json(value: &Json, values: &mut Values) -> ValueId {
+    match value {
+        Json::Number(number) => match integer(number) {
+            Some(integer) => values.number(&integer.to_string()),
+            None => values.json(value),
+        },
+        Json::Array(list) => {
+            let items: Vec<ValueId> = list
+                .iter()
+                .map(|item| deeper(|| exact_json(item, values)))
+                .collect();
+            values.list(&items)
+        }
+        Json::Object(members) => {
+            let members = members
+                .iter()
+                .map(|(name, member)| (name.as_str(), deeper(|| exact_json(member, values))))
+                .collect();
+            values.object(members)
+        }
+        _ => values.json(value),
+    }
+}
+
 // A union's value is at the first alternative that accepts it.
 fn exact(value_type: &ValueType, value: &Json, values: &mut Values) -> ValueId {
     match (value_type.named(), value) {
@@ -170,6 +218,7 @@ fn exact(value_type: &ValueType, value: &Json, values: &mut Values) -> ValueId {
             Some(natural) => values.number(&natural.to_string()),
             None => values.json(value),
         },
+        (ValueType::Json, _) => exact_json(value, values),
         (ValueType::Union(alternatives), _) => alternatives
             .iter()
             .find_map(|(_, alternative)| {
@@ -749,7 +798,7 @@ impl<'a, S: Sink> Mapping<'a, S> {
                 Some(Sort::Value(value_type)) => Some(Arc::clone(value_type)),
                 _ => None,
             };
-            let natural_within = value_type.as_deref().is_some_and(holds_natural);
+            let numbered = value_type.as_deref().is_some_and(holds_number);
             let mut known = Vec::new();
             let mut placed: Option<Placed<'static, S::Word>> = None;
             overlaid
@@ -769,7 +818,7 @@ impl<'a, S: Sink> Mapping<'a, S> {
                     };
                     terms[len] = match value_type.as_deref().map(ValueType::named) {
                         Some(ValueType::Natural) => natural_of(value)?,
-                        Some(value_type) if natural_within && inexact(value_type, value) => {
+                        Some(value_type) if numbered && inexact(value_type, value) => {
                             let values = held.insert(Values::default());
                             let exact = exact(value_type, value, values);
                             Of::Held(values, exact)

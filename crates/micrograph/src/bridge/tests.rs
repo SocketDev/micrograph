@@ -1449,7 +1449,7 @@ fn naturals_within_values_bridge_exactly() {
         (
             serde_json::json!({"type": "object", "properties": {"at": {"type": "natural"}, "as": {"type": "json"}}, "required": []}),
             serde_json::json!({"at": big, "as": big}),
-            r#"{"as":1152921504606847000,"at":1152921504606846976}"#,
+            r#"{"as":1152921504606846976,"at":1152921504606846976}"#,
         ),
         (
             serde_json::json!({"type": "union", "alternatives": {"n": {"type": "natural"}, "z": {"type": "null"}}}),
@@ -1464,18 +1464,33 @@ fn naturals_within_values_bridge_exactly() {
         (
             serde_json::json!({"type": "union", "alternatives": {"a": {"type": "json"}, "n": {"type": "natural"}}}),
             big.clone(),
-            "1152921504606847000",
+            "1152921504606846976",
         ),
         (
             serde_json::json!({"type": "union", "alternatives": {"a": {"type": "list", "items": {"type": "json"}}, "b": {"type": "list", "items": {"type": "natural"}}}}),
             serde_json::json!([big, 1e40]),
-            "[1152921504606847000,1e+40]",
+            "[1152921504606846976,1e+40]",
         ),
     ];
     for (value_type, value, exact) in cases {
         let stated = stated_values(value_type, vec![value]).expect("naturals bridge");
         assert_eq!(stated, BTreeSet::from([exact.to_string()]));
     }
+    let json = stated_values(
+        serde_json::json!({"type": "json"}),
+        vec![
+            binary64(2f64.powi(60)),
+            serde_json::json!({"a": [binary64(-(2f64.powi(60))), 1e21, 0.5, 7]}),
+        ],
+    )
+    .expect("json values bridge");
+    assert_eq!(
+        json,
+        BTreeSet::from([
+            "1152921504606846976".to_string(),
+            r#"{"a":[-1152921504606846976,1e+21,0.5,7]}"#.to_string(),
+        ])
+    );
     let refusal = stated_values(
         serde_json::json!({"type": "list", "items": {"type": "natural"}}),
         vec![Json::Array(vec![binary64(2f64.powi(128))])],
