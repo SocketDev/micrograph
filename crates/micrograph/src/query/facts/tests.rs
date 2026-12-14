@@ -3,7 +3,7 @@ use std::sync::Arc;
 use serde_json::{Value as Json, json};
 
 use crate::facts::predicates::{INCOMPLETE, UNRESOLVED};
-use crate::facts::{BNode, Builder, Document, Place, Predicate, Sort, Term};
+use crate::facts::{BNode, Builder, Document, Place, Predicate, Sort, Term, Union};
 use crate::memory::Memory;
 use crate::query::engine::{Failure, ParamValue, Params};
 use crate::query::facts::ast::Query;
@@ -1254,6 +1254,352 @@ fn joins_and_tests_any_value_column() {
         FactSpec::compile(&written.to_string()),
         Err(Fail::Query { message, .. }) if message.contains("term column after a value column")
     ));
+}
+
+#[test]
+fn reads_any_union_of_term_sorts() {
+    let mut work = unmetered();
+    let mut builder = Builder::new(&mut work);
+    let union = |sorts: &[Sort]| Sort::Union(Union::of(sorts).expect("a union"));
+    let tag = builder
+        .declare_sorts(
+            "example.tag",
+            vec![union(&[Sort::Word, Sort::Group]), Sort::Word],
+        )
+        .expect("a predicate");
+    let link = builder
+        .declare_sorts("example.link", vec![union(&[Sort::Word, Sort::Group]); 2])
+        .expect("a predicate");
+    let at = builder
+        .declare_sorts(
+            "example.at",
+            vec![union(&[Sort::Dependency, Sort::Workspace]), Sort::Word],
+        )
+        .expect("a predicate");
+    let (name, package, member) = (
+        builder.predicate("name").expect("a predicate"),
+        builder.predicate("package").expect("a predicate"),
+        builder.predicate("member").expect("a predicate"),
+    );
+    let mut intern = |text: &str| builder.word(text).expect("a word");
+    let [a, x, y, w, main] = ["a", "x", "y", "w", "main"].map(&mut intern);
+    let keys = ["k0", "k1", "k2"].map(&mut intern);
+    let dependency = builder.dependency().expect("a node");
+    let groups = [
+        builder.group().expect("a node"),
+        builder.group().expect("a node"),
+    ];
+    builder
+        .define(name, &[Term::Node(groups[1]), Term::Word(main)])
+        .expect("a fact");
+    builder
+        .define(package, &[Term::Node(dependency), Term::Word(a)])
+        .expect("a fact");
+    let mut stated = Vec::new();
+    for (graph, key) in keys.into_iter().enumerate() {
+        let mut facts = builder.graph();
+        let workspaces = [facts.workspace(), facts.workspace()];
+        let ws = workspaces[graph % 2];
+        facts
+            .state(member, &[Term::Workspace(ws), Term::Word(key)])
+            .expect("a fact");
+        facts
+            .state(at, &[Term::Workspace(ws), Term::Word(w)])
+            .expect("a fact");
+        if graph == 0 {
+            facts
+                .state(at, &[Term::Node(dependency), Term::Word(w)])
+                .expect("a fact");
+            for (from, to) in [
+                (Term::Word(a), Term::Node(groups[1])),
+                (Term::Node(groups[1]), Term::Word(x)),
+            ] {
+                facts.state(link, &[from, to]).expect("a fact");
+            }
+            for (term, label) in [
+                (Term::Word(a), x),
+                (Term::Node(groups[1]), x),
+                (Term::Node(groups[0]), y),
+            ] {
+                facts
+                    .state(tag, &[term, Term::Word(label)])
+                    .expect("a fact");
+            }
+        }
+        stated.push((graph, ws));
+    }
+    let (document, numbering) = builder.finish_numbered(&mut work).expect("a document");
+    let [word_a, word_x, word_main] =
+        ["a", "x", "main"].map(|text| document.words().find(text).expect("a word"));
+    let dependencies = document.dependencies();
+    let group = |at: usize| numbering.nodes[at + 1].expect("numbered") - dependencies;
+    let d = numbering.nodes[0].expect("numbered");
+    let graph_of = |graph: usize| numbering.graphs[graph].expect("numbered") as usize;
+    let mut starts = vec![0];
+    for graph in document.graphs() {
+        starts.push(starts.last().copied().unwrap_or(0) + graph.workspaces());
+    }
+    let declarations = json!([
+        ["example.tag", {"context": [["word", "group"], "word"]}],
+        ["example.at", {"context": [["dependency", "workspace"], "word"]}],
+        ["example.link", {"context": [["word", "group"], ["word", "group"]]}],
+    ]);
+    let roles = |name: &str| {
+        let spec = FactSpec::micro_sbom()
+            .declaring(&declarations)
+            .expect("a spec");
+        spec.predicates[spec.predicate(name).expect("declared")]
+            .roles
+            .clone()
+    };
+    assert_eq!(roles("example.tag"), ["wordOrGroup", "word"]);
+    assert_eq!(roles("example.at"), ["dependencyOrWorkspace", "word"]);
+    let engine = engine_declaring(document, declarations);
+    let rows = |patterns: Json, select: &[&str]| {
+        ask(
+            &engine,
+            json!({"op": "match", "patterns": patterns, "select": select}),
+        )
+        .expect("rows")
+    };
+
+    let tagged = rows(
+        json!([fact("example.tag", &[var("?t"), word("x")])]),
+        &["?t"],
+    );
+    let mut expected = [2 * word_a, 2 * group(1) + 1];
+    expected.sort_unstable();
+    assert_eq!(tagged, json!(expected.map(|term| [term])));
+    let as_words = rows(
+        json!([
+            fact("example.tag", &[var("?t"), var("?l")]),
+            fact("package", &[var("_"), var("?t")])
+        ]),
+        &["?t"],
+    );
+    assert_eq!(as_words, json!([[word_a]]));
+    let as_word = rows(
+        json!([fact("example.tag", &[word("a"), var("?l")])]),
+        &["?l"],
+    );
+    assert_eq!(as_word, json!([[word_x]]));
+    let as_groups = rows(
+        json!([
+            fact("example.tag", &[var("?g"), var("?l")]),
+            fact("name", &[var("?g"), var("_")])
+        ]),
+        &["?g", "?l"],
+    );
+    assert_eq!(as_groups, json!([[group(1), word_x]]));
+    let counted = ask(
+        &engine,
+        json!({
+            "op": "countBy",
+            "input": {"op": "match", "patterns": [fact("example.tag", &[var("?t"), var("_")])], "select": ["?t"]},
+            "patterns": [fact("name", &[var("?t"), var("?n")])],
+            "key": "?n",
+            "subjects": true,
+        }),
+    )
+    .expect("counts");
+    assert_eq!(
+        counted,
+        json!([
+            {"count": 1, "key": word_main, "subjects": [[2 * group(1) + 1]]},
+            {"none": 2, "subjects": [[2 * word_a], [2 * group(0) + 1]]},
+        ])
+    );
+    let from_a = json!({"closure": "example.link", "from": word("a"), "to": "?t"});
+    let mut expected = [2 * word_x, 2 * group(1) + 1];
+    expected.sort_unstable();
+    assert_eq!(
+        rows(json!([from_a]), &["?t"]),
+        json!(expected.map(|term| [term]))
+    );
+    assert_eq!(
+        rows(
+            json!([from_a, fact("name", &[var("?t"), var("_")])]),
+            &["?t"]
+        ),
+        json!([[group(1)]])
+    );
+
+    let placed = rows(json!([fact("example.at", &[var("?p"), var("_")])]), &["?p"]);
+    let mut expected: Vec<u32> = stated
+        .iter()
+        .map(|&(graph, ws)| {
+            let local = numbering.workspaces[graph][ws as usize].expect("numbered");
+            2 * (starts[graph_of(graph)] + local) + 1
+        })
+        .chain([2 * d])
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(
+        placed,
+        json!(expected.iter().map(|&term| [term]).collect::<Vec<_>>())
+    );
+    for &(graph, ws) in &stated {
+        let local = numbering.workspaces[graph][ws as usize].expect("numbered");
+        let term = 2 * (starts[graph_of(graph)] + local) + 1;
+        let n = term / 2;
+        let decoded = starts.partition_point(|&start| start <= n) - 1;
+        assert_eq!(
+            (term % 2, decoded, n - starts[decoded]),
+            (1, graph_of(graph), local)
+        );
+    }
+    let as_workspaces = rows(
+        json!([
+            fact("example.at", &[var("?p"), var("_")]),
+            fact("member", &[var("?p"), var("_")])
+        ]),
+        &["?p"],
+    );
+    let mut workspaces: Vec<[u32; 2]> = stated
+        .iter()
+        .map(|&(graph, ws)| {
+            [
+                graph_of(graph) as u32,
+                numbering.workspaces[graph][ws as usize].expect("numbered"),
+            ]
+        })
+        .collect();
+    workspaces.sort_unstable();
+    assert_eq!(as_workspaces, json!(workspaces));
+    let as_dependencies = rows(
+        json!([
+            fact("example.at", &[var("?p"), var("_")]),
+            fact("package", &[var("?p"), var("_")])
+        ]),
+        &["?p"],
+    );
+    assert_eq!(as_dependencies, json!([[d]]));
+}
+
+#[test]
+fn writes_every_union_at_the_sorts_its_slots_share() {
+    let mut work = unmetered();
+    let mut builder = Builder::new(&mut work);
+    let sorts = [Sort::Word, Sort::Dependency, Sort::Group, Sort::Workspace];
+    let names = ["word", "dependency", "group", "workspace"];
+    let members = |mask: usize| (0..4).filter(move |at| mask & (1 << at) != 0);
+    let unions: Vec<usize> = (0..16usize).filter(|mask| mask.count_ones() >= 2).collect();
+    assert_eq!(unions.len(), 11);
+    let predicates: Vec<u32> = unions
+        .iter()
+        .map(|&mask| {
+            let union: Vec<Sort> = members(mask).map(|at| sorts[at].clone()).collect();
+            builder
+                .declare_sorts(
+                    &format!("example.u{mask}"),
+                    vec![Sort::Union(Union::of(&union).expect("a union"))],
+                )
+                .expect("a predicate")
+        })
+        .collect();
+    let (name, package, member) = (
+        builder.predicate("name").expect("a predicate"),
+        builder.predicate("package").expect("a predicate"),
+        builder.predicate("member").expect("a predicate"),
+    );
+    let [a, main, key] = ["a", "main", "k"].map(|text| builder.word(text).expect("a word"));
+    let dependency = builder.dependency().expect("a node");
+    let group = builder.group().expect("a node");
+    builder
+        .define(name, &[Term::Node(group), Term::Word(main)])
+        .expect("a fact");
+    builder
+        .define(package, &[Term::Node(dependency), Term::Word(a)])
+        .expect("a fact");
+    {
+        let mut facts = builder.graph();
+        for _ in 0..2 {
+            let ws = facts.workspace();
+            facts
+                .state(member, &[Term::Workspace(ws), Term::Word(key)])
+                .expect("a fact");
+        }
+    }
+    let ws = {
+        let mut facts = builder.graph();
+        let [other, ws] = [facts.workspace(), facts.workspace()];
+        for held in [other, ws] {
+            facts
+                .state(member, &[Term::Workspace(held), Term::Word(key)])
+                .expect("a fact");
+        }
+        for (&mask, &predicate) in unions.iter().zip(&predicates) {
+            let terms = [
+                Term::Word(a),
+                Term::Node(dependency),
+                Term::Node(group),
+                Term::Workspace(ws),
+            ];
+            for at in members(mask) {
+                facts.state(predicate, &[terms[at]]).expect("a fact");
+            }
+        }
+        ws
+    };
+    let (document, numbering) = builder.finish_numbered(&mut work).expect("a document");
+    let graph = numbering.graphs[1].expect("numbered") as usize;
+    let local = numbering.workspaces[1][ws as usize].expect("numbered");
+    let start: u32 = document
+        .graphs()
+        .take(graph)
+        .map(|graph| graph.workspaces())
+        .sum();
+    let numbers = [
+        document.words().find("a").expect("a word"),
+        numbering.nodes[0].expect("numbered"),
+        numbering.nodes[1].expect("numbered") - document.dependencies(),
+        start + local,
+    ];
+    let written = |mask: usize| -> Json {
+        let held: Vec<usize> = members(mask).collect();
+        match held.as_slice() {
+            [3] => json!([[graph, local]]),
+            [one] => json!([[numbers[*one]]]),
+            _ => {
+                let k = held.len() as u32;
+                let mut terms: Vec<u32> = held
+                    .iter()
+                    .enumerate()
+                    .map(|(j, &at)| numbers[at] * k + j as u32)
+                    .collect();
+                terms.sort_unstable();
+                json!(terms.iter().map(|term| [term]).collect::<Vec<_>>())
+            }
+        }
+    };
+    let declarations: Vec<Json> = unions
+        .iter()
+        .map(|&mask| {
+            let union: Vec<&str> = members(mask).map(|at| names[at]).collect();
+            json!([format!("example.u{mask}"), {"context": [union]}])
+        })
+        .collect();
+    let engine = engine_declaring(document, json!(declarations));
+    let pattern = |mask: usize| match mask {
+        1 => fact("package", &[var("_"), var("?t")]),
+        2 => fact("package", &[var("?t"), var("_")]),
+        4 => fact("name", &[var("?t"), var("_")]),
+        8 => fact("member", &[var("?t"), var("_")]),
+        _ => fact(&format!("example.u{mask}"), &[var("?t")]),
+    };
+    for &one in &unions {
+        for other in unions.iter().copied().chain([1, 2, 4, 8]) {
+            let query = json!({"op": "match", "patterns": [pattern(one), pattern(other)], "select": ["?t"]});
+            let answer = ask(&engine, query);
+            match one & other {
+                0 => assert!(
+                    matches!(answer, Err(Fail::Query { rule, message }) if rule.name() == "sort" && message.contains(" or ")),
+                    "u{one} and u{other} share no sort"
+                ),
+                both => assert_eq!(answer.expect("rows"), written(both), "u{one} and u{other}"),
+            }
+        }
+    }
 }
 
 fn ids(texts: &[&str]) -> Params {
