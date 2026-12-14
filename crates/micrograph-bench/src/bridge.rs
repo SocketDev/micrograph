@@ -65,5 +65,7 @@ pub(crate) fn bridged(spec: &str, document: &str, registries: &[String]) -> Resu
         mb(after.saturating_sub(held) as f64),
         bridged.document.graphs().len()
     );
-    Ok(())
+    drop(loaded);
+    drop(records);
+    crate::checks::checked(&bridged.document, &meter)
 }

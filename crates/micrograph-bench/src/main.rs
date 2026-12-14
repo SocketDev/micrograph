@@ -15,6 +15,7 @@ use micrograph::{
 };
 
 mod bridge;
+mod checks;
 mod concurrent;
 
 struct Counting;
