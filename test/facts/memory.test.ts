@@ -1,9 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { exportMicroSBOM, importMicroSBOM } from '@socketsecurity/micrograph/fact-document'
-import { microSBOMBuilder } from '@socketsecurity/micrograph/micro-sbom-facts'
-
 import { GraphBudgetError } from '@socketsecurity/micrograph/graph-errors'
+import { microSBOMBuilder } from '@socketsecurity/micrograph/micro-sbom-facts'
 
 import { NATIVE } from '../helpers/test-query.js'
 
