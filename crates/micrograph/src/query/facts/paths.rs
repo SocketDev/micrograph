@@ -13,7 +13,7 @@ use crate::query::facts::plan::{AnswerPlan, Attached, RowsPlan, Selector, VSort}
 use crate::query::facts::rows::{Rows, sort_rows};
 use crate::query::facts::spec::SpecDomain;
 use crate::query::facts::stored::{Column, Facts};
-use crate::query::facts::stream::{self, Indexed, Items, RowItems, WriteAt};
+use crate::query::facts::stream::{self, Flagged, Indexed, Items, RowItems, WriteAt};
 use crate::query::facts::walk::WalkLists;
 use crate::query::model::Model;
 use crate::query::relation::{
@@ -194,10 +194,25 @@ impl Walked {
     }
 
     /// The nodes of positions, ascending.
-    fn nodes(&self, writer: &mut Writer, positions: &[i32]) -> Done<()> {
-        let mut nodes: Vec<u32> = positions.iter().map(|&at| self.lists.term(at)).collect();
-        nodes.sort_unstable();
-        writer.list(&nodes, |writer, node| writer.number(node))
+    /// Writes `,"key":` and the flagged positions apart by sort, or nothing where none are.
+    fn flagged(
+        &self,
+        writer: &mut Writer,
+        engine: &FactEngine,
+        key: &str,
+        positions: &[i32],
+    ) -> Done<()> {
+        if positions.is_empty() {
+            return Ok(());
+        }
+        let nodes = self.lists.nodes as i32;
+        let terms = positions.iter().map(|&at| match at < nodes {
+            true => (false, self.lists.term(at)),
+            false => (true, self.lists.term(at) - engine.space.dependencies),
+        });
+        writer.raw(&format!(r#","{key}":"#));
+        writer.json(&Flagged::of(terms));
+        Ok(())
     }
 
     /// The relation of the walk read from the sources to `targets`: of the paths toward
@@ -724,14 +739,12 @@ fn write_reach(
     engine: &FactEngine,
 ) -> Done<()> {
     let reach = &reaches[at];
-    writer.raw(r#"{"incomplete":"#);
-    walked.nodes(writer, &reach.incomplete)?;
-    writer.raw(r#","reaches":"#);
+    writer.raw(r#"{"reaches":"#);
     writer.bool(reach.reaches);
+    walked.flagged(writer, engine, "incomplete", &reach.incomplete)?;
     writer.raw(r#","source":"#);
     walked.source(writer, engine, reach.source)?;
-    writer.raw(r#","unresolved":"#);
-    walked.nodes(writer, &reach.unresolved)?;
+    walked.flagged(writer, engine, "unresolved", &reach.unresolved)?;
     writer.raw("}");
     Ok(())
 }
@@ -743,7 +756,7 @@ fn write_cyclic(
     engine: &FactEngine,
 ) -> Done<()> {
     let cyclic = &cyclic[at];
-    writer.raw(r#"{"nodes":"#);
+    writer.raw(r#"{"dependencies":"#);
     writer.numbers(&cyclic.nodes)?;
     writer.raw(r#","reads":["#);
     for (at, &read) in cyclic.reads.iter().enumerate() {
@@ -830,10 +843,10 @@ impl Items for Lazy<GraphItems> {
         };
         match item {
             GraphItem::Block(block) => {
-                writer.raw(r#"{"edges":"#);
-                writer.pairs(&block.edges)?;
-                writer.raw(r#","nodes":"#);
+                writer.raw(r#"{"dependencies":"#);
                 writer.numbers(&block.nodes)?;
+                writer.raw(r#","edges":"#);
+                writer.pairs(&block.edges)?;
                 writer.raw(r#","read":"#);
                 self.walked.read_alone(writer, engine, block.read)?;
                 writer.raw("}");
@@ -987,18 +1000,16 @@ fn write_dropped(
     engine: &FactEngine,
 ) -> Done<()> {
     let item = &found[at];
-    writer.raw(r#"{"incomplete":"#);
-    walked.nodes(writer, &item.incomplete)?;
-    writer.raw(r#","nodes":"#);
+    writer.raw(r#"{"dependencies":"#);
     writer.numbers(&item.nodes)?;
+    walked.flagged(writer, engine, "incomplete", &item.incomplete)?;
     writer.raw(r#","packages":"#);
     writer.numbers(&item.packages)?;
     if let Some(source) = item.source {
         writer.raw(r#","source":"#);
         walked.source(writer, engine, source)?;
     }
-    writer.raw(r#","unresolved":"#);
-    walked.nodes(writer, &item.unresolved)?;
+    walked.flagged(writer, engine, "unresolved", &item.unresolved)?;
     writer.raw("}");
     Ok(())
 }

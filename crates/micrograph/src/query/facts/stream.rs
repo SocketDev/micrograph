@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use serde::Serialize;
+
 use crate::facts::Value;
 use crate::query::cursor::Chunk;
 use crate::query::encode::{self, Handles, Stream, Writer};
@@ -278,11 +280,51 @@ impl Stream for Streaming<'_> {
     }
 }
 
+/// Terms a caveat names, apart by sort, each ascending; an empty list is left out.
+#[derive(Serialize, Default, Debug, PartialEq, Eq)]
+pub struct Flagged {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<u32>,
+}
+
+impl Flagged {
+    /// From terms given as whether each is a group, then its number.
+    pub fn of(terms: impl Iterator<Item = (bool, u32)>) -> Flagged {
+        let mut flagged = Flagged::default();
+        for (group, term) in terms {
+            match group {
+                true => flagged.groups.push(term),
+                false => flagged.dependencies.push(term),
+            }
+        }
+        flagged.dependencies.sort_unstable();
+        flagged.groups.sort_unstable();
+        flagged
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.dependencies.is_empty() && self.groups.is_empty()
+    }
+
+    fn bytes(&self) -> usize {
+        (self.dependencies.capacity() + self.groups.capacity()) * size_of::<u32>()
+    }
+}
+
+#[derive(Serialize)]
+struct Problem<'a> {
+    kind: &'static str,
+    #[serde(flatten)]
+    terms: &'a Flagged,
+}
+
 /// How a fact run ended, once its answer is written.
 pub struct FactAnswer {
     pub outcome: Result<(), Failure>,
-    pub unresolved: Vec<i32>,
-    pub incomplete: Vec<i32>,
+    pub unresolved: Flagged,
+    pub incomplete: Flagged,
     pub stats: Stats,
 }
 
@@ -291,8 +333,8 @@ pub struct FactAnswer {
 pub struct FactCursor {
     items: Option<Box<dyn Items>>,
     outcome: Result<(), Failure>,
-    unresolved: Vec<i32>,
-    incomplete: Vec<i32>,
+    unresolved: Flagged,
+    incomplete: Flagged,
     caveat: Ticket,
     work: Work,
     // Written past the last chunk's bytes; it opens the next one.
@@ -305,18 +347,15 @@ pub struct FactCursor {
 impl FactCursor {
     pub(crate) fn new(
         outcome: Done<Box<dyn Items>>,
-        (unresolved, incomplete): (Vec<u32>, Vec<u32>),
+        (unresolved, incomplete): (Flagged, Flagged),
         mut work: Work,
     ) -> Done<FactCursor> {
         let (mut items, mut outcome) = match reported(outcome)? {
             Ok(items) => (Some(items), Ok(())),
             Err(failure) => (None, Err(failure)),
         };
-        let signed = |nodes: Vec<u32>| nodes.into_iter().map(|node| node as i32).collect();
-        let (unresolved, incomplete): (Vec<i32>, Vec<i32>) =
-            (signed(unresolved), signed(incomplete));
         let mut caveat = work.ticket();
-        let bytes = (unresolved.capacity() + incomplete.capacity()) * size_of::<i32>();
+        let bytes = unresolved.bytes() + incomplete.bytes();
         if let Err(fail) = caveat.resize(bytes)
             && outcome.is_ok()
         {
@@ -435,8 +474,8 @@ impl FactCursor {
         if self.outcome.is_ok() {
             self.fail(encode::too_long(largest))?;
         }
-        self.unresolved.clear();
-        self.incomplete.clear();
+        self.unresolved = Flagged::default();
+        self.incomplete = Flagged::default();
         self.caveat.shrink(0);
         let longest = self.end_json(&encode::LONGEST_STATS).len();
         match &self.outcome {
@@ -446,12 +485,15 @@ impl FactCursor {
     }
 
     fn end_json(&self, stats: &Stats) -> String {
-        encode::end_chunk(
-            self.outcome.as_ref().map(|&()| ()),
-            &self.unresolved,
-            &self.incomplete,
-            stats,
-        )
+        let problems = [
+            ("unresolved", &self.unresolved),
+            ("incomplete", &self.incomplete),
+        ]
+        .into_iter()
+        .filter(|(_, terms)| !terms.is_empty())
+        .map(|(kind, terms)| Problem { kind, terms })
+        .collect();
+        encode::end_chunk_of(self.outcome.as_ref().map(|&()| ()), problems, stats)
     }
 }
 

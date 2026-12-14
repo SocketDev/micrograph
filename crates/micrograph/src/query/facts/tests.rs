@@ -8,6 +8,7 @@ use crate::query::engine::{Failure, ParamValue, Params};
 use crate::query::facts::ast::Query;
 use crate::query::facts::engine::FactEngine;
 use crate::query::facts::spec::FactSpec;
+use crate::query::facts::stream::Flagged;
 use crate::query::node::LIMITS;
 use crate::work::{Budget, Done, Fail, Meter, Rule, unmetered};
 
@@ -28,8 +29,8 @@ pub fn example_numbered() -> (Document, Vec<u32>) {
     example_of(false, false)
 }
 
-/// With `open`, the example also states failureaccess 1.0.1 unresolved and the first
-/// guava incomplete; with `twice`, `b` also replaces the second guava by failureaccess 1.0.2.
+/// With `open`, the example also states failureaccess 1.0.1 and `b`'s main group unresolved
+/// and the first guava incomplete; with `twice`, `b` also replaces the second guava by failureaccess 1.0.2.
 fn example_of(open: bool, twice: bool) -> (Document, Vec<u32>) {
     let mut work = unmetered();
     let mut builder = Builder::new(&mut work);
@@ -112,6 +113,9 @@ fn example_of(open: bool, twice: bool) -> (Document, Vec<u32>) {
     if open {
         builder
             .define(UNRESOLVED, &[node(dependencies[0])])
+            .expect("a fact");
+        builder
+            .define(UNRESOLVED, &[node(groups[1])])
             .expect("a fact");
         builder
             .define(INCOMPLETE, &[node(dependencies[2])])
@@ -482,8 +486,8 @@ fn answers_the_example_queries() {
     assert_eq!(
         answer(json!({"op": "dropped", "packages": packages_named(GUAVA), "bySource": true})),
         json!([
-            {"source": [0, 0, 2], "nodes": [d(1)], "packages": [6], "unresolved": [], "incomplete": []},
-            {"source": [0, 0, 3], "nodes": [d(0)], "packages": [5], "unresolved": [], "incomplete": []},
+            {"source": [0, 0, 2], "dependencies": [d(1)], "packages": [6]},
+            {"source": [0, 0, 3], "dependencies": [d(0)], "packages": [5]},
         ])
     );
     assert_eq!(
@@ -525,6 +529,7 @@ fn answers_the_example_queries() {
 #[test]
 fn reports_the_open_lists_a_run_reads() {
     let (document, nodes) = example_of(true, false);
+    let dependencies = document.dependencies();
     let engine = engine_of(document);
     let query = json!({
         "op": "match",
@@ -533,16 +538,55 @@ fn reports_the_open_lists_a_run_reads() {
     });
     let query = Query::parse(&query.to_string()).expect("a query");
     let compiled = engine.compile(&query, LIMITS).expect("compiled");
+    let mut end = Json::Null;
     let answer = engine
-        .run(&compiled, &Params::default(), &free(), &mut |_| {})
+        .run(&compiled, &Params::default(), &free(), &mut |chunk| {
+            end = serde_json::from_str(&chunk.json).expect("a chunk's JSON");
+        })
         .expect("an answer");
+    let unresolved = Flagged {
+        dependencies: vec![nodes[0]],
+        groups: vec![nodes[dependencies as usize + 1] - dependencies],
+    };
+    assert_eq!(answer.unresolved, unresolved);
+    let incomplete = Flagged {
+        dependencies: vec![nodes[2]],
+        groups: Vec::new(),
+    };
+    assert_eq!(answer.incomplete, incomplete);
     assert_eq!(
-        answer.unresolved,
-        [i32::try_from(nodes[0]).expect("a node")]
+        end["problems"],
+        json!([
+            {"kind": "unresolved", "dependencies": unresolved.dependencies, "groups": unresolved.groups},
+            {"kind": "incomplete", "dependencies": incomplete.dependencies},
+        ])
     );
+    let reaches = ask(
+        &engine,
+        json!({"op": "reaches", "input": {
+            "op": "paths",
+            "walk": "group",
+            "sources": {"op": "terms", "sort": "group"},
+            "targets": {"op": "terms", "sort": "dependency"},
+        }}),
+    )
+    .expect("an answer");
+    let g = |staged: usize| nodes[dependencies as usize + staged] - dependencies;
+    let flagged: Vec<Json> = reaches
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter(|item| item.get("unresolved").is_some() || item.get("incomplete").is_some())
+        .cloned()
+        .collect();
     assert_eq!(
-        answer.incomplete,
-        [i32::try_from(nodes[2]).expect("a node")]
+        flagged,
+        [json!({
+            "incomplete": {"dependencies": incomplete.dependencies},
+            "reaches": true,
+            "source": g(1),
+            "unresolved": {"dependencies": unresolved.dependencies, "groups": unresolved.groups},
+        })]
     );
 }
 
@@ -612,7 +656,10 @@ fn marks_count_for_walks_the_marks_query_built() {
         .expect("an answer");
     assert_eq!(
         answer.unresolved,
-        [i32::try_from(nodes[0]).expect("a node")]
+        Flagged {
+            dependencies: vec![nodes[0]],
+            groups: Vec::new()
+        }
     );
 }
 

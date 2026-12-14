@@ -914,12 +914,12 @@ struct Problem<'a> {
 }
 
 #[derive(Serialize)]
-struct EndChunk<'a> {
+struct EndChunk<'a, P> {
     chunk: &'static str,
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<&'a Failure>,
-    problems: Vec<Problem<'a>>,
+    problems: Vec<P>,
     stats: &'a Stats,
 }
 
@@ -935,6 +935,15 @@ pub fn end_chunk(
         .filter(|(_, nodes)| !nodes.is_empty())
         .map(|(kind, nodes)| Problem { kind, nodes })
         .collect();
+    end_chunk_of(outcome, problems, stats)
+}
+
+/// A stream's last chunk, with its caveat as `problems`.
+pub fn end_chunk_of<P: Serialize>(
+    outcome: Result<(), &Failure>,
+    problems: Vec<P>,
+    stats: &Stats,
+) -> String {
     let written = EndChunk {
         chunk: "end",
         status: if outcome.is_ok() { "ok" } else { "error" },

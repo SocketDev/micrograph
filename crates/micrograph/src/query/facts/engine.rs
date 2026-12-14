@@ -139,7 +139,7 @@ impl FactEngine {
         }
         self.settle();
         let mut work = self.work("query", meter);
-        let mut caveat = (Vec::new(), Vec::new());
+        let mut caveat = Default::default();
         let outcome = meter
             .checked()
             .and_then(|()| check_params(params, &compiled.params, compiled.max_param_values))
