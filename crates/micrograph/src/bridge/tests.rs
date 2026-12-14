@@ -1,7 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use rustc_hash::FxHashMap as HashMap;
 use serde_json::Value as Json;
@@ -9,7 +10,7 @@ use serde_json::Value as Json;
 use crate::bridge::{
     EngineOverlays, Named, Of, Overlaid, Sink, Stated, bridge, bridge_store, state,
 };
-use crate::facts::predicates::{DIRECT, PACKAGE, ROOT};
+use crate::facts::predicates::{DIRECT, MODULE, PACKAGE, ROOT};
 use crate::facts::{
     BNode, Builder, Document, Place, Predicate, PredicateId, Relation, Sort, TypeId, Union,
 };
@@ -26,7 +27,7 @@ use crate::spec::Spec;
 use crate::store::{Numbering, Store};
 use crate::util::js::canonical_json;
 use crate::work::Done;
-use crate::work::{Fail, unmetered};
+use crate::work::{Fail, Meter, Work, unmetered};
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Item {
@@ -154,14 +155,23 @@ impl Listing {
         format!("{labels:?}")
     }
 
-    fn terms(&self, of: &[Of<'_, u32>]) -> Vec<Item> {
+    fn terms(&mut self, of: &[Of<'_, u32>]) -> Vec<Item> {
         of.iter()
             .map(|term| match *term {
                 Of::Word(word) => Item::Word(word),
                 Of::Node(node) => Item::Node(node),
                 Of::Workspace(workspace) => Item::Workspace(workspace),
-                Of::Value(value) => Item::Value(canonical_json(value)),
+                Of::Value(value) => {
+                    let values = self.compiler.values_mut();
+                    let id = values.json(value);
+                    Item::Value(values.canonical(id))
+                }
                 Of::Natural(natural) => Item::Value(natural.to_string()),
+                Of::Held(held, value) => {
+                    let values = self.compiler.values_mut();
+                    let id = values.copy(held, value);
+                    Item::Value(values.canonical(id))
+                }
             })
             .collect()
     }
@@ -707,14 +717,26 @@ fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn source(path: &str) -> String {
-    let at = root().join(path);
+fn corpus() -> PathBuf {
+    std::env::var_os("MICROGRAPH_CORPUS")
+        .map_or_else(|| root().join("corpus"), |dir| root().join(dir))
+}
+
+fn read(at: PathBuf) -> String {
     fs::read_to_string(&at).unwrap_or_else(|problem| panic!("{}: {problem}", at.display()))
+}
+
+fn source(path: &str) -> String {
+    read(root().join(path))
+}
+
+fn corpus_source(path: &str) -> String {
+    read(corpus().join(path))
 }
 
 fn subjects() -> Vec<String> {
     let described: Json =
-        serde_json::from_str(&source("corpus/specs/micro-sbom.json")).expect("a spec");
+        serde_json::from_str(&corpus_source("specs/micro-sbom.json")).expect("a spec");
     let subjects = described["subjects"].as_object().expect("subjects");
     subjects.keys().cloned().collect()
 }
@@ -735,13 +757,13 @@ fn built_ins() -> Registry {
 fn corpus_registry(name: &str) -> Registry {
     let mut sets = vec![source("src/overlay/micro-sbom-overlays.json")];
     if name != "micro-sbom" {
-        sets.push(source(&format!("corpus/registries/{name}.json")));
+        sets.push(corpus_source(&format!("registries/{name}.json")));
     }
     registry(&sets)
 }
 
 fn spec() -> Arc<Spec> {
-    Arc::new(Spec::compile(&source("corpus/specs/micro-sbom.json")).expect("a spec"))
+    Arc::new(Spec::compile(&corpus_source("specs/micro-sbom.json")).expect("a spec"))
 }
 
 struct Opened {
@@ -763,7 +785,7 @@ fn opened(spec: &Arc<Spec>, document: &str, registry: &Registry) -> Opened {
         built_ins(),
         LoadOptions::default(),
     )
-    .unwrap_or_else(|_| panic!("overlays"));
+    .unwrap_or_else(|refusal| panic!("overlays: {}", refused(refusal)));
     Opened {
         store,
         numbering,
@@ -820,10 +842,10 @@ fn macrograph(spec: &Spec, document: &str, registry: &Registry, opened: &mut Ope
             Some(beneath),
             None,
         )
-        .unwrap_or_else(|_| panic!("a macrograph"));
+        .unwrap_or_else(|refusal| panic!("a macrograph: {refusal:?}"));
     let text = text
         .text(&mut held, Some(&mut opened.loaded))
-        .unwrap_or_else(|_| panic!("a macrograph"));
+        .unwrap_or_else(|refusal| panic!("a macrograph: {refusal:?}"));
     serde_json::from_str(&text).expect("a macrograph is JSON")
 }
 
@@ -856,7 +878,7 @@ fn engine_overlays(loaded: &mut Loaded) -> (Overlays, Vec<usize>) {
                 }
                 Ok(())
             })
-            .unwrap_or_else(|_| panic!("values"));
+            .unwrap_or_else(|refusal| panic!("values: {}", refused(refusal)));
         overlays.values.insert(key, Arc::new(values.done()));
         held.push(at);
     }
@@ -897,11 +919,20 @@ fn predicate_of(overlay: &str) -> &str {
     }
 }
 
-fn bridged(spec: &Spec, records: &Records, overlaid: &mut dyn Overlaid) -> Listing {
+fn listing_of(
+    spec: &Spec,
+    records: &Records,
+    overlaid: &mut dyn Overlaid,
+) -> Result<Listing, String> {
     let mut listing = Listing::new(&built_ins());
-    state(spec, records, overlaid, &mut listing, &mut unmetered())
-        .unwrap_or_else(|_| panic!("bridged"));
-    listing
+    match state(spec, records, overlaid, &mut listing, &mut unmetered()) {
+        Ok(_) => Ok(listing),
+        Err(refusal) => Err(refused(refusal)),
+    }
+}
+
+fn listed_whole(spec: &Spec, opened: &mut Opened) -> Listing {
+    listing_of(spec, &opened.records, &mut opened.loaded).expect("a listing")
 }
 
 fn differs(found: &Listing, expected: &Listing) -> Option<String> {
@@ -923,16 +954,21 @@ fn differs(found: &Listing, expected: &Listing) -> Option<String> {
     ))
 }
 
-fn check(name: &str, document: &str, registry: &Registry, failed: &mut Vec<String>) {
+// The number of overlays compared through an engine's.
+fn check(name: &str, document: &str, registry: &Registry, failed: &mut Vec<String>) -> usize {
     let spec = spec();
     let mut opened = opened(&spec, document, registry);
     let macrograph = macrograph(&spec, document, registry, &mut opened);
     let built_ins = built_ins();
     let mut expected = Listing::new(&built_ins);
     Reference::of(&macrograph, &built_ins, &mut expected);
-    let found = bridged(&spec, &opened.records, &mut opened.loaded);
-    if let Some(difference) = differs(&found, &expected) {
-        failed.push(format!("{name}: {difference}"));
+    match listing_of(&spec, &opened.records, &mut opened.loaded) {
+        Ok(found) => {
+            if let Some(difference) = differs(&found, &expected) {
+                failed.push(format!("{name}: {difference}"));
+            }
+        }
+        Err(refusal) => failed.push(format!("{name} listed: {refusal}")),
     }
     let runs = [
         (
@@ -964,20 +1000,32 @@ fn check(name: &str, document: &str, registry: &Registry, failed: &mut Vec<Strin
         }
     }
     let (held, at) = engine_overlays(&mut opened.loaded);
+    let compared = at.len();
     let mut engine = EngineOverlays::new(&held, &built_ins);
-    let from_engine = bridged(&spec, &opened.records, &mut engine);
+    let from_engine = listing_of(&spec, &opened.records, &mut engine);
     let mut only = Only {
         loaded: &mut opened.loaded,
         at,
     };
-    let from_loaded = bridged(&spec, &opened.records, &mut only);
-    if let Some(difference) = differs(&from_engine, &from_loaded) {
-        failed.push(format!("{name} from the engine's overlays: {difference}"));
+    let from_loaded = listing_of(&spec, &opened.records, &mut only);
+    match (from_engine, from_loaded) {
+        (Ok(from_engine), Ok(from_loaded)) => {
+            if let Some(difference) = differs(&from_engine, &from_loaded) {
+                failed.push(format!("{name} from the engine's overlays: {difference}"));
+            }
+        }
+        (from_engine, from_loaded) => failed.push(format!(
+            "{name} from the engine's overlays: {:?} beside {:?}",
+            from_engine.err(),
+            from_loaded.err()
+        )),
     }
+    compared
 }
 
-// Where `bridged`'s maps disagree with its document: a dependency's package,
-// a group's direct dependency or a workspace's root not where the maps put them.
+// Where `bridged`'s maps disagree with its document: a dependency's package
+// or member, a group's direct dependency or a workspace's root not where the
+// maps put them.
 fn misnumbered(spec: &Spec, records: &Records, bridged: &crate::bridge::Bridged) -> Option<String> {
     let document = &bridged.document;
     let kind = |name: &str| spec.kind_named(name).expect("a kind") as i32;
@@ -996,15 +1044,16 @@ fn misnumbered(spec: &Spec, records: &Records, bridged: &crate::bridge::Bridged)
             continue;
         }
         for &subject in records.list(at, slot("dependency", "subject")) {
-            if records.kind_of(subject) != kind("package") {
-                continue;
-            }
+            let (of, field, predicate) = match records.kind_of(subject) {
+                of if of == kind("package") => ("package", "id", PACKAGE),
+                _ => ("member", "key", MODULE),
+            };
             let node = bridged.node(at).expect("a node");
             let word = document
                 .words()
-                .find(text(subject, "package", "id"))
+                .find(text(subject, of, field))
                 .expect("a word");
-            if !holds(document.define(PACKAGE), &[node, word]) {
+            if !holds(document.define(predicate), &[node, word]) {
                 return Some(format!("dependency {at} is not node {node}"));
             }
         }
@@ -1020,7 +1069,23 @@ fn misnumbered(spec: &Spec, records: &Records, bridged: &crate::bridge::Bridged)
             }
         }
     }
-    for (&(producer, workspace), &(graph, local)) in &bridged.workspaces {
+    let rooted = (0..records.size as i32)
+        .filter(|&at| records.kind_of(at) == kind("producer"))
+        .flat_map(|producer| {
+            let workspaces = records.list(producer, slot("producer", "workspaces"));
+            workspaces
+                .iter()
+                .map(move |&workspace| (producer, workspace))
+        })
+        .filter(|&(_, workspace)| {
+            !records
+                .list(workspace, slot("workspace", "root"))
+                .is_empty()
+        });
+    for (producer, workspace) in rooted {
+        let Some(&(graph, local)) = bridged.workspaces.get(&(producer, workspace)) else {
+            return Some(format!("workspace {workspace} of {producer} has no place"));
+        };
         for &root in records.list(workspace, slot("workspace", "root")) {
             let word = document
                 .words()
@@ -1061,7 +1126,7 @@ fn bridges_the_corpus_as_its_macrographs_state() {
         name: String,
         document: Box<serde_json::value::RawValue>,
     }
-    let validate: HashMap<String, String> = source("corpus/format/validate.jsonl")
+    let validate: HashMap<String, String> = corpus_source("format/validate.jsonl")
         .lines()
         .filter(|line| !line.is_empty())
         .map(|line| {
@@ -1070,21 +1135,21 @@ fn bridges_the_corpus_as_its_macrographs_state() {
         })
         .collect();
     let mut failed = Vec::new();
-    let mut run = 0;
+    let (mut run, mut compared) = (0, 0);
     for case in lines("corpus/format/overlays.jsonl") {
         if case["expected"].get("overlays").is_none() {
             continue;
         }
         let document = match case["micrograph"].as_str() {
-            Some(name) => source(&format!("corpus/format/micrographs/{name}.json")),
+            Some(name) => corpus_source(&format!("format/micrographs/{name}.json")),
             None => validate[texts(&case["validate"])].clone(),
         };
         let registry = corpus_registry(texts(&case["registry"]));
-        check(texts(&case["name"]), &document, &registry, &mut failed);
+        compared += check(texts(&case["name"]), &document, &registry, &mut failed);
         run += 1;
     }
     let registry = corpus_registry("micro-sbom");
-    let mut documents: Vec<PathBuf> = fs::read_dir(root().join("corpus/documents"))
+    let mut documents: Vec<PathBuf> = fs::read_dir(corpus().join("documents"))
         .expect("documents")
         .map(|entry| entry.expect("an entry").path())
         .collect();
@@ -1095,7 +1160,7 @@ fn bridges_the_corpus_as_its_macrographs_state() {
         if json["spec"] != "micro-sbom" {
             continue;
         }
-        check(
+        compared += check(
             &path.display().to_string(),
             &document,
             &registry,
@@ -1103,25 +1168,8 @@ fn bridges_the_corpus_as_its_macrographs_state() {
         );
         run += 1;
     }
-    if let Ok(directory) = std::env::var("MICROGRAPH_BRIDGE_DOCUMENTS") {
-        for entry in fs::read_dir(directory).expect("a directory") {
-            let path = entry.expect("an entry").path();
-            if path
-                .extension()
-                .is_some_and(|extension| extension == "json")
-            {
-                let document = fs::read_to_string(&path).expect("a document");
-                check(
-                    &path.display().to_string(),
-                    &document,
-                    &registry,
-                    &mut failed,
-                );
-                run += 1;
-            }
-        }
-    }
     assert!(run > 30, "only {run} documents");
+    assert!(compared > 0, "no overlay compared through an engine's");
     assert!(
         failed.is_empty(),
         "{} of {run} differ:\n{}",
@@ -1134,27 +1182,27 @@ fn bridges_the_corpus_as_its_macrographs_state() {
 fn listings_differ_by_one_fact_or_one_flag() {
     let spec = spec();
     let registry = corpus_registry("micro-sbom");
-    let document = source("corpus/documents/flagged-example.json");
+    let document = corpus_source("documents/flagged-example.json");
     let mut opened = opened(&spec, &document, &registry);
-    let whole = bridged(&spec, &opened.records, &mut opened.loaded);
-    let mut less = bridged(&spec, &opened.records, &mut opened.loaded);
+    let whole = listed_whole(&spec, &mut opened);
+    let mut less = listed_whole(&spec, &mut opened);
     less.define.pop();
     assert!(differs(&less, &whole).is_some());
     let flag = less.predicate("unresolved").expect("a predicate");
-    let mut unflagged = bridged(&spec, &opened.records, &mut opened.loaded);
+    let mut unflagged = listed_whole(&spec, &mut opened);
     let before = unflagged.define.len();
     unflagged.define.retain(|(predicate, _)| *predicate != flag);
     assert!(unflagged.define.len() < before, "the document flags a node");
     assert!(differs(&unflagged, &whole).is_some());
-    let mut fewer = bridged(&spec, &opened.records, &mut opened.loaded);
+    let mut fewer = listed_whole(&spec, &mut opened);
     fewer.graphs.iter_mut().for_each(|(_, facts)| {
         facts.pop();
     });
     assert!(differs(&fewer, &whole).is_some());
-    let document = source("corpus/documents/modules-1.json");
+    let document = corpus_source("documents/modules-1.json");
     let mut valued = self::opened(&spec, &document, &registry);
-    let whole = bridged(&spec, &valued.records, &mut valued.loaded);
-    let mut changed = bridged(&spec, &valued.records, &mut valued.loaded);
+    let whole = listed_whole(&spec, &mut valued);
+    let mut changed = listed_whole(&spec, &mut valued);
     let value = changed
         .graphs
         .iter_mut()
@@ -1169,10 +1217,65 @@ fn listings_differ_by_one_fact_or_one_flag() {
     assert!(differs(&changed, &whole).is_some());
 }
 
+fn on_node(listing: &mut Listing) -> Option<&mut BNode> {
+    let facts = listing.graphs.iter_mut().flat_map(|(_, facts)| facts);
+    facts
+        .flat_map(|(_, items)| items)
+        .find_map(|item| match item {
+            Item::Node(node) => Some(node),
+            _ => None,
+        })
+}
+
+#[test]
+fn listings_differ_by_a_fact_on_another_node_or_workspace() {
+    let spec = spec();
+    let registry = corpus_registry("micro-sbom");
+    let document = corpus_source("documents/flagged-example.json");
+    let mut opened = opened(&spec, &document, &registry);
+    let whole = listed_whole(&spec, &mut opened);
+    let nodes: HashSet<BNode> = whole
+        .define
+        .iter()
+        .flat_map(|(_, items)| items)
+        .filter_map(|item| match item {
+            Item::Node(node) => Some(*node),
+            _ => None,
+        })
+        .collect();
+    let mut probe = listed_whole(&spec, &mut opened);
+    let node = *on_node(&mut probe).expect("a graph fact names a node");
+    for other in nodes.iter().filter(|&&other| other != node) {
+        let mut moved = listed_whole(&spec, &mut opened);
+        *on_node(&mut moved).expect("a node") = *other;
+        assert!(differs(&moved, &whole).is_some(), "{other:?} for {node:?}");
+    }
+    let document = corpus_source("documents/workspaces-2.json");
+    let mut opened = self::opened(&spec, &document, &registry);
+    let whole = listed_whole(&spec, &mut opened);
+    let mut moved = listed_whole(&spec, &mut opened);
+    let (workspaces, facts) = moved
+        .graphs
+        .iter_mut()
+        .find(|(workspaces, _)| *workspaces > 1)
+        .expect("a graph of several workspaces");
+    let workspace = facts
+        .iter_mut()
+        .flat_map(|(_, items)| items)
+        .find_map(|item| match item {
+            Item::Workspace(workspace) => Some(workspace),
+            _ => None,
+        })
+        .expect("a fact names a workspace");
+    *workspace = (*workspace + 1) % *workspaces;
+    assert!(differs(&moved, &whole).is_some());
+}
+
 struct Stating {
     name: &'static str,
     subject: &'static str,
-    value_type: Json,
+    // None states a built-in.
+    value_type: Option<Json>,
     path: Vec<i32>,
     values: Vec<Json>,
 }
@@ -1182,7 +1285,10 @@ impl Overlaid for Stating {
         Ok(vec![Stated {
             name: self.name.to_string(),
             subject: self.subject.to_string(),
-            declared: Some((self.value_type.clone(), Vec::<Arc<Named>>::new())),
+            declared: self
+                .value_type
+                .clone()
+                .map(|value_type| (value_type, Vec::<Arc<Named>>::new())),
         }])
     }
 
@@ -1199,34 +1305,40 @@ impl Overlaid for Stating {
 }
 
 fn stating(stating: &mut Stating) -> Result<Listing, String> {
+    stating_in(&corpus_source("documents/flagged-example.json"), stating)
+}
+
+// Positions -1 and -2 are the first producer and its first workspace, -3
+// the last producer's first workspace.
+fn stating_in(document: &str, stating: &mut Stating) -> Result<Listing, String> {
     let spec = spec();
     let registry = corpus_registry("micro-sbom");
-    let document = source("corpus/documents/flagged-example.json");
-    let opened = opened(&spec, &document, &registry);
+    let opened = opened(&spec, document, &registry);
     let producer = spec.kind_named("producer").expect("a kind") as i32;
-    let at = (0..opened.records.size as i32)
-        .find(|&at| opened.records.kind_of(at) == producer)
-        .expect("a producer");
+    let producers: Vec<i32> = (0..opened.records.size as i32)
+        .filter(|&at| opened.records.kind_of(at) == producer)
+        .collect();
     let workspaces = spec.kinds[producer as usize]
         .role("workspaces")
         .expect("a slot");
-    let workspace = opened.records.list(at, workspaces)[0];
+    let first = |at: i32| opened.records.list(at, workspaces)[0];
     for position in &mut stating.path {
         *position = match *position {
-            -1 => at,
-            -2 => workspace,
+            -1 => producers[0],
+            -2 => first(producers[0]),
+            -3 => first(producers[producers.len() - 1]),
             position => position,
         };
     }
+    let mut work = unmetered();
+    let mut builder = Builder::new(&mut work);
+    let built = state(&spec, &opened.records, stating, &mut builder, &mut work);
     let mut listing = Listing::new(&built_ins());
-    match state(
-        &spec,
-        &opened.records,
-        stating,
-        &mut listing,
-        &mut unmetered(),
-    ) {
-        Ok(_) => Ok(listing),
+    match state(&spec, &opened.records, stating, &mut listing, &mut work) {
+        Ok(_) => match built {
+            Ok(_) => Ok(listing),
+            Err(refusal) => Err(format!("The builder refuses: {}", refused(refusal))),
+        },
         Err(refusal) => Err(refused(refusal)),
     }
 }
@@ -1236,7 +1348,7 @@ fn a_path_to_no_record_is_refused() {
     let refusal = stating(&mut Stating {
         name: "example.stated",
         subject: "member",
-        value_type: serde_json::json!({"type": "string"}),
+        value_type: Some(serde_json::json!({"type": "string"})),
         path: vec![-1, -2, i32::MAX],
         values: vec![Json::String("a".to_string())],
     })
@@ -1257,7 +1369,7 @@ fn whole_binary64_naturals_bridge_exactly() {
     let listing = stating(&mut Stating {
         name: "example.stated",
         subject: "producer",
-        value_type: serde_json::json!({"type": "natural"}),
+        value_type: Some(serde_json::json!({"type": "natural"})),
         path: vec![-1],
         values: [2f64.powi(60), 2f64.powi(70), 1e21, 1e38, 2f64.powi(127)]
             .map(binary64)
@@ -1290,7 +1402,7 @@ fn naturals_from_2_to_the_128_are_refused() {
         let refusal = stating(&mut Stating {
             name: "example.stated",
             subject: "producer",
-            value_type: serde_json::json!({"type": "natural"}),
+            value_type: Some(serde_json::json!({"type": "natural"})),
             path: vec![-1],
             values: vec![binary64(value)],
         })
@@ -1300,25 +1412,300 @@ fn naturals_from_2_to_the_128_are_refused() {
     }
 }
 
+fn stated_values(value_type: Json, values: Vec<Json>) -> Result<BTreeSet<String>, String> {
+    let listing = stating(&mut Stating {
+        name: "example.stated",
+        subject: "producer",
+        value_type: Some(value_type),
+        path: vec![-1],
+        values,
+    })?;
+    Ok(listing
+        .graphs
+        .iter()
+        .flat_map(|(_, facts)| facts)
+        .flat_map(|(_, items)| items)
+        .filter_map(|item| match item {
+            Item::Value(value) => Some(value.clone()),
+            _ => None,
+        })
+        .collect())
+}
+
+#[test]
+fn naturals_within_values_bridge_exactly() {
+    let [big, bigger] = [2f64.powi(60), 2f64.powi(100)].map(binary64);
+    let cases = [
+        (
+            serde_json::json!({"type": "list", "items": {"type": "natural"}}),
+            Json::Array(vec![big.clone(), bigger.clone(), Json::from(7)]),
+            "[1152921504606846976,1267650600228229401496703205376,7]",
+        ),
+        (
+            serde_json::json!({"type": "map", "values": {"type": "natural"}}),
+            serde_json::json!({"a": bigger, "b": 1e21}),
+            r#"{"a":1267650600228229401496703205376,"b":1000000000000000000000}"#,
+        ),
+        (
+            serde_json::json!({"type": "object", "properties": {"at": {"type": "natural"}, "as": {"type": "json"}}, "required": []}),
+            serde_json::json!({"at": big, "as": big}),
+            r#"{"as":1152921504606847000,"at":1152921504606846976}"#,
+        ),
+        (
+            serde_json::json!({"type": "union", "alternatives": {"n": {"type": "natural"}, "z": {"type": "null"}}}),
+            bigger.clone(),
+            "1267650600228229401496703205376",
+        ),
+        (
+            serde_json::json!({"type": "list", "items": {"type": "union", "alternatives": {"l": {"type": "list", "items": {"type": "natural"}}, "z": {"type": "null"}}}}),
+            serde_json::json!([null, [bigger]]),
+            "[null,[1267650600228229401496703205376]]",
+        ),
+        (
+            serde_json::json!({"type": "union", "alternatives": {"a": {"type": "json"}, "n": {"type": "natural"}}}),
+            big.clone(),
+            "1152921504606847000",
+        ),
+        (
+            serde_json::json!({"type": "union", "alternatives": {"a": {"type": "list", "items": {"type": "json"}}, "b": {"type": "list", "items": {"type": "natural"}}}}),
+            serde_json::json!([big, 1e40]),
+            "[1152921504606847000,1e+40]",
+        ),
+    ];
+    for (value_type, value, exact) in cases {
+        let stated = stated_values(value_type, vec![value]).expect("naturals bridge");
+        assert_eq!(stated, BTreeSet::from([exact.to_string()]));
+    }
+    let refusal = stated_values(
+        serde_json::json!({"type": "list", "items": {"type": "natural"}}),
+        vec![Json::Array(vec![binary64(2f64.powi(128))])],
+    )
+    .expect_err("no natural holds it");
+    assert!(
+        refusal.starts_with("The builder refuses: Overlay example.stated: ")
+            && refusal.contains("does not take"),
+        "{refusal}"
+    );
+}
+
 #[test]
 fn structure_the_model_has_no_place_for_is_refused() {
-    let extended = Spec::compile(&source("corpus/specs/micro-sbom-extended.json")).expect("a spec");
-    assert!(super::Kinds::of(&extended).is_err());
-    assert!(super::Kinds::of(&spec()).is_ok());
+    let refusal = |spec: &str| match super::Kinds::of(&Spec::compile(spec).expect("a spec")) {
+        Err(Fail::Error(message)) => message,
+        _ => panic!("refused"),
+    };
+    assert_eq!(
+        refusal(&corpus_source("specs/micro-sbom-extended.json")),
+        "The fact model has no place for producer's services"
+    );
+    let spec = corpus_source("specs/micro-sbom.json");
+    let package = r#""host": true
+        }
+      ],
+      "slots": [],
+      "keys": {
+        "id": "i"
+      }"#;
+    let noted = spec.replace(
+        package,
+        r#""host": true
+        },
+        {"name": "note", "type": "string", "optional": true}
+      ],
+      "slots": [],
+      "keys": {
+        "id": "i",
+        "note": "x"
+      }"#,
+    );
+    assert_ne!(noted, spec);
+    assert_eq!(
+        refusal(&noted),
+        "The fact model has no place for package's note"
+    );
+    let serviced = spec.replace(
+        &format!("{package}\n    }}\n  ],\n  \"blocks\": ["),
+        &format!(
+            r#"{package}
+    }},
+    {{"name": "service", "identity": [{{"name": "name", "type": "string"}}], "slots": [], "keys": {{"name": "n"}}}}
+  ],
+  "blocks": [
+    {{"kind": "service", "key": "s"}},"#
+        ),
+    );
+    assert_ne!(serviced, spec);
+    assert_eq!(
+        refusal(&serviced),
+        "The fact model has no place for kind service"
+    );
+    assert!(super::Kinds::of(&self::spec()).is_ok());
+}
+
+#[test]
+fn paths_no_subject_has_are_refused() {
+    let flagged = corpus_source("documents/flagged-example.json");
+    let two = flagged
+        .replace(
+            r#"{"m":[2,0,1],"r":2}"#,
+            r#"{"m":[2,0,1],"r":2},
+    {"m":[2,0,1],"r":0}"#,
+        )
+        .replace(
+            r#"{"s":"pom.xml","t":"maven","w":[0]}"#,
+            r#"{"s":"pom.xml","t":"maven","w":[0]},
+    {"s":"b.xml","t":"maven","w":[1]}"#,
+        );
+    assert_ne!(two, flagged);
+    let cases: [(&str, Vec<i32>, &str); 4] = [
+        (
+            &flagged,
+            vec![-1, -2],
+            "A path of 2 positions is no subject here",
+        ),
+        (&flagged, vec![-2, -2, 0], "is no producer"),
+        (&two, vec![-1, -3, 0], "is no workspace of"),
+        (&flagged, vec![-1, -2, -1], "is no member"),
+    ];
+    for (document, path, problem) in cases {
+        let refusal = stating_in(
+            document,
+            &mut Stating {
+                name: "example.stated",
+                subject: "member",
+                value_type: Some(serde_json::json!({"type": "string"})),
+                path,
+                values: vec![Json::String("a".to_string())],
+            },
+        )
+        .err()
+        .expect("a refusal");
+        assert!(
+            refusal.starts_with("Overlay example.stated: ") && refusal.contains(problem),
+            "{refusal}"
+        );
+    }
+}
+
+#[test]
+fn an_undeclared_overlay_that_is_no_built_in_is_refused() {
+    let refusal = stating(&mut Stating {
+        name: "example.stated",
+        subject: "producer",
+        value_type: None,
+        path: vec![-1],
+        values: vec![Json::String("a".to_string())],
+    })
+    .err()
+    .expect("a refusal");
+    assert_eq!(
+        refusal,
+        "Overlay example.stated: The fact model has no built-in example.stated"
+    );
+}
+
+#[test]
+fn a_value_its_type_refuses_names_the_overlay() {
+    let refusal = stating(&mut Stating {
+        name: "example.stated",
+        subject: "producer",
+        value_type: Some(serde_json::json!({"type": "string"})),
+        path: vec![-1],
+        values: vec![Json::from(1)],
+    })
+    .err()
+    .expect("a refusal");
+    assert!(
+        refusal.starts_with("The builder refuses: Overlay example.stated: "),
+        "{refusal}"
+    );
+}
+
+struct Unlaid;
+
+impl Overlaid for Unlaid {
+    fn stated(&self) -> Done<Vec<Stated>> {
+        Ok(Vec::new())
+    }
+
+    fn each_value(
+        &mut self,
+        _: usize,
+        _: &mut dyn FnMut(&[i32], &Json) -> Done<()>,
+    ) -> crate::overlay::error::Read<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn workspaces_and_members_no_producer_reaches_are_refused() {
+    let spec = spec();
+    let flagged = corpus_source("documents/flagged-example.json");
+    let cases = [
+        (
+            flagged.replace(
+                r#"{"m":[2,0,1],"r":2}"#,
+                r#"{"m":[2,0,1],"r":2},
+    {"m":[1],"r":1}"#,
+            ),
+            "No producer's graph has workspace",
+        ),
+        (
+            flagged.replace(
+                r#"{"k":"org.example:parent"}"#,
+                r#"{"k":"org.example:parent"},
+    {"k":"org.example:c"}"#,
+            ),
+            "No producer's graph has member",
+        ),
+    ];
+    for (document, problem) in cases {
+        assert_ne!(document, flagged);
+        let records = Records::parse(&spec, document.as_bytes()).expect("records");
+        let refusal = listing_of(&spec, &records, &mut Unlaid)
+            .err()
+            .expect("a refusal");
+        assert!(refusal.starts_with(problem), "{refusal}");
+    }
+}
+
+#[test]
+fn a_bridge_past_its_budget_is_refused_as_such() {
+    let spec = spec();
+    let registry = corpus_registry("micro-sbom");
+    let mut opened = opened(
+        &spec,
+        &corpus_source("documents/flagged-example.json"),
+        &registry,
+    );
+    for budget in 1.. {
+        let meter = Meter {
+            budget: f64::from(budget),
+            time_limit_ms: f64::INFINITY,
+            memory_limit: f64::INFINITY,
+            asked: Instant::now(),
+        };
+        let mut work = Work::new("bridge", &meter);
+        match bridge(&spec, &opened.records, &mut opened.loaded, &mut work) {
+            Ok(_) => break,
+            Err(Refusal::Fail(Fail::Budget { .. })) => {}
+            Err(refusal) => panic!("{budget}: {}", refused(refusal)),
+        }
+    }
 }
 
 #[test]
 fn an_overlay_named_as_a_renamed_built_in_is_refused() {
     for name in ["declaredAt", "generatedBy"] {
-        let mut overlay = Stating {
-            name: "example.stated",
+        let refusal = stating(&mut Stating {
+            name,
             subject: "producer",
-            value_type: serde_json::json!({"type": "string"}),
+            value_type: Some(serde_json::json!({"type": "string"})),
             path: vec![-1],
             values: vec![Json::String("a".to_string())],
-        };
-        overlay.name = name;
-        let refusal = stating(&mut overlay).err().expect("a refusal");
+        })
+        .err()
+        .expect("a refusal");
         assert!(
             refusal.contains("is a built-in predicate's name"),
             "{refusal}"

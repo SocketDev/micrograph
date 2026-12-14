@@ -116,8 +116,7 @@ impl Overlaid for Loaded {
 }
 
 /// The overlays an engine holds, by the names its registry declares them
-/// under; one of a built-in's name, subject and type is that built-in, which
-/// no declaration may be (§8 O1).
+/// under; one of a built-in's name, subject and value type is that built-in.
 pub struct EngineOverlays<'a> {
     overlays: &'a Overlays,
     keys: Vec<&'a str>,
