@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 
 import { FactsSBOMBuilder } from '@socketsecurity/facts/fact-builder'
 import { composeFactsSBOM, exportFactsSBOM, importFactsSBOM } from '@socketsecurity/facts/fact-document'
-import { FACTS_SBOM_DECLARATIONS, factsSBOMBuilder } from '@socketsecurity/facts/facts-sbom-facts'
+import { FACTS_SBOM_DECLARATIONS, factsSBOMBuilder } from '@socketsecurity/facts/facts-sbom'
 
 import { DECLARATIONS, Statements, builder } from '../helpers/example-facts.generated.js'
 

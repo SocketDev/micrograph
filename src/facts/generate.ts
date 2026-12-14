@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 
-import { FACTS_SBOM_DECLARATIONS, FactsSBOMScope, FactsSBOMStatements } from './facts-sbom-facts.generated.js'
+import { FACTS_SBOM_DECLARATIONS, FactsSBOMScope, FactsSBOMStatements } from './facts-sbom.generated.js'
 import { FactScope } from './query.js'
 import { engine } from '../engine/engine.js'
 import { GraphRecordError, engineError } from '../graph/graph-errors.js'
@@ -494,7 +494,7 @@ import {
   FactsSBOMScope,
   FactsSBOMStatements,
   factsSBOMQueriesOf,
-} from '@socketsecurity/facts/facts-sbom-facts'
+} from '@socketsecurity/facts/facts-sbom'
 
 import type { FactsSBOMDeclarations, FactsSBOMSubjectFor } from '@socketsecurity/facts/fact-builder'
 import type {
@@ -508,7 +508,7 @@ ${closing.length === 0 ? '' : '  FactClosureOptions,\n'}  FactDeclared,
   FactVar,
   FactWordSlot,
 } from '@socketsecurity/facts/fact-query'
-import type { FactsSBOMQueries } from '@socketsecurity/facts/facts-sbom-facts'
+import type { FactsSBOMQueries } from '@socketsecurity/facts/facts-sbom'
 
 export const DECLARATIONS = ${json(read.declarations)} as const satisfies FactsSBOMDeclarations
 

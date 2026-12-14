@@ -2,7 +2,7 @@
   "name": "@socketsecurity/facts",
   "version": "0.0.1",
   "private": true,
-  "description": "Socket Facts: a spec language and engine for graphs as facts, such as SBOMs",
+  "description": "Socket Facts: a spec language and engine for facts, such as SBOMs",
   "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@10.33.0",
@@ -74,6 +74,10 @@
       "types": "./dist/facts/query.d.ts",
       "default": "./dist/facts/query.js"
     },
+    "./facts-sbom": {
+      "types": "./dist/facts/facts-sbom.generated.d.ts",
+      "default": "./dist/facts/facts-sbom.generated.js"
+    },
     "./facts-sbom-built-ins": {
       "types": "./dist/format/facts-sbom-built-ins.d.ts",
       "default": "./dist/format/facts-sbom-built-ins.js"
@@ -81,10 +85,6 @@
     "./facts-sbom-export": {
       "types": "./dist/format/facts-sbom-export.d.ts",
       "default": "./dist/format/facts-sbom-export.js"
-    },
-    "./facts-sbom-facts": {
-      "types": "./dist/facts/facts-sbom-facts.generated.d.ts",
-      "default": "./dist/facts/facts-sbom-facts.generated.js"
     },
     "./facts-sbom-import": {
       "types": "./dist/format/facts-sbom-import.d.ts",

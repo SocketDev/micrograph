@@ -1,6 +1,6 @@
 # FactsSBOM
 
-FactsSBOM is a spec of graphs as facts. It declares sorts of terms and the predicates over them; a document is a set of facts, each a predicate applied to terms. Producers each state one graph; documents compose by union. A document is written as text (§3) and shown to people in readable form (§3a). An assembler projects a document into another format (§7).
+FactsSBOM is a spec of facts. It declares sorts of terms and the predicates over them; a document is a set of facts, each a predicate applied to terms. Producers each state one graph; documents compose by union. A document is written as text (§3) and shown to people in readable form (§3a). An assembler projects a document into another format (§7).
 
 ## 0. Vocabulary
 

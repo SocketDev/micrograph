@@ -52,7 +52,7 @@ type ReferenceSubjects = {
   chain(from: SubjectKind, to: SubjectKind): readonly LiftForm[] | undefined
 }
 
-/** RS §8's subjects of a document, in its order, and FactsQL §1's lifts between them, by brute force. */
+/** FS §8's subjects of a document, in its order, and FactsQL §1's lifts between them, by brute force. */
 export function referenceSubjects(doc: readonly unknown[]): ReferenceSubjects {
   const type = (at: number) => fieldsAt(doc, at)['type']
   const list = (at: number, slot: string) => numbers(fieldsAt(doc, at)[slot])

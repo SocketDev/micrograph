@@ -18,7 +18,7 @@ const read = (path: string): unknown => JSON.parse(readFileSync(new URL(path, RO
 export function factModules(): ReadonlyMap<string, string> {
   return new Map([
     [
-      'src/facts/facts-sbom-facts.generated.ts',
+      'src/facts/facts-sbom.generated.ts',
       generateFactsSBOMSpecModule(read(SPEC), REGISTRIES.map(read), { source: `${SPEC} and the built-in registries` }),
     ],
     ...CLIENTS.map(([declarations, module]) => [module, generateFactsSBOMModule(read(declarations), { source: declarations })] as const),

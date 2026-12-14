@@ -91,7 +91,7 @@ function flatCore(count: number): { nodes: BuilderNode[]; subjects: Record<strin
 
 // A document's text as its writer writes it: the node blocks of `graph`, a record list, then the
 // declaration, chunk and overlay blocks, each record canonical JSON; scoped records by declaration,
-// then name (RS §8's writing).
+// then name (FS §8's writing).
 function writtenText(
   graph: readonly unknown[],
   declarations: readonly string[],
@@ -148,7 +148,7 @@ function writtenDocument(
   return writtenText(graph, declarations.lines, chunks, [...others, ...scoped])
 }
 
-// RS §10's node records as a record list, and its scoped records as written.
+// FS §10's node records as a record list, and its scoped records as written.
 function exampleParts(): { graph: unknown[]; scoped: string[] } {
   const doc: unknown = JSON.parse(RECORD_EXAMPLE)
   const scoped = field(doc, FACTS_SBOM_SPEC.overlays.key)
@@ -224,7 +224,7 @@ function formCases(): WriteCase[] {
   return cases
 }
 
-// A document's values and values set over them: each subject keeps both (RS §8 Claims).
+// A document's values and values set over them: each subject keeps both (FS §8 Claims).
 function loadedCase(): WriteCase {
   const count = 40
   const core = flatCore(count)
@@ -311,7 +311,7 @@ function chunkCases(): WriteCase[] {
   ]
 }
 
-// RS §10's graph as a builder records it, children before parents; references are input indices.
+// FS §10's graph as a builder records it, children before parents; references are input indices.
 function exampleInput(): { nodes: BuilderNode[]; values: BuilderValue[] } {
   const nodes: BuilderNode[] = []
   const add = (node: BuilderNode) => nodes.push(node) - 1
@@ -348,7 +348,7 @@ function exampleInput(): { nodes: BuilderNode[]; values: BuilderValue[] } {
   return { nodes, values }
 }
 
-// RS §8's example: §10 with two advisories of a shared type, failureaccess 1.0.1 and 1.0.2 sharing the first.
+// FS §8's example: §10 with two advisories of a shared type, failureaccess 1.0.1 and 1.0.2 sharing the first.
 function sharedTypeCase(): WriteCase {
   const { nodes, values } = exampleInput()
   const lines = RECORD_EXAMPLE_AFFECTS
@@ -364,7 +364,7 @@ function sharedTypeCase(): WriteCase {
     summaries === undefined ||
     affects === undefined
   ) {
-    throw new Error("RS §8 no longer shows two declarations, a shared type's two member records and a scoped record")
+    throw new Error("FS §8 no longer shows two declarations, a shared type's two member records and a scoped record")
   }
   const { graph, scoped } = exampleParts()
   const expected = writtenText(graph, [advisoryType, affectsType], [], [...scoped, ids, summaries, affects])
@@ -388,7 +388,7 @@ function sharedTypeCase(): WriteCase {
   }
 }
 
-// RS §8's chunk examples on §10: guava's long list of advisories, and an advisory's long aliases.
+// FS §8's chunk examples on §10: guava's long list of advisories, and an advisory's long aliases.
 function advisoriesCase(): WriteCase {
   const { nodes, values } = exampleInput()
   const { graph, scoped } = exampleParts()
@@ -436,7 +436,7 @@ type ValidateCase = {
 
 type ProblemPlace = { readonly rule: string; readonly block?: string; readonly at?: number; readonly detail?: string }
 
-// RS §10's node records with each record `edit` names changed, or dropped where it gives undefined.
+// FS §10's node records with each record `edit` names changed, or dropped where it gives undefined.
 function editedList(edit: Readonly<Record<number, (record: Record<string, unknown>) => unknown>>): unknown[] {
   const doc = exampleDoc()
   return doc.flatMap((record, at) => {
@@ -589,7 +589,7 @@ function validateCases(): ValidateCase[] {
   })
 }
 
-// RS §10 with `example.affects`, `example.hash` and `example.size` on its packages, as the reference writes them.
+// FS §10 with `example.affects`, `example.hash` and `example.size` on its packages, as the reference writes them.
 function exampleWith(affects: readonly unknown[], hashes: readonly unknown[] = [], sizes: readonly unknown[] = []): Doc {
   const { graph, scoped } = exampleParts()
   return JSON.parse(
@@ -606,7 +606,7 @@ function exampleWith(affects: readonly unknown[], hashes: readonly unknown[] = [
   )
 }
 
-// RS §10 with, for each overlay `values` names, its values on the packages, as the reference writes them.
+// FS §10 with, for each overlay `values` names, its values on the packages, as the reference writes them.
 function exampleOf(values: Readonly<Record<string, readonly unknown[]>>): Doc {
   const { graph, scoped } = exampleParts()
   const records = Object.entries(values).map(([name, perPackage]) => referenceOverlayRecord(name, [], perPackage, false))
@@ -1161,14 +1161,14 @@ type TextCase = {
   readonly expected: TextAnswer
 }
 
-// RS §10's text with members after its version, and the first package's id, as written here.
+// FS §10's text with members after its version, and the first package's id, as written here.
 async function textCases(): Promise<TextCase[]> {
   const valid = laidOut(FACTS_SBOM_SPEC, exampleDoc())
   const doc = JSON.stringify(valid)
   const version = `"version":${FACTS_SBOM_SPEC.version}`
   const id = '"pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar"'
   if (!doc.includes(version) || !doc.includes(id)) {
-    throw new Error('The text cases need RS §10 as written')
+    throw new Error('The text cases need FS §10 as written')
   }
   const text = (members: string, value = id) => doc.replace(version, `${version}${members}`).replace(id, value)
   const refused = (problem: string) => ({ refused: `Document text: ${problem}` })

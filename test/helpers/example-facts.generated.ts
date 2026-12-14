@@ -5,7 +5,7 @@ import {
   FactsSBOMScope,
   FactsSBOMStatements,
   factsSBOMQueriesOf,
-} from '@socketsecurity/facts/facts-sbom-facts'
+} from '@socketsecurity/facts/facts-sbom'
 
 import type { FactsSBOMDeclarations, FactsSBOMSubjectFor } from '@socketsecurity/facts/fact-builder'
 import type {
@@ -20,7 +20,7 @@ import type {
   FactVar,
   FactWordSlot,
 } from '@socketsecurity/facts/fact-query'
-import type { FactsSBOMQueries } from '@socketsecurity/facts/facts-sbom-facts'
+import type { FactsSBOMQueries } from '@socketsecurity/facts/facts-sbom'
 
 export const DECLARATIONS = {
   "example.scope": {"context":["workspace","word","group","dependency"],"value":{"type":"enum","values":["runtime","test"]}},

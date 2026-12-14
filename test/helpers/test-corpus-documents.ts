@@ -45,7 +45,7 @@ function memberPlans(seed: number, scale: number): MemberPlan[] {
 
 const GROUP_NAMES = ['main', 'test', 'build']
 
-// Recorded through the lockfile encoder, RS §4's precondition for W13; `shared` adds a second workspace
+// Recorded through the lockfile encoder, FS §4's precondition for W13; `shared` adds a second workspace
 // and a second producer that shares the first.
 /** A lockfile's text as written, and its node records as a record list. */
 export async function lockfileDocument(

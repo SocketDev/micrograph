@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-A spec language and engine for graphs as facts. A spec declares sorts of terms and the predicates over them; a document is a set of facts, each a predicate applied to terms. The engine builds, composes, validates and queries documents of any spec.
+A spec language and engine for facts. A spec declares sorts of terms and the predicates over them; a document is a set of facts, each a predicate applied to terms. The engine builds, composes, validates and queries documents of any spec.
 
 <p align="center">
   <picture>
@@ -87,7 +87,7 @@ A spec language and engine for graphs as facts. A spec declares sorts of terms a
 
 ```ts
 import { exportFactsSBOM } from '@socketsecurity/facts/fact-document'
-import { factsSBOMBuilder } from '@socketsecurity/facts/facts-sbom-facts'
+import { factsSBOMBuilder } from '@socketsecurity/facts/facts-sbom'
 
 const b = factsSBOMBuilder()
 const producer = b.producer({ tool: 'example' })
@@ -147,7 +147,7 @@ Queries in [FactsQL](docs/query-language.md) are typed from the same declaration
 
 ```ts
 import { factEngine } from '@socketsecurity/facts/fact-engine'
-import { factsSBOMQueries } from '@socketsecurity/facts/facts-sbom-facts'
+import { factsSBOMQueries } from '@socketsecurity/facts/facts-sbom'
 
 const q = factsSBOMQueries()
 const engine = await factEngine(document)

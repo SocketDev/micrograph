@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { FactsSBOMBuilder } from '@socketsecurity/facts/fact-builder'
 import { FactQueryError, factEngine } from '@socketsecurity/facts/fact-engine'
 import { FactParamQuery, cmp, eq, field, glob } from '@socketsecurity/facts/fact-query'
-import { FACTS_SBOM_DECLARATIONS, factsSBOMBuilder, factsSBOMQueries } from '@socketsecurity/facts/facts-sbom-facts'
+import { FACTS_SBOM_DECLARATIONS, factsSBOMBuilder, factsSBOMQueries } from '@socketsecurity/facts/facts-sbom'
 
 import { DECLARATIONS, Scope, Statements, builder, queries } from '../helpers/example-facts.generated.js'
 import { FAILUREACCESS, example } from '../helpers/test-domain.js'
@@ -30,7 +30,7 @@ const FA2 = FAILUREACCESS
 const GUAVA = 'pkg:maven/com.google.guava/guava@33.0.0-jre?type=jar'
 const JIMFS = 'pkg:maven/com.google.jimfs/jimfs@1.3.0?type=jar'
 
-/** RS §10's Maven reactor, as docs/query-language.md §10 lists it. */
+/** FS §10's Maven reactor, as docs/query-language.md §10 lists it. */
 async function reactor(): Promise<FactsSBOMDocument> {
   const b = factsSBOMBuilder()
   const workspace = b.producer({ tool: 'maven', source: 'pom.xml' }).workspace()

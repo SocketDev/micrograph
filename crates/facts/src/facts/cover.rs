@@ -3,6 +3,7 @@ use std::ops::Range;
 use crate::facts::model::{NodeId, Part, Sort, Stored, Table, Tuples, WordId};
 use crate::facts::predicates::{DEPENDS_ON, DIRECT, REPLACED};
 use crate::util::seeded::HashMap;
+use crate::work::{Done, error};
 
 /// The dependencies a group reaches: its direct ones, then what they
 /// depend on, each replaced as the group replaces it.
@@ -381,7 +382,7 @@ const MEMBERS_BOUND: usize = 4;
 
 /// `stored` split into the facts kept as they are and those a cover
 /// stands for, with `given`, covered rows as stated, and how many facts
-/// both hold.
+/// both hold; refused if a pool could not count them.
 pub(crate) fn cover(
     stored: Stored,
     given: Option<Stored>,
@@ -389,7 +390,7 @@ pub(crate) fn cover(
     universe: Universe,
     contexts: &mut Contexts,
     groups: Option<&dyn Rows>,
-) -> Part {
+) -> Done<Part> {
     let given = given.unwrap_or_default();
     let width = stored.columns.len().max(given.columns.len() + 1);
     let after = omitted + 1..width;
@@ -549,8 +550,11 @@ pub(crate) fn cover(
         (start, given_start) = (end, given_end);
     }
     let kept = keep.iter().filter(|&&keep| keep).count();
+    if u32::try_from(kept + count).is_err() {
+        return error("A graph's facts of one predicate pass 2^32");
+    }
     if kept == stored.len && covered.is_empty() {
-        return Part::stated(stored);
+        return Ok(Part::stated(stored));
     }
     let covered = Stored::from_rows(width - 1, covered);
     let columns = stored
@@ -568,9 +572,9 @@ pub(crate) fn cover(
             kept_column
         })
         .collect();
-    Part {
+    Ok(Part {
         stated: Stored { len: kept, columns },
         covered: (covered.len > 0).then_some(covered),
         len: kept + count,
-    }
+    })
 }

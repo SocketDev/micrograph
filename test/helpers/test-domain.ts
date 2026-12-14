@@ -11,7 +11,7 @@ import { RECORD_EXAMPLE } from './test-record-example.js'
 
 export const FAILUREACCESS = 'pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar'
 
-/** `why` of failureaccess 1.0.2 in RS §10's example, k 3, with its total, by source. */
+/** `why` of failureaccess 1.0.2 in FS §10's example, k 3, with its total, by source. */
 export const FAILUREACCESS_WHY = [{ package: 1, source: 15, chains: [[12, 5], [12, 6, 0], [14, 5], [14, 6, 2]], paths: [1, 3], total: 2 }]
 
 /** The first JSON block of `file`'s §10. */

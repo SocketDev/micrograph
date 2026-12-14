@@ -1,6 +1,6 @@
 # FactsQL
 
-FactsQL is one query language over the facts of a document. A query is a JSON tree (§2), compiled against a spec (§1), then run over one document. FactsSBOM (`docs/facts-sbom.md`, cited as RS) is the worked example.
+FactsQL is one query language over the facts of a document. A query is a JSON tree (§2), compiled against a spec (§1), then run over one document. FactsSBOM (`docs/facts-sbom.md`, cited as FS) is the worked example.
 
 ## 0. Foundations
 
@@ -23,12 +23,12 @@ FactsQL is one query language over the facts of a document. A query is a JSON tr
 
 ## 1. Model
 
-- **Terms** (RS): words, dependencies and groups, numbered document-wide; workspaces, local to their graph; graphs; values.
+- **Terms** (FS): words, dependencies and groups, numbered document-wide; workspaces, local to their graph; graphs; values.
 - **Facts:** a predicate's tuples. An identifying predicate's facts (`define`) are the document's; a stated predicate's are a graph's.
 - **Spec:** `sorts`; named value `types`; `define` and `state` predicates, each with `columns` (a sort, a union of sorts, or a value type) and optional `roles`; `walks`; `domain`. A host adds its own predicates, each stated per graph; a name the spec holds, or one given twice, is refused (`spec`).
   - Value columns follow term columns; a term column after a value column is refused (`spec`).
   - A column's default role is its sort's name, its union's sort names in camelCase joined by `Or` in declared order (`dependencyOrGroup`), or `value`; repeats are numbered from 2 in column order (`dependency`, `dependency2`). A host's predicates take default roles.
-- **Predicate names:** a query names a spec predicate by its name. It reads every declaration of that name the document holds with the spec's signature (RS §8) and place, their facts' union; none such has no facts. A walk, and the domain's `package`, read exactly one.
+- **Predicate names:** a query names a spec predicate by its name. It reads every declaration of that name the document holds with the spec's signature (FS §8) and place, their facts' union; none such has no facts. A walk, and the domain's `package`, read exactly one.
 - **Walk** `W`: `from` (a sort, group or workspace), `roots` (a predicate `(from, dependency)`, identifying when `from` is group, else stated), `step` (identifying, `(dependency, dependency)`), and optionally `replace` (identifying, `(from, dependency, dependency)`), `unresolved` and `incomplete` (predicates of one column of dependencies or groups).
 - **Reading** of a source `s`: start at each `r` with `roots(s, r)`, not replaced. A node `n` has an edge, for each `step(n, m)`, to each `t` with `replace(s, m, t)`, or to `m` where `s` replaces `m` by none. A replacement's target is not replaced again.
   - Edges are a set: two steps that `s`'s replacements send to one node are one edge.
@@ -40,7 +40,7 @@ FactsQL is one query language over the facts of a document. A query is a JSON tr
 
 ## 2. Grammar
 
-Notation as RS §2.
+Notation as FS §2.
 
 ```ebnf
 Query    ::= Rows | Paths | Answer
@@ -113,7 +113,7 @@ Compilation gives each variable a sort and each node its columns, and refuses wh
 - **C4 `value`:** an `eq` or `in` value that is not a JSON value, such as a non-finite number; a `cmp` number that is not finite.
 - **C5 `ref`:** a `ref` no enclosing `let` binds. An inner `let` shadows an outer one.
 - **C6 `limit`:** a `Pos` that is not a whole number ≥ 1; nesting deeper, or more nodes, than the host's limits. Patterns, tests and `Pred`s are nodes, and a `countBy`'s `by` its `field`s over `exists` (C7).
-- **C7 `value`:** a test that fits no value the column's declared type (RS §8) gives: named types followed, each alternative of a union a type there. A word is tested as a string; a dependency, group, workspace, union or graph by no test.
+- **C7 `value`:** a test that fits no value the column's declared type (FS §8) gives: named types followed, each alternative of a union a type there. A word is tested as a string; a dependency, group, workspace, union or graph by no test.
   - `eq` or `in` with a value the type does not accept, or `in` without values; `and` or `or` without tests.
   - `cmp` where the type has no `natural`; `glob` where it has no `string`, `hex` or `enum`.
   - `field` where it has no object with member `name` and no map; its test is checked against that member's or the map's value type.
@@ -134,7 +134,7 @@ Compilation gives each variable a sort and each node its columns, and refuses wh
 - **Rows** `R(s₁ … sₙ)`: the rows of a sub-query, one slot per column.
 - **`match`:** the join of its patterns, filtered by its tests, projected onto `select`. `_` in a walk, closure or rows pattern is a term no other slot names.
 - **Tests:** a `Pred` is true or false of every value `v`:
-  - `eq`: `v`'s canonical JSON (RS §6) equals `value`'s; `in`: `eq` holds for one of `values`.
+  - `eq`: `v`'s canonical JSON (FS §6) equals `value`'s; `in`: `eq` holds for one of `values`.
   - `cmp`: `v` is a number that compares so with `value`.
   - `glob`: `v` is a string that matches one of `match`'s values: `*` matches any run of code points, `?` one code point, and every other character itself.
   - `field`: `v` is an object with member `name`, whose value `test` holds for.
@@ -225,7 +225,7 @@ A path is **condensed** when, in each strongly connected component of the graph 
   - With `byPackage`, an answer: per package `x`, the rows `introducedBy({x})` gives. Packages with none are left out.
 - **`dependents(packages, depth, within)`:** packages that bring a package in.
   - The packages named by a node `a` in some source's reading, or in a reading of the domain's `unreached` walk, with a path of 1 to `depth` edges (∞ without `depth`) from `a` to `deps(x)` in that reading.
-  - Reachability is per reading, because two dependencies of one package differ below (RS §5). So it is not a reverse closure lifted to packages.
+  - Reachability is per reading, because two dependencies of one package differ below (FS §5). So it is not a reverse closure lifted to packages.
   - With `within`, every node of the path from `a` but its last is in `⟦W⟧`.
   - Cost: linear in the reading graphs, read only at nodes with a path to `deps(x)` in some reading.
 - **`dependencies(packages, depth, within)`:** packages a package brings in.
@@ -239,7 +239,7 @@ A path is **condensed** when, in each strongly connected component of the graph 
   - Cost: linear in the graph once, then per item in the states of `R` with a path to a state of `D`.
 - **`variants(workspaces)`:** packages that one workspace reads in several ways.
   - Per workspace (default: every workspace a domain `sources` row names), each package named by two or more distinct dependencies that the readings of the workspace's sources and its `unreached` reading reach, with those dependencies.
-  - Package ids are opaque (RS §3), so versions of one name are not compared.
+  - Package ids are opaque (FS §3), so versions of one name are not compared.
 - **`explain(packages, sources, attach)`:** why each package is present, as one graph with what facts say of it.
   - Per package `x`, the graphs (§4.3) of `paths(walk, sources, deps(x))`, united over sources. Packages with no path are left out.
   - Each attach is matched at each state `(s, n)` with the sources' column names bound to the row of `s` and `?dependency` to `n`; one whose patterns name no `?dependency` only at root states. Each `value` it gives is an attribution of the state.
@@ -273,7 +273,7 @@ Rule    ::= "param" | "limit"                                         -- §9
 |---|---|
 | word | its index in `words` |
 | dependency, group | its number |
-| union | `n·k + j` (RS §3): `n` the term as its own sort is written, a workspace its index among all workspaces in graph order; `j` its sort's place among the union's `k` sorts in the order word, dependency, group, workspace. In a dependency or group column, dependency 3 is 6 and group 3 is 7. |
+| union | `n·k + j` (FS §3): `n` the term as its own sort is written, a workspace its index among all workspaces in graph order; `j` its sort's place among the union's `k` sorts in the order word, dependency, group, workspace. In a dependency or group column, dependency 3 is 6 and group 3 is 7. |
 | workspace | its graph's index, then its number in that graph |
 | graph | its index in `graphs` |
 | value | its canonical JSON |
@@ -362,7 +362,7 @@ No well-sorted query is refused for its shape.
 
 ## 10. Example
 
-RS §10's Maven reactor, as the engine numbers it:
+FS §10's Maven reactor, as the engine numbers it:
 
 - Words: 0 `main`, 1 `maven`, 2 `org.example:a`, 3 `org.example:b`, 4 `org.example:parent`, 5 failureaccess 1.0.1, 6 failureaccess 1.0.2, 7 guava, 8 jimfs, 9 `pkg:maven/org.example/a@1.0`, 10 `pom.xml`, 11 `test`.
 - Dependencies: 0 module `a`, 1 failureaccess 1.0.1, 2 failureaccess 1.0.2, 3 guava with 1.0.1, 4 guava with 1.0.2, 5 jimfs. `dependsOn`: 0→4, 3→1, 4→2, 5→4.

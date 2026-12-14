@@ -50,7 +50,7 @@ function twoWorkspaces(seed: number): unknown[] {
   return [...modules.slice(0, workspace + 1), second, listing, other]
 }
 
-// RS §8: a reading from a source's roots.
+// FS §8: a reading from a source's roots.
 function reading(walk: ReferenceWalk, source: number): Set<number> {
   const seen = new Set<number>()
   const stack = [...walk.roots(source)]

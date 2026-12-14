@@ -1,7 +1,7 @@
 import { FactsSBOMBuilder } from '@socketsecurity/facts/fact-builder'
 import { factEngine } from '@socketsecurity/facts/fact-engine'
 import { cmp, eq, field, glob } from '@socketsecurity/facts/fact-query'
-import { factsSBOMBuilder, factsSBOMQueries } from '@socketsecurity/facts/facts-sbom-facts'
+import { factsSBOMBuilder, factsSBOMQueries } from '@socketsecurity/facts/facts-sbom'
 
 import { DECLARATIONS, builder, queries } from '../test/helpers/example-facts.generated.js'
 

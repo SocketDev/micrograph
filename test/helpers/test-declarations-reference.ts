@@ -18,7 +18,7 @@ type Spelled = {
   readonly level: number
 }
 
-// RS §8's declaration of an overlay or a named type, the types it names declared apart.
+// FS §8's declaration of an overlay or a named type, the types it names declared apart.
 function spelled(
   name: string,
   head: Readonly<Record<string, unknown>>,
@@ -79,7 +79,7 @@ export type ReferenceDeclarations = {
 }
 
 /**
- * RS §3's declaration block for the registry's overlays `names`: each one not equal to the
+ * FS §3's declaration block for the registry's overlays `names`: each one not equal to the
  * built-in of its name, and the types they name; by level, then canonical JSON as written.
  */
 export function referenceDeclarations(

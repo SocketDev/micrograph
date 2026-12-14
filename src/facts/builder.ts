@@ -4,7 +4,7 @@ import { FactsSBOMDocument } from './document.js'
 
 import type { GraphDeclaredValue, GraphTypeDeclaration } from '../overlay/overlay-type-declarations.js'
 import type { NativeFactWriter } from '../query/graph-query-native.js'
-import type { FACTS_SBOM_DECLARATIONS } from './facts-sbom-facts.generated.js'
+import type { FACTS_SBOM_DECLARATIONS } from './facts-sbom.generated.js'
 import type { FactDeclared } from './query.js'
 
 export type FactsSBOMTermSort = 'word' | 'workspace' | 'group' | 'dependency'

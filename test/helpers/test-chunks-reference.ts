@@ -46,7 +46,7 @@ export type ReferenceRecord = {
   readonly column?: readonly string[]
 }
 
-/** A subject's claims of a single-valued overlay (RS §8 Claims). */
+/** A subject's claims of a single-valued overlay (FS §8 Claims). */
 export class ReferenceClaims {
   constructor(readonly values: readonly unknown[]) {}
 }
@@ -58,7 +58,7 @@ function sortedDistinct(values: readonly unknown[]): unknown[] {
 }
 
 /**
- * RS §8's record of one overlay or spot over one scope's subjects, `values` a value, a repeatable
+ * FS §8's record of one overlay or spot over one scope's subjects, `values` a value, a repeatable
  * overlay's list, a single-valued one's claims or undefined per subject, by its rules for choosing
  * a form; undefined where no subject has one.
  */
@@ -217,7 +217,7 @@ type Space = { readonly type: GraphValueType; readonly items: Map<string, unknow
 type Pending = { readonly record: ReferenceRecord; readonly type: GraphValueType }
 
 /**
- * RS §8's writing of scoped records, their item spaces and lists: the chunk block in RS §6's order,
+ * FS §8's writing of scoped records, their item spaces and lists: the chunk block in FS §6's order,
  * and the scoped records, as canonical JSON under their blocks' keys.
  */
 export class ReferenceWriter {
@@ -431,7 +431,7 @@ export class ReferenceWriter {
     return pending
   }
 
-  /** `declarationOf` gives the declaration (RS §8) a spot's records name, if any. */
+  /** `declarationOf` gives the declaration (FS §8) a spot's records name, if any. */
   records(
     declarationOf: (spot: string) => number | undefined = () => undefined,
   ): { readonly chunks: string[]; readonly scoped: string[] } {

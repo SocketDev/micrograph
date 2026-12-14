@@ -77,7 +77,7 @@ function hostFile(overlays: ReadonlyMap<string, ReferenceOverlay>): string {
   return `{\n${lines.join(',\n')}\n}\n`
 }
 
-// RS §10's overlay values on their subjects, as its document states them.
+// FS §10's overlay values on their subjects, as its document states them.
 function exampleOverlays(): Map<string, ReferenceOverlay> {
   const value = (path: SubjectPath, json: unknown) => [path, canonicalJson(json)] as const
   return new Map<string, ReferenceOverlay>([
@@ -171,7 +171,7 @@ function testOverlays(doc: readonly unknown[], seed: number): Map<string, Refere
       .of('package')
       .flatMap((path, at) => ((at + seed) % 3 ? [[path, canonicalJson(`${((at * 11) % 256).toString(16).padStart(2, '0')}0f`)] as const] : [])),
   })
-  // Two values of a single-valued overlay are a subject's claims (RS §8 Claims).
+  // Two values of a single-valued overlay are a subject's claims (FS §8 Claims).
   overlays.set('test.claimed', {
     kind: 'package',
     values: subjects.of('package').flatMap((path, at): (readonly [SubjectPath, string])[] => {
@@ -197,7 +197,7 @@ async function rebuilt(doc: readonly unknown[]): Promise<unknown[]> {
   return nodeListOf(FACTS_SBOM_SPEC, await store.document())
 }
 
-// RS §10 with b's main group unresolved, a's test group incomplete and failureaccess 1.0.1 unresolved.
+// FS §10 with b's main group unresolved, a's test group incomplete and failureaccess 1.0.1 unresolved.
 function flaggedExample(): unknown[] {
   const doc = exampleDoc()
   const flags = new Map<number, object>([
@@ -628,7 +628,7 @@ function operatorCases(cases: Cases, first: string, second = first): void {
   })
 }
 
-// RS §10's example.
+// FS §10's example.
 function exampleCases(cases: Cases): void {
   const failureaccess = named(FAILUREACCESS)
   const older = named('pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar')
