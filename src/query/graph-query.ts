@@ -168,7 +168,7 @@ export type GraphQuerySort =
   | `subjects:${string}`
   | `occurrences:${string}`
 
-export const GRAPH_QUERY_RULES = ['sort', 'overlay', 'ref', 'limit', 'param', 'spec', 'value'] as const
+export const GRAPH_QUERY_RULES = ['sort', 'overlay', 'ref', 'limit', 'param', 'spec', 'value', 'predicate'] as const
 
 export type GraphQueryRule = (typeof GRAPH_QUERY_RULES)[number]
 

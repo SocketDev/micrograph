@@ -1,0 +1,277 @@
+use std::sync::{Arc, Mutex};
+
+use rustc_hash::FxHashSet;
+
+use crate::cache::{Cache, Ledger, Victims, locked};
+use crate::facts::Document;
+use crate::memory::Memory;
+use crate::query::engine::Params;
+use crate::query::facts::answer::{self, Answer};
+use crate::query::facts::ast::Query;
+use crate::query::facts::eval::Run;
+use crate::query::facts::index::{self, Index};
+use crate::query::facts::plan::{Catalog, Compiled, Plan, VSort, compile};
+use crate::query::facts::space::Space;
+use crate::query::facts::spec::FactSpec;
+use crate::query::facts::walk::{FactWalk, WalkLists, WalkSorts};
+use crate::query::model::{Model, Reverses};
+use crate::query::node::Limits;
+use crate::util::bytes::{HeapBytes, arc_bytes};
+use crate::util::hybrid::{Chunk, Chunks, HybridSet};
+use crate::work::{Done, Meter, Rule, Work, default_cache_limit, query_error};
+
+/// Queries over a document of facts.
+pub struct FactEngine {
+    pub document: Arc<Document>,
+    pub catalog: Catalog,
+    pub space: Space,
+    indexes: Cache<(usize, Vec<u32>), Arc<Index>>,
+    walks: Cache<usize, Arc<WalkLists>>,
+    models: Cache<usize, Arc<Model>>,
+    reverses: Vec<Arc<Reverses>>,
+    readings: Cache<(usize, i32), Arc<SourceReading>>,
+    chunks: Mutex<Chunks>,
+    marks: Vec<u32>,
+    ledger: Arc<Ledger>,
+}
+
+impl FactEngine {
+    /// `marks`, a query of one column of dependencies, names nodes the host could not
+    /// resolve: each counts as unresolved for the caveat.
+    pub fn new(
+        document: Arc<Document>,
+        spec: Arc<FactSpec>,
+        marks: Option<&Query>,
+    ) -> Done<FactEngine> {
+        let bytes = document_bytes(&document);
+        let unlimited = Meter {
+            budget: f64::INFINITY,
+            time_limit_ms: f64::INFINITY,
+            memory_limit: f64::INFINITY,
+            asked: std::time::Instant::now(),
+        };
+        let mut work = Work::new("marks", &unlimited);
+        let catalog = Catalog::new(spec, &document)?;
+        let space = Space::new(&document, &mut work)?;
+        let reverses = catalog.walks.iter().map(|_| Arc::default()).collect();
+        let mut engine = FactEngine {
+            document,
+            catalog,
+            space,
+            indexes: Cache::default(),
+            walks: Cache::default(),
+            models: Cache::default(),
+            reverses,
+            readings: Cache::default(),
+            chunks: Mutex::default(),
+            marks: Vec::new(),
+            ledger: Ledger::new(default_cache_limit(bytes), Memory::engine().clone()),
+        };
+        if let Some(marks) = marks {
+            let compiled = engine.compile(marks, crate::query::node::LIMITS)?;
+            let Plan::Rows(rows) = &compiled.plan else {
+                return query_error(Rule::Sort, "The marks are rows of dependencies".into());
+            };
+            if !matches!(rows.sorts.as_slice(), [VSort::Dependency]) {
+                return query_error(
+                    Rule::Sort,
+                    "The marks are one column of dependencies".into(),
+                );
+            }
+            let params = Params::default();
+            let run = Run::new(&engine, &params, compiled.slots);
+            let marked = run.rows(rows, &mut work)?.column(0, &mut work)?;
+            engine.marks = marked;
+            engine.indexes = Cache::default();
+            engine.walks = Cache::default();
+            engine.models = Cache::default();
+            engine.reverses = engine
+                .catalog
+                .walks
+                .iter()
+                .map(|_| Arc::default())
+                .collect();
+            engine.readings = Cache::default();
+        }
+        Ok(engine)
+    }
+
+    pub fn ledger(&self) -> &Arc<Ledger> {
+        &self.ledger
+    }
+
+    pub fn work(&self, operator: &str, meter: &Meter) -> Work {
+        Work::of(operator, meter, self.ledger.clone())
+    }
+
+    pub fn compile(&self, query: &Query, limits: Limits) -> Done<Compiled> {
+        compile(&self.catalog, query, limits)
+    }
+
+    /// Runs a compiled query to its answer, as JSON.
+    pub fn run(&self, compiled: &Compiled, params: &Params, work: &mut Work) -> Done<Answer> {
+        for name in &compiled.params {
+            if !params.contains_key(name) {
+                return query_error(Rule::Param, format!("No value for ${name}"));
+            }
+        }
+        let run = Run::new(self, params, compiled.slots);
+        answer::answer(&run, &compiled.plan, work)
+    }
+
+    /// Drops the entries no run uses that take the cache past its limit.
+    pub fn settle(&self) {
+        let mut held = FxHashSet::default();
+        loop {
+            let victims = self.ledger.victims_within(None, &held);
+            if victims.is_empty() {
+                return;
+            }
+            let victims = Victims::waiting(victims);
+            self.indexes.evict(&victims);
+            self.walks.evict(&victims);
+            self.models
+                .evict_nested(&victims, |model| model.evict(&victims));
+            for reverses in &self.reverses {
+                reverses.evict(&victims);
+            }
+            self.readings.evict(&victims);
+            locked(&self.chunks).prune();
+            held.extend(
+                victims
+                    .into_ids()
+                    .into_iter()
+                    .filter(|&id| self.ledger.alive(id)),
+            );
+        }
+    }
+
+    /// The facts of a predicate over `layout`, as an index built once.
+    pub fn index(
+        &self,
+        predicate: usize,
+        layout: &[u32],
+        equal: &[(u32, u32)],
+        work: &mut Work,
+    ) -> Done<Arc<Index>> {
+        let mut key = layout.to_vec();
+        key.push(index::GRAPH - 1);
+        key.extend(equal.iter().flat_map(|&(x, y)| [x, y]));
+        let known = &self.catalog.predicates[predicate];
+        self.indexes.get(work, &(predicate, key), |held, work| {
+            index::build(
+                &self.document,
+                &self.space,
+                known,
+                layout,
+                equal,
+                held,
+                work,
+            )
+        })
+    }
+
+    pub fn walk_lists(&self, walk: usize, work: &mut Work) -> Done<Arc<WalkLists>> {
+        self.walks.get(work, &walk, |_, work| {
+            let known = &self.catalog.walks[walk];
+            let id = |at: usize| {
+                self.catalog.predicates[at]
+                    .id
+                    .expect("the catalog refuses walks over predicates the document lacks")
+            };
+            let sorts = match known.from {
+                VSort::Group => WalkSorts {
+                    nodes: self.space.dependencies,
+                    sources: self.space.groups,
+                    source_base: self.space.dependencies,
+                    stated_roots: false,
+                },
+                _ => WalkSorts {
+                    nodes: self.space.dependencies,
+                    sources: self.space.below(&VSort::Workspace),
+                    source_base: 0,
+                    stated_roots: true,
+                },
+            };
+            let flags: Vec<(u32, bool)> = known
+                .flags
+                .iter()
+                .filter(|(at, _)| self.catalog.predicates[*at].id.is_some())
+                .map(|&(at, incomplete)| (id(at), incomplete))
+                .collect();
+            let mut lists = WalkLists::new(
+                &self.document,
+                &known.name,
+                sorts,
+                &self.space.workspace_starts,
+                id(known.roots),
+                id(known.step),
+                known.replace.map(id),
+                &flags,
+                work,
+            )?;
+            lists.mark(&self.marks);
+            Ok(lists)
+        })
+    }
+
+    /// The walk's model with the owners `owners` lists, sharing what its sources decide.
+    pub fn model(
+        &self,
+        walk: usize,
+        owners: Option<crate::util::lists::Lists>,
+        work: &mut Work,
+    ) -> Done<Model> {
+        let lists = self.walk_lists(walk, work)?;
+        let base = self.models.get(work, &walk, |_, _| {
+            Ok(Model::of_facts(
+                Arc::new(FactWalk::new(lists.clone(), None)),
+                &self.reverses[walk],
+            ))
+        })?;
+        Ok(base.with_owners(Arc::new(FactWalk::new(lists, owners))))
+    }
+
+    /// The nodes of a source's reading, built once while the cache keeps it.
+    pub fn reading(
+        &self,
+        walk: usize,
+        lists: &WalkLists,
+        source: i32,
+        work: &mut Work,
+    ) -> Done<Arc<SourceReading>> {
+        self.readings
+            .get_with(work, &(walk, source), Arc::clone, |held, work| {
+                let nodes = lists.reading(source, held, work)?;
+                let flagged: Vec<i32> = nodes
+                    .iter()
+                    .map(|&node| node as i32)
+                    .filter(|&node| lists.unresolved(node))
+                    .collect();
+                let set = HybridSet::built(nodes, lists.nodes, &mut locked(&self.chunks), work)?;
+                let bytes =
+                    set.heap_bytes() + set.chunks() * arc_bytes::<Chunk>() + flagged.heap_bytes();
+                Ok((Arc::new(SourceReading { set, flagged }), bytes))
+            })
+    }
+}
+
+/// A source's reading: its nodes, and those of them that may hide more.
+pub struct SourceReading {
+    pub set: HybridSet,
+    pub flagged: Vec<i32>,
+}
+
+fn document_bytes(document: &Document) -> usize {
+    let mut bytes = 0;
+    for predicate in 0..document.predicates().len() as u32 {
+        let relation = document.define(predicate);
+        bytes += relation.len() * document.predicates()[predicate as usize].columns.len() * 4;
+    }
+    for graph in document.graphs() {
+        for (predicate, relation) in graph.relations() {
+            bytes += relation.len() * document.predicates()[predicate as usize].columns.len() * 4;
+        }
+    }
+    bytes
+}
