@@ -162,6 +162,8 @@ const answer = await engine.run(read)
 
 - A `match` callback only builds patterns: it runs again wherever `$.rows` reads its rows.
 - `$.rows` does not read a `sources` op's rows; match the partition instead.
+- Answers name words by index: `document.word(index)` reads one, `document.wordOf(text)` finds one.
+- `lockfileFormBreaks(document)` lists workspaces not in lockfile form (W13).
 
 A client declares its own predicates in a JSON file of the writer's form and generates a module of them: `DECLARATIONS`, `Scope`, `Statements`, `queries()` and `builder()`. A dotted name is a namespace, as in `$.example.scope()` and `b.state.example.scope(group, 'test')`:
 
@@ -173,4 +175,4 @@ const declarations = JSON.parse(readFileSync('facts.json', 'utf8'))
 writeFileSync('facts.generated.ts', generateMicroSBOMModule(declarations, { source: 'facts.json' }))
 ```
 
-`checkMicroSBOMModule(declarations, 'facts.generated.ts', { source: 'facts.json' })`, in the client's own tests, throws when the module is stale. An engine reads the client's predicates given `factEngine(document, { predicates: DECLARATIONS })`.
+`checkMicroSBOMModule(declarations, 'facts.generated.ts', { source: 'facts.json' })`, in the client's own tests, throws when the module is stale. An engine reads the predicates the document declares, or those `factEngine(document, { predicates: DECLARATIONS })` gives; `document.declarations()` lists the document's.
