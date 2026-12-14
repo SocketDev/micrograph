@@ -1,5 +1,19 @@
-use crate::facts::model::{Document, Predicate, PredicateId, Sort};
-use crate::work::{Done, Work};
+use std::sync::Arc;
+
+use crate::facts::model::{
+    Document, Graph, NodeId, Place, Predicate, PredicateId, Sort, Stored, TypeId, ValueId, Words,
+};
+use crate::facts::predicates::{
+    DEPENDS_ON, DIRECT, INCOMPLETE, MODULE, NAME, OPEN_LISTS, PACKAGE, REPLACED, UNRESOLVED,
+    built_ins,
+};
+use crate::facts::value::Values;
+use crate::overlay::ordered::Json;
+use crate::overlay::types::{Type, TypeError, ValueType, fail, same_type, value_type};
+use crate::util::js::compare_code_units;
+use crate::util::refine::{Rankable, rank_by_first};
+use crate::util::seeded::HashMap;
+use crate::work::{Done, Work, error};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BWord(u32);
@@ -16,18 +30,28 @@ pub enum Term<'a> {
     Node(BNode),
     Workspace(u32),
     Value(&'a serde_json::Value),
+    /// A value of another document, as it is there.
+    Stored(&'a Document, ValueId),
 }
 
+/// Facts with provisional numbers: a word as made, a node column as
+/// dependency `2i` or group `2i + 1`, a dependency or group column as `i`.
 pub struct Builder {
     predicates: Vec<Predicate>,
+    /// Named types, each a `ValueType::Named`.
+    types: Vec<Type>,
     words: Vec<Box<str>>,
+    word_at: HashMap<Box<str>, u32>,
     dependencies: u32,
     groups: u32,
+    values: Values,
+    define: Vec<Vec<u32>>,
     graphs: Vec<Staged>,
 }
 
 struct Staged {
     workspaces: u32,
+    facts: HashMap<PredicateId, Vec<u32>>,
 }
 
 pub struct GraphBuilder<'b> {
@@ -37,21 +61,119 @@ pub struct GraphBuilder<'b> {
 
 impl Builder {
     pub fn new(work: &mut Work) -> Builder {
-        todo!()
+        let predicates = built_ins();
+        Builder {
+            define: vec![Vec::new(); predicates.len()],
+            predicates,
+            types: Vec::new(),
+            words: Vec::new(),
+            word_at: HashMap::default(),
+            dependencies: 0,
+            groups: 0,
+            values: Values::default(),
+            graphs: Vec::new(),
+        }
     }
 
-    /// A named type, for the `{"ref": name}` value types of later declarations.
-    pub fn declare_type(&mut self, name: &str, value_type: &serde_json::Value) -> Done<()> {
-        todo!()
+    /// A named type; its `{"ref": name}`s name types of `uses`.
+    pub fn declare_type(
+        &mut self,
+        name: &str,
+        value_type: &serde_json::Value,
+        uses: &[TypeId],
+    ) -> Done<TypeId> {
+        let named: Type = Arc::new(ValueType::Named {
+            name: name.to_string(),
+            shared: false,
+            value: self.compile(value_type, name, uses)?,
+        });
+        if let Some(found) = self.types.iter().position(|known| same_type(known, &named)) {
+            return Ok(found as TypeId);
+        }
+        self.types.push(named);
+        Ok(self.types.len() as TypeId - 1)
     }
 
+    fn compile(&self, value_type: &serde_json::Value, place: &str, uses: &[TypeId]) -> Done<Type> {
+        let json: Json = serde_json::from_value(value_type.clone())
+            .map_err(|problem| crate::work::Fail::Error(problem.to_string()))?;
+        let mut used = Vec::with_capacity(uses.len());
+        for &type_id in uses {
+            match self.types.get(type_id as usize) {
+                Some(named) => used.push(named.clone()),
+                None => return error(format!("{place} uses no type {type_id}")),
+            }
+        }
+        let named = |name: &str, place: &str| -> Result<Type, TypeError> {
+            let mut found = used.iter().filter(
+                |named| matches!(&***named, ValueType::Named { name: known, .. } if known == name),
+            );
+            match (found.next(), found.next()) {
+                (Some(named), None) => Ok(named.clone()),
+                (Some(_), Some(_)) => fail(place, &format!("uses two types {name}")),
+                (None, _) => fail(place, &format!("uses no type {name}")),
+            }
+        };
+        value_type_of(&json, &named, place)
+    }
+
+    /// A predicate of `columns`, then a value column of `value_type` if given.
     pub fn declare(
         &mut self,
         name: &str,
         columns: &[Sort],
         value_type: Option<&serde_json::Value>,
+        uses: &[TypeId],
     ) -> Done<PredicateId> {
-        todo!()
+        let mut sorts = columns.to_vec();
+        if let Some(value_type) = value_type {
+            sorts.push(Sort::Value(self.compile(value_type, name, uses)?));
+        }
+        self.declare_sorts(name, sorts)
+    }
+
+    fn declare_sorts(&mut self, name: &str, sorts: Vec<Sort>) -> Done<PredicateId> {
+        if name.is_empty() || name.contains(['/', '#']) {
+            return error(format!("Predicate name {name:?} is empty or has / or #"));
+        }
+        if sorts.is_empty() {
+            return error(format!("Predicate {name} has no columns"));
+        }
+        let found = self.predicates.iter().position(|known| {
+            &*known.name == name
+                && known.place == Place::Graph
+                && known.columns.len() == sorts.len()
+                && known.columns.iter().zip(&sorts).all(|(x, y)| x.same(y))
+        });
+        if let Some(found) = found {
+            return Ok(found as PredicateId);
+        }
+        self.predicates.push(Predicate {
+            name: name.into(),
+            columns: sorts.into(),
+            place: Place::Graph,
+            built_in: false,
+        });
+        self.define.push(Vec::new());
+        Ok(self.predicates.len() as PredicateId - 1)
+    }
+
+    /// `document`'s predicate as this builder's; a built-in is this builder's own.
+    pub fn declare_from(
+        &mut self,
+        document: &Document,
+        predicate: PredicateId,
+    ) -> Done<PredicateId> {
+        let declared = &document.predicates()[predicate as usize];
+        if declared.built_in {
+            return Ok(self
+                .predicates
+                .iter()
+                .position(|own| own.built_in && own.name == declared.name)
+                .expect("built-ins are the same in every document")
+                as PredicateId);
+        }
+        self.declare_sorts(&declared.name, declared.columns.to_vec())
     }
 
     /// Indexed by `PredicateId`, as `Document::predicates`.
@@ -60,29 +182,132 @@ impl Builder {
     }
 
     pub fn predicate(&self, name: &str) -> Option<PredicateId> {
-        todo!()
+        self.predicates
+            .iter()
+            .position(|predicate| &*predicate.name == name)
+            .map(|at| at as PredicateId)
     }
 
     pub fn word(&mut self, text: &str) -> Done<BWord> {
-        todo!()
+        if let Some(&word) = self.word_at.get(text) {
+            return Ok(BWord(word));
+        }
+        let word = self.words.len() as u32;
+        self.words.push(text.into());
+        self.word_at.insert(text.into(), word);
+        Ok(BWord(word))
     }
 
+    /// Provisional; identity is settled by §5 at `finish`.
     pub fn dependency(&mut self) -> Done<BNode> {
-        todo!()
+        self.dependencies += 1;
+        Ok(BNode::Dependency(self.dependencies - 1))
     }
 
     pub fn group(&mut self) -> Done<BNode> {
-        todo!()
+        self.groups += 1;
+        Ok(BNode::Group(self.groups - 1))
     }
 
     /// An identifying fact: `dependsOn` facts may form cycles.
     pub fn define(&mut self, predicate: PredicateId, terms: &[Term]) -> Done<()> {
-        todo!()
+        let mut row = Vec::with_capacity(terms.len());
+        self.row(predicate, Place::Define, None, terms, &mut row)?;
+        self.define[predicate as usize].extend_from_slice(&row);
+        Ok(())
+    }
+
+    fn row(
+        &mut self,
+        predicate: PredicateId,
+        place: Place,
+        workspaces: Option<u32>,
+        terms: &[Term],
+        row: &mut Vec<u32>,
+    ) -> Done<()> {
+        let Some(declared) = self.predicates.get(predicate as usize) else {
+            return error(format!("No predicate {predicate}"));
+        };
+        if declared.place != place {
+            return error(format!(
+                "{} is not stated {}",
+                declared.name,
+                match place {
+                    Place::Define => "in define",
+                    Place::Graph => "in a graph",
+                }
+            ));
+        }
+        if declared.columns.len() != terms.len() {
+            return error(format!(
+                "{} takes {} terms, not {}",
+                declared.name,
+                declared.columns.len(),
+                terms.len()
+            ));
+        }
+        let columns = declared.columns.clone();
+        for (column, (sort, term)) in columns.iter().zip(terms).enumerate() {
+            let number = match (sort, term) {
+                (Sort::Word, Term::Word(BWord(word))) if *word < self.words.len() as u32 => *word,
+                (Sort::Dependency, Term::Node(BNode::Dependency(at)))
+                    if *at < self.dependencies =>
+                {
+                    *at
+                }
+                (Sort::Group, Term::Node(BNode::Group(at))) if *at < self.groups => *at,
+                (Sort::Node, Term::Node(BNode::Dependency(at))) if *at < self.dependencies => {
+                    2 * *at
+                }
+                (Sort::Node, Term::Node(BNode::Group(at))) if *at < self.groups => 2 * *at + 1,
+                (Sort::Workspace, Term::Workspace(at))
+                    if workspaces.is_some_and(|count| *at < count) =>
+                {
+                    *at
+                }
+                (Sort::Value(value_type), Term::Value(json)) => {
+                    let value = self.values.json(json);
+                    self.typed(value_type, value, predicate, column)?
+                }
+                (Sort::Value(value_type), Term::Stored(document, value)) => {
+                    let value = self.values.copy(document.values(), *value);
+                    self.typed(value_type, value, predicate, column)?
+                }
+                _ => {
+                    return error(format!(
+                        "{}'s column {column} takes no such term",
+                        self.predicates[predicate as usize].name
+                    ));
+                }
+            };
+            row.push(number);
+        }
+        Ok(())
+    }
+
+    fn typed(
+        &self,
+        value_type: &ValueType,
+        value: ValueId,
+        predicate: PredicateId,
+        column: usize,
+    ) -> Done<u32> {
+        if self.values.accepts(value_type, value) {
+            return Ok(value);
+        }
+        error(format!(
+            "{}'s column {column} does not take {}",
+            self.predicates[predicate as usize].name,
+            self.values.canonical(value)
+        ))
     }
 
     /// Graphs are numbered in the order they are made.
     pub fn graph(&mut self) -> GraphBuilder<'_> {
-        self.graphs.push(Staged { workspaces: 0 });
+        self.graphs.push(Staged {
+            workspaces: 0,
+            facts: HashMap::default(),
+        });
         let at = self.graphs.len() as u32 - 1;
         GraphBuilder { builder: self, at }
     }
@@ -94,8 +319,338 @@ impl Builder {
     }
 
     pub fn finish(self, work: &mut Work) -> Done<Document> {
-        todo!()
+        self.finish_numbered(work).map(|(document, _)| document)
     }
+
+    pub fn finish_numbered(self, work: &mut Work) -> Done<(Document, Numbering)> {
+        let Builder {
+            predicates,
+            words,
+            dependencies,
+            groups,
+            values,
+            mut define,
+            graphs,
+            ..
+        } = self;
+        let (words, word_order) = sorted_words(words);
+        let (values, value_order) = values.into_canonical();
+        let dependency_rank = rank_dependencies(dependencies, &define, &word_order);
+        let dependency_count = dependency_rank.iter().max().map_or(0, |&rank| rank + 1);
+        let group_rank = rank_groups(groups, &define, &word_order, &dependency_rank);
+        let group_count = group_rank.iter().max().map_or(0, |&rank| rank + 1);
+        let numbers = Numbers {
+            words: &word_order,
+            values: &value_order,
+            dependencies: &dependency_rank,
+            groups: &group_rank,
+            group_base: dependency_count,
+        };
+        let mut stored = Vec::with_capacity(predicates.len());
+        for (predicate, rows) in define.iter_mut().enumerate() {
+            let columns = &predicates[predicate].columns;
+            numbers.renumber(columns, rows, None);
+            stored.push(Stored::from_rows(columns.len(), std::mem::take(rows)));
+        }
+        let mut workspaces = Vec::with_capacity(graphs.len());
+        let graphs = graphs
+            .into_iter()
+            .map(|staged| {
+                let (graph, order) = numbers.graph(&predicates, staged);
+                workspaces.push(order);
+                graph
+            })
+            .collect();
+        let nodes = dependency_rank
+            .iter()
+            .copied()
+            .chain(group_rank.iter().map(|&rank| dependency_count + rank))
+            .collect();
+        let numbering = Numbering {
+            graphs: (0..workspaces.len() as u32).collect(),
+            workspaces,
+            nodes,
+        };
+        let document = Document {
+            words,
+            dependencies: dependency_count,
+            groups: group_count,
+            predicates,
+            define: stored,
+            graphs,
+            values,
+            skipped: Vec::new(),
+        };
+        Ok((document, numbering))
+    }
+}
+
+/// Where `finish_numbered` put what was staged: graphs in `graph()` order,
+/// each graph's workspaces in `workspace()` order, and nodes in the order
+/// made, dependencies first.
+pub struct Numbering {
+    pub graphs: Vec<u32>,
+    pub workspaces: Vec<Vec<u32>>,
+    pub nodes: Vec<NodeId>,
+}
+
+fn value_type_of(
+    json: &Json,
+    named: &dyn Fn(&str, &str) -> Result<Type, TypeError>,
+    place: &str,
+) -> Done<Type> {
+    value_type(json, named, place, true)
+        .map_err(|TypeError(problem)| crate::work::Fail::Error(problem))
+}
+
+fn sorted_words(words: Vec<Box<str>>) -> (Words, Vec<u32>) {
+    let mut sorted: Vec<u32> = (0..words.len() as u32).collect();
+    sorted.sort_by(|&x, &y| compare_code_units(&words[x as usize], &words[y as usize]));
+    let mut order = vec![0; words.len()];
+    for (new, &old) in sorted.iter().enumerate() {
+        order[old as usize] = new as u32;
+    }
+    let mut words: Vec<Option<Box<str>>> = words.into_iter().map(Some).collect();
+    let texts = sorted
+        .iter()
+        .map(|&old| words[old as usize].take().expect("each word once"))
+        .collect();
+    (Words::sorted(texts), order)
+}
+
+fn rows(
+    define: &[Vec<u32>],
+    predicate: PredicateId,
+    width: usize,
+) -> std::slice::ChunksExact<'_, u32> {
+    define[predicate as usize].chunks_exact(width)
+}
+
+fn open_lists(
+    define: &[Vec<u32>],
+    node: impl Fn(u32) -> Option<usize>,
+    count: usize,
+) -> Vec<(bool, bool)> {
+    let mut flags = vec![(false, false); count];
+    if OPEN_LISTS == Place::Define {
+        for row in rows(define, UNRESOLVED, 1) {
+            if let Some(at) = node(row[0]) {
+                flags[at].0 = true;
+            }
+        }
+        for row in rows(define, INCOMPLETE, 1) {
+            if let Some(at) = node(row[0]) {
+                flags[at].1 = true;
+            }
+        }
+    }
+    flags
+}
+
+fn sorted_set(mut list: Vec<u32>) -> Vec<u32> {
+    list.sort_unstable();
+    list.dedup();
+    list
+}
+
+/// §6: by `package` words, then `module` words, then open lists, then refined by `dependsOn`.
+fn rank_dependencies(count: u32, define: &[Vec<u32>], word_order: &[u32]) -> Vec<u32> {
+    let count = count as usize;
+    let mut packages = vec![Vec::new(); count];
+    let mut modules = vec![Vec::new(); count];
+    let mut children = vec![Vec::new(); count];
+    for row in rows(define, PACKAGE, 2) {
+        packages[row[0] as usize].push(word_order[row[1] as usize]);
+    }
+    for row in rows(define, MODULE, 2) {
+        modules[row[0] as usize].push(word_order[row[1] as usize]);
+    }
+    for row in rows(define, DEPENDS_ON, 2) {
+        children[row[0] as usize].push(row[1]);
+    }
+    let flags = open_lists(
+        define,
+        |node| (node % 2 == 0).then_some(node as usize / 2),
+        count,
+    );
+    let mut nodes = Rankable::new();
+    for list in &children {
+        for &child in list {
+            nodes.target(child as i32);
+        }
+        nodes.end_list(false);
+        nodes.end_node();
+    }
+    let firsts = packages
+        .into_iter()
+        .zip(modules)
+        .zip(flags)
+        .map(|((packages, modules), flags)| (sorted_set(packages), sorted_set(modules), flags));
+    dense(rank_by_first(&nodes, firsts))
+}
+
+/// Ranks numbered from 0 with no gaps, in their order.
+fn dense(ranks: Vec<u32>) -> Vec<u32> {
+    let mut distinct = ranks.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    ranks
+        .iter()
+        .map(|rank| distinct.binary_search(rank).expect("a rank of the list") as u32)
+        .collect()
+}
+
+/// §6: by `name` words, then `direct` dependencies, then `replaced` pairs, then open lists.
+fn rank_groups(
+    count: u32,
+    define: &[Vec<u32>],
+    word_order: &[u32],
+    dependency: &[u32],
+) -> Vec<u32> {
+    let count = count as usize;
+    let mut names = vec![Vec::new(); count];
+    let mut direct = vec![Vec::new(); count];
+    let mut replaced = vec![Vec::new(); count];
+    for row in rows(define, NAME, 2) {
+        names[row[0] as usize].push(word_order[row[1] as usize]);
+    }
+    for row in rows(define, DIRECT, 2) {
+        direct[row[0] as usize].push(dependency[row[1] as usize]);
+    }
+    for row in rows(define, REPLACED, 3) {
+        replaced[row[0] as usize].push((dependency[row[1] as usize], dependency[row[2] as usize]));
+    }
+    let flags = open_lists(
+        define,
+        |node| (node % 2 == 1).then_some(node as usize / 2),
+        count,
+    );
+    let keys: Vec<_> = names
+        .into_iter()
+        .zip(direct)
+        .zip(replaced)
+        .zip(flags)
+        .map(|(((names, direct), mut replaced), flags)| {
+            replaced.sort_unstable();
+            replaced.dedup();
+            (sorted_set(names), sorted_set(direct), replaced, flags)
+        })
+        .collect();
+    let mut sorted: Vec<usize> = (0..count).collect();
+    sorted.sort_by(|&x, &y| keys[x].cmp(&keys[y]));
+    let mut rank = vec![0; count];
+    let mut next = 0;
+    for (at, &group) in sorted.iter().enumerate() {
+        if at > 0 && keys[sorted[at - 1]] != keys[group] {
+            next += 1;
+        }
+        rank[group] = next;
+    }
+    rank
+}
+
+struct Numbers<'a> {
+    words: &'a [u32],
+    values: &'a [u32],
+    dependencies: &'a [u32],
+    groups: &'a [u32],
+    group_base: u32,
+}
+
+impl Numbers<'_> {
+    /// Final numbers in place; a workspace column through `workspaces` where given.
+    fn renumber(&self, columns: &[Sort], rows: &mut [u32], workspaces: Option<&[u32]>) {
+        let width = columns.len();
+        for row in rows.chunks_exact_mut(width) {
+            for (number, sort) in row.iter_mut().zip(columns) {
+                *number = match sort {
+                    Sort::Word => self.words[*number as usize],
+                    Sort::Dependency => self.dependencies[*number as usize],
+                    Sort::Group => self.group_base + self.groups[*number as usize],
+                    Sort::Node if *number % 2 == 0 => self.dependencies[*number as usize / 2],
+                    Sort::Node => self.group_base + self.groups[*number as usize / 2],
+                    Sort::Workspace => workspaces.map_or(*number, |order| order[*number as usize]),
+                    Sort::Value(_) => self.values[*number as usize],
+                };
+            }
+        }
+    }
+
+    fn graph(&self, predicates: &[Predicate], staged: Staged) -> (Graph, Vec<u32>) {
+        let mut facts: Vec<(PredicateId, Vec<u32>)> = staged.facts.into_iter().collect();
+        facts.sort_unstable_by_key(|(predicate, _)| *predicate);
+        for (predicate, rows) in &mut facts {
+            self.renumber(&predicates[*predicate as usize].columns, rows, None);
+        }
+        let order = workspace_order(staged.workspaces, predicates, &facts);
+        let graph = Graph {
+            workspaces: staged.workspaces,
+            relations: facts
+                .into_iter()
+                .map(|(predicate, mut rows)| {
+                    let columns = &predicates[predicate as usize].columns;
+                    renumber_workspaces(columns, &mut rows, &order);
+                    (predicate, Stored::from_rows(columns.len(), rows))
+                })
+                .collect(),
+        };
+        (graph, order)
+    }
+}
+
+fn renumber_workspaces(columns: &[Sort], rows: &mut [u32], order: &[u32]) {
+    for row in rows.chunks_exact_mut(columns.len()) {
+        for (number, sort) in row.iter_mut().zip(columns) {
+            if matches!(sort, Sort::Workspace) {
+                *number = order[*number as usize];
+            }
+        }
+    }
+}
+
+/// §6: workspaces by the facts that name them, predicate by predicate.
+fn workspace_order(
+    count: u32,
+    predicates: &[Predicate],
+    facts: &[(PredicateId, Vec<u32>)],
+) -> Vec<u32> {
+    let mut keys: Vec<Vec<(PredicateId, Vec<u32>)>> = vec![Vec::new(); count as usize];
+    for (predicate, rows) in facts {
+        let columns = &predicates[*predicate as usize].columns;
+        for row in rows.chunks_exact(columns.len()) {
+            let named: Vec<usize> = columns
+                .iter()
+                .enumerate()
+                .filter(|(_, sort)| matches!(sort, Sort::Workspace))
+                .map(|(at, _)| at)
+                .collect();
+            for &at in &named {
+                let rest = row
+                    .iter()
+                    .enumerate()
+                    .map(|(column, &number)| {
+                        if named.contains(&column) {
+                            u32::MAX
+                        } else {
+                            number
+                        }
+                    })
+                    .collect();
+                keys[row[at] as usize].push((*predicate, rest));
+            }
+        }
+    }
+    for key in &mut keys {
+        key.sort_unstable();
+        key.dedup();
+    }
+    let mut sorted: Vec<u32> = (0..count).collect();
+    sorted.sort_by(|&x, &y| keys[x as usize].cmp(&keys[y as usize]));
+    let mut order = vec![0; count as usize];
+    for (new, &old) in sorted.iter().enumerate() {
+        order[old as usize] = new as u32;
+    }
+    order
 }
 
 impl GraphBuilder<'_> {
@@ -111,6 +666,15 @@ impl GraphBuilder<'_> {
 
     /// Checks sorts and value types; a second value is a second fact.
     pub fn state(&mut self, predicate: PredicateId, terms: &[Term]) -> Done<()> {
-        todo!()
+        let workspaces = self.builder.graphs[self.at as usize].workspaces;
+        let mut row = Vec::with_capacity(terms.len());
+        self.builder
+            .row(predicate, Place::Graph, Some(workspaces), terms, &mut row)?;
+        self.builder.graphs[self.at as usize]
+            .facts
+            .entry(predicate)
+            .or_default()
+            .extend_from_slice(&row);
+        Ok(())
     }
 }
