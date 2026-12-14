@@ -238,7 +238,7 @@ impl<T: Task + 'static> ToNapiValue for Queued<T> {
     }
 }
 
-fn engine_thread(work: impl FnOnce() + Send + 'static) -> napi::Result<()> {
+pub(crate) fn engine_thread(work: impl FnOnce() + Send + 'static) -> napi::Result<()> {
     thread::Builder::new()
         .name("micrograph".into())
         .stack_size(STACK_BYTES)
