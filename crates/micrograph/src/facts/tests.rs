@@ -3,7 +3,8 @@ use serde_json::json;
 use std::collections::BTreeSet;
 
 use crate::facts::predicates::{
-    DEPENDS_ON, DIRECT, GROUP, MEMBER, NAME, PACKAGE, REPLACED, ROOT, UNRESOLVED, WRITTEN_AT,
+    DEPENDS_ON, DIRECT, GROUP, MEMBER, NAME, PACKAGE, REPLACED, ROOT, UNREACHED, UNRESOLVED,
+    WRITTEN_AT,
 };
 use crate::facts::{BNode, Builder, Document, Sort, Term, Value};
 use crate::testing::Random;
@@ -872,4 +873,291 @@ fn covering_looks_no_further_than_the_facts() {
         assert!(relation.covered().is_none());
         assert_eq!(relation.stated().len(), 2);
     }
+}
+
+type GroupRecord = (&'static str, Vec<usize>, Vec<(usize, usize)>);
+
+struct Records {
+    dependencies: Vec<(&'static str, Vec<usize>)>,
+    groups: Vec<GroupRecord>,
+    unreached: Vec<usize>,
+}
+
+fn stated(records: &Records, order: &[usize]) -> Document {
+    let mut builder = Builder::new(&mut unmetered());
+    let mut nodes = vec![None; records.dependencies.len()];
+    for &at in order {
+        nodes[at] = Some(package(&mut builder, records.dependencies[at].0));
+    }
+    let node = |at: usize| nodes[at].unwrap();
+    for &at in order.iter().rev() {
+        for &child in &records.dependencies[at].1 {
+            edge(&mut builder, node(at), node(child));
+        }
+    }
+    let mut groups = Vec::new();
+    for (name, direct, replaced) in &records.groups {
+        let group = builder.group().unwrap();
+        let name = builder.word(name).unwrap();
+        builder
+            .define(NAME, &[Term::Node(group), Term::Word(name)])
+            .unwrap();
+        for &at in direct {
+            builder
+                .define(DIRECT, &[Term::Node(group), Term::Node(node(at))])
+                .unwrap();
+        }
+        for &(from, to) in replaced {
+            builder
+                .define(
+                    REPLACED,
+                    &[
+                        Term::Node(group),
+                        Term::Node(node(from)),
+                        Term::Node(node(to)),
+                    ],
+                )
+                .unwrap();
+        }
+        groups.push(group);
+    }
+    let key = builder.word("m").unwrap();
+    let mut graph = builder.graph();
+    let workspace = graph.workspace();
+    graph
+        .state(ROOT, &[Term::Workspace(workspace), Term::Word(key)])
+        .unwrap();
+    graph
+        .state(MEMBER, &[Term::Workspace(workspace), Term::Word(key)])
+        .unwrap();
+    for &group in &groups {
+        graph
+            .state(
+                GROUP,
+                &[
+                    Term::Workspace(workspace),
+                    Term::Word(key),
+                    Term::Node(group),
+                ],
+            )
+            .unwrap();
+    }
+    for &at in &records.unreached {
+        graph
+            .state(
+                UNREACHED,
+                &[Term::Workspace(workspace), Term::Node(node(at))],
+            )
+            .unwrap();
+    }
+    builder.finish(&mut unmetered()).unwrap()
+}
+
+/// Classes of dependencies by package, refined by their children's classes until stable.
+fn alike_classes(records: &Records) -> Vec<usize> {
+    let packages: BTreeSet<&str> = records.dependencies.iter().map(|(name, _)| *name).collect();
+    let mut keys: Vec<(usize, BTreeSet<usize>)> = records
+        .dependencies
+        .iter()
+        .map(|(name, _)| {
+            (
+                packages.iter().position(|known| known == name).unwrap(),
+                BTreeSet::new(),
+            )
+        })
+        .collect();
+    let mut class: Vec<usize> = Vec::new();
+    loop {
+        let distinct: BTreeSet<&(usize, BTreeSet<usize>)> = keys.iter().collect();
+        let next: Vec<usize> = keys
+            .iter()
+            .map(|key| distinct.iter().position(|known| *known == key).unwrap())
+            .collect();
+        if next == class {
+            return class;
+        }
+        class = next;
+        keys = records
+            .dependencies
+            .iter()
+            .enumerate()
+            .map(|(at, (_, children))| {
+                (
+                    class[at],
+                    children.iter().map(|&child| class[child]).collect(),
+                )
+            })
+            .collect();
+    }
+}
+
+fn text_of(document: &Document) -> Vec<u8> {
+    let mut text = Vec::new();
+    crate::facts::codec::write(document, &mut text, &mut unmetered()).unwrap();
+    text
+}
+
+/// Loads `records` in two orders and adds the document to itself: one document, alike nodes one.
+fn loads_merging_alike(records: &Records, random: &mut Random) -> Document {
+    let count = records.dependencies.len();
+    let mut order: Vec<usize> = (0..count).collect();
+    let document = stated(records, &order);
+    for at in (1..count).rev() {
+        order.swap(at, random.index(at + 1));
+    }
+    let text = text_of(&document);
+    assert_eq!(text_of(&stated(records, &order)), text);
+    let again = crate::facts::compose(&[&document, &document], &mut unmetered()).unwrap();
+    assert_eq!(text_of(&again), text);
+    let classes = alike_classes(records);
+    let distinct: BTreeSet<usize> = classes.iter().copied().collect();
+    assert_eq!(document.dependencies() as usize, distinct.len());
+    type Group<'r> = (&'r str, BTreeSet<usize>, BTreeSet<(usize, usize)>);
+    let groups: BTreeSet<Group> = records
+        .groups
+        .iter()
+        .map(|(name, direct, replaced)| {
+            (
+                *name,
+                direct.iter().map(|&at| classes[at]).collect(),
+                replaced
+                    .iter()
+                    .map(|&(from, to)| (classes[from], classes[to]))
+                    .collect(),
+            )
+        })
+        .collect();
+    assert_eq!(document.groups() as usize, groups.len());
+    document
+}
+
+#[test]
+fn nodes_alike_through_cycles_load_as_one() {
+    let main = |direct: &[usize]| ("main", direct.to_vec(), Vec::new());
+    let cases = [
+        (
+            Records {
+                dependencies: vec![("a", vec![1]), ("a", vec![0])],
+                groups: vec![main(&[0])],
+                unreached: Vec::new(),
+            },
+            (1, 1),
+        ),
+        (
+            Records {
+                dependencies: vec![("a", vec![0]), ("a", vec![1])],
+                groups: vec![main(&[0]), ("test", vec![1], Vec::new())],
+                unreached: Vec::new(),
+            },
+            (1, 2),
+        ),
+        (
+            Records {
+                dependencies: vec![("a", vec![0]), ("a", vec![1])],
+                groups: vec![main(&[0]), main(&[1])],
+                unreached: Vec::new(),
+            },
+            (1, 1),
+        ),
+        (
+            Records {
+                dependencies: vec![
+                    ("c", vec![]),
+                    ("a", vec![0, 2]),
+                    ("b", vec![0, 1]),
+                    ("a", vec![0, 4]),
+                    ("b", vec![0, 3]),
+                ],
+                groups: vec![main(&[1]), ("test", vec![3], Vec::new())],
+                unreached: Vec::new(),
+            },
+            (3, 2),
+        ),
+        (
+            Records {
+                dependencies: vec![
+                    ("a", vec![]),
+                    ("a", vec![2]),
+                    ("b", vec![3]),
+                    ("a", vec![4]),
+                    ("b", vec![1]),
+                    ("c", vec![0]),
+                ],
+                groups: vec![("main", vec![5], vec![(0, 1)])],
+                unreached: Vec::new(),
+            },
+            (4, 1),
+        ),
+    ];
+    let mut random = Random(3);
+    for (records, (dependencies, groups)) in &cases {
+        let document = loads_merging_alike(records, &mut random);
+        assert_eq!(document.dependencies(), *dependencies);
+        assert_eq!(document.groups(), *groups);
+    }
+}
+
+#[test]
+fn random_cyclic_documents_load_merging_alike_nodes() {
+    const PACKAGES: [&str; 2] = ["p0", "p1"];
+    for seed in 1..=300 {
+        let mut random = Random(seed * 2_654_435_761);
+        let packages = 1 + random.index(2);
+        let count = 1 + random.index(6);
+        let of_package: Vec<usize> = (0..count).map(|_| random.index(packages)).collect();
+        let any_of = |random: &mut Random, n: usize| -> Vec<usize> {
+            let set: BTreeSet<usize> = (0..n).map(|_| random.index(count)).collect();
+            set.into_iter().collect()
+        };
+        let dependencies = of_package
+            .iter()
+            .map(|&package| {
+                let n = random.index(3);
+                (PACKAGES[package], any_of(&mut random, n))
+            })
+            .collect();
+        let groups = (0..1 + random.index(2))
+            .map(|at| {
+                let (from, to) = (random.index(count), random.index(count));
+                let replaced =
+                    from != to && of_package[from] == of_package[to] && random.below(2) == 0;
+                let n = 1 + random.index(2);
+                (
+                    ["g0", "g1"][at],
+                    any_of(&mut random, n),
+                    if replaced {
+                        vec![(from, to)]
+                    } else {
+                        Vec::new()
+                    },
+                )
+            })
+            .collect();
+        let unreached = if random.below(2) == 0 {
+            any_of(&mut random, 1)
+        } else {
+            Vec::new()
+        };
+        let records = Records {
+            dependencies,
+            groups,
+            unreached,
+        };
+        loads_merging_alike(&records, &mut random);
+    }
+}
+
+#[test]
+fn a_long_ring_shares_down_to_its_two_packages() {
+    let count = 100_000;
+    let records = Records {
+        dependencies: (0..count)
+            .map(|at| (["a", "b"][at % 2], vec![(at + 1) % count]))
+            .collect(),
+        groups: vec![("main", vec![0], Vec::new())],
+        unreached: Vec::new(),
+    };
+    let document = stated(&records, &(0..count).collect::<Vec<_>>());
+    assert_eq!(document.dependencies(), 2);
+    assert_eq!(rows(&document, DEPENDS_ON), [[0, 1], [1, 0]]);
 }
