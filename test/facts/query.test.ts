@@ -356,6 +356,15 @@ describe('typed fact queries', () => {
     engine.close()
   })
 
+  it('refuse a marks query that would read a non-JSON value', async () => {
+    const marks = q.match(($, test) => {
+      const [, , d, value] = $.declaredAt()
+      test(value, field('start', eq(Number.NaN)))
+      return [d]
+    })
+    await expect(factEngine(await reactor(), { marks })).rejects.toThrow('eq takes JSON values')
+  })
+
   it('count marked dependencies as unresolved', async () => {
     const engine = await factEngine(await reactor(), { marks: dependencyOf(FA1) })
     const answer = await engine.run(q.dependents(packageNamed(FA1)))

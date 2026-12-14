@@ -293,6 +293,9 @@ impl Task for FactStartTask {
             engine.start(&compiled, &params, &meter)
         })?;
         let held = self.slot.cursor(engine, cursor);
+        if self.slot.closed() {
+            return Err(closed("engine"));
+        }
         if held.closed() {
             return Err(stream_closed());
         }

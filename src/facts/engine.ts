@@ -70,9 +70,24 @@ function parsed<I>(text: string): FactChunk<I> {
   return chunk
 }
 
-const NUMBERS = new Set(['budget', 'timeLimitMs', 'memoryLimit', 'maxDepth', 'maxNodes', 'maxParamValues', 'depth', 'k'])
+const NUMBERS = new Set(['depth', 'k'])
 
 // JSON has no text for a non-finite number, which the engine reads as String(number).
+function number(value: number | undefined): number | string | undefined {
+  return value === undefined || Number.isFinite(value) ? value : String(value)
+}
+
+function writtenOptions(options: Omit<FactRunOptions<FactRunnable>, 'params'> & { readonly params?: unknown }): string {
+  const { budget, timeLimitMs, memoryLimit, limits } = options
+  return JSON.stringify({
+    ...options,
+    budget: number(budget),
+    timeLimitMs: number(timeLimitMs),
+    memoryLimit: number(memoryLimit),
+    limits: limits && { maxDepth: number(limits.maxDepth), maxNodes: number(limits.maxNodes), maxParamValues: number(limits.maxParamValues) },
+  })
+}
+
 function written(value: unknown): string {
   return JSON.stringify(value, function (this: unknown, key: string, at: unknown) {
     const pred = typeof this === 'object' && this !== null && 'pred' in this ? this.pred : undefined
@@ -130,7 +145,7 @@ export class FactEngine {
 
   async *#chunks<I>(query: FactRunnable, options: Omit<FactStreamOptions<FactRunnable>, 'params'> & { readonly params?: unknown }): AsyncGenerator<FactChunk<I>, void, undefined> {
     const { maxChunkBytes, ...run } = options
-    const cursor = await this.#native.start(written(query.json), written(run))
+    const cursor = await this.#native.start(written(query.json), writtenOptions(run))
     try {
       for (;;) {
         const chunk = parsed<I>(await cursor.next(maxChunkBytes))
@@ -155,7 +170,7 @@ export async function factEngine(
   document: MicroSBOMDocument,
   options: { readonly predicates?: MicroSBOMDeclarations; readonly marks?: FactAnyRows<readonly [FactVar<'dependency'>]> } = {},
 ): Promise<FactEngine> {
-  const marks = options.marks === undefined ? undefined : JSON.stringify(options.marks.json)
+  const marks = options.marks === undefined ? undefined : written(options.marks.json)
   const predicates = JSON.stringify(Object.entries(options.predicates ?? {}))
   return new FactEngine(await engine().factEngineOf(document.native, predicates, marks))
 }
