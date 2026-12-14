@@ -255,6 +255,7 @@ pub(crate) struct Contexts<'d> {
     /// The workspace's members by key, each with the dependencies its groups
     /// reach; none if they reach more than the bound.
     members: Option<Vec<(WordId, Vec<NodeId>)>>,
+    total: usize,
     /// By dependency, how many of the workspace's members reach it.
     reaching: Vec<u32>,
     /// The bytes of the reach `reached` keeps, and of `members`' lists.
@@ -279,6 +280,7 @@ impl<'d> Contexts<'d> {
             reached: None,
             workspace: None,
             members: None,
+            total: 0,
             reaching: vec![0; dependencies as usize],
             kept: 0,
             listed: 0,
@@ -307,6 +309,7 @@ impl<'d> Contexts<'d> {
         }
         self.listed = 0;
         self.workspace = None;
+        self.total = 0;
     }
 
     /// Sorted; none if it holds more than `most`.
@@ -340,7 +343,7 @@ impl<'d> Contexts<'d> {
             Some((known, bound))
                 if known == workspace && (self.members.is_some() || bound >= most) =>
             {
-                return self.members.is_some();
+                return self.members.is_some() && self.total <= most;
             }
             _ => self.next_graph(),
         }
@@ -385,6 +388,7 @@ impl<'d> Contexts<'d> {
         }
         self.listed = members.heap_bytes();
         self.members = Some(members);
+        self.total = total;
         true
     }
 
@@ -422,7 +426,7 @@ const MEMBERS_BOUND: usize = 4;
 /// stands for, with `given`, covered rows as stated, and how many facts
 /// both hold; refused if a pool could not count them.
 pub(crate) fn cover(
-    stored: Stored,
+    mut stored: Stored,
     given: Option<Stored>,
     omitted: usize,
     universe: Universe,
@@ -438,6 +442,8 @@ pub(crate) fn cover(
     let mut tally: HashMap<u64, (u32, u32, usize)> = HashMap::default();
     let mut stands: HashMap<u64, ()> = HashMap::default();
     let mut row_keys: Vec<Option<u64>> = Vec::new();
+    let mut given_rows: Vec<(usize, u32)> = Vec::new();
+    let mut extra: Vec<u32> = Vec::new();
     let mut reached: Vec<NodeId> = Vec::new();
     let mut scratch: Vec<u32> = Vec::with_capacity(width);
     let mut key_of = |values: &mut dyn Iterator<Item = u32>| -> u64 {
@@ -518,6 +524,7 @@ pub(crate) fn cover(
             continue;
         }
         stands.clear();
+        given_rows.clear();
         for row in given_start..given_end {
             let size = match universe {
                 Universe::Reach { .. } => reached.len() as u32,
@@ -530,10 +537,43 @@ pub(crate) fn cover(
                 key_of(&mut (omitted..width - 1).map(|column| given.columns[column][row])),
                 (),
             );
+            given_rows.push((row, size));
+        }
+        let members = contexts.members.as_deref().unwrap_or_default();
+        let member_reaches = |key: WordId, dependency: NodeId| {
+            members
+                .binary_search_by_key(&key, |(found, _)| *found)
+                .is_ok_and(|at| members[at].1.binary_search(&dependency).is_ok())
+        };
+        if stating && universe == Universe::Members {
+            let standing = (start..end)
+                .filter(|&row| {
+                    member_reaches(stored.columns[1][row], stored.columns[2][row])
+                        && stands.contains_key(&key_of(
+                            &mut after.clone().map(|column| stored.columns[column][row]),
+                        ))
+                })
+                .count();
+            let given_facts: usize = given_rows.iter().map(|&(_, size)| size as usize).sum();
+            // Covered only as facts stated one by one would be, so equal facts are held alike.
+            if contexts.total > MEMBERS_BOUND * (given_facts + (end - start) - standing) {
+                for &(row, _) in &given_rows {
+                    for (key, reached) in members {
+                        if reached.binary_search(&given.columns[1][row]).is_ok() {
+                            extra.push(given.columns[0][row]);
+                            extra.push(*key);
+                            extra.extend(given.columns[1..].iter().map(|column| column[row]));
+                        }
+                    }
+                }
+                (start, given_start) = (end, given_end);
+                continue;
+            }
+        }
+        for &(row, size) in &given_rows {
             covered.extend(given.columns.iter().map(|column| column[row]));
             count += size as usize;
         }
-        let members = contexts.members.as_deref().unwrap_or_default();
         tally.clear();
         row_keys.clear();
         let mut member = 0;
@@ -586,6 +626,14 @@ pub(crate) fn cover(
             }
         }
         (start, given_start) = (end, given_end);
+    }
+    if !extra.is_empty() {
+        for row in (0..stored.len).filter(|&row| keep[row]) {
+            extra.extend(stored.columns.iter().map(|column| column[row]));
+        }
+        let stated = Stored::from_rows(width, extra);
+        keep = vec![true; stated.len];
+        stored = stated;
     }
     let kept = keep.iter().filter(|&&keep| keep).count();
     if u32::try_from(kept + count).is_err() {

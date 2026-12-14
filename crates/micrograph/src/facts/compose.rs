@@ -1,5 +1,7 @@
 use crate::facts::build::{BNode, BWord, Builder, Term};
+use crate::facts::cover::Universe;
 use crate::facts::model::{Document, Place, PredicateId, Sort};
+use crate::facts::predicates::GROUP;
 use crate::work::{Done, Work};
 
 /// The union of the documents' facts, nodes merged by §5; equal graphs are one.
@@ -71,18 +73,42 @@ fn add(builder: &mut Builder, document: &Document, omitted: &[PredicateId]) -> D
                 continue;
             }
             let declared = &document.predicates[predicate as usize];
-            let mut stated = Ok(());
-            expander.each_fact(relation, |tuple| {
-                if stated.is_err() {
-                    return;
+            let predicate = predicates[predicate as usize];
+            let to_term = |(sort, &number): (&Sort, &u32)| {
+                term(document, sort, number, &words, &nodes, &workspaces)
+            };
+            let kept = relation
+                .covered()
+                .filter(|cover| cover.universe != Universe::Members || !omitted.contains(&GROUP));
+            let Some(cover) = kept else {
+                let mut stated = Ok(());
+                expander.each_fact(relation, |tuple| {
+                    if stated.is_err() {
+                        return;
+                    }
+                    terms.clear();
+                    terms.extend(declared.columns.iter().zip(tuple).map(to_term));
+                    stated = staged.state(predicate, &terms);
+                });
+                stated?;
+                continue;
+            };
+            for tuples in [relation.stated(), cover.tuples] {
+                let covering = tuples.width() < declared.columns.len();
+                for row in 0..tuples.len() {
+                    let mut numbers = tuples.tuple(row);
+                    terms.clear();
+                    for (column, sort) in declared.columns.iter().enumerate() {
+                        terms.push(if covering && column == cover.omitted {
+                            Term::Every
+                        } else {
+                            let number = numbers.next().expect("a column of the tuple");
+                            to_term((sort, &number))
+                        });
+                    }
+                    staged.state(predicate, &terms)?;
                 }
-                terms.clear();
-                terms.extend(declared.columns.iter().zip(tuple).map(|(sort, &number)| {
-                    term(document, sort, number, &words, &nodes, &workspaces)
-                }));
-                stated = staged.state(predicates[predicate as usize], &terms);
-            });
-            stated?;
+            }
         }
     }
     Ok(())

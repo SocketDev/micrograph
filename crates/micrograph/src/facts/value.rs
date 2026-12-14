@@ -8,6 +8,7 @@ use crate::facts::model::ValueId;
 use crate::overlay::json::write_string;
 use crate::overlay::types::{ValueType, is_hex, property_at};
 use crate::util::bytes::{HeapBytes, table_bytes};
+use crate::util::i_json::first_noncharacter;
 use crate::util::js::{compare_code_units, number};
 use crate::util::seeded::HashMap;
 use crate::util::stack::deeper;
@@ -191,6 +192,15 @@ impl Values {
 
     pub fn is_empty(&self) -> bool {
         self.kinds.len() == 0
+    }
+
+    pub(crate) fn first_noncharacter(&self) -> Option<(&str, u32)> {
+        let found = |text| first_noncharacter(text).map(|point| (text, point));
+        (0..self.len() as ValueId).find_map(|value| match self.get(value) {
+            Value::Text(text) => found(text),
+            Value::Object(members) => members.ids().find_map(|(name, _)| found(name)),
+            _ => None,
+        })
     }
 
     #[inline(always)]
@@ -523,7 +533,7 @@ impl Values {
     /// The values `used` holds or reaches, renumbered in canonical JSON
     /// order and packed; `order[old]` is a value's new id, `u32::MAX` for
     /// one dropped.
-    pub fn into_canonical(mut self, used: &[bool]) -> (Values, Vec<ValueId>) {
+    pub(crate) fn into_canonical(mut self, used: &[bool]) -> (Values, Vec<ValueId>) {
         self.index = HashTable::new();
         self.name_at = HashMap::default();
         self.shape_at = HashMap::default();
