@@ -40,7 +40,7 @@ pub(crate) fn declare(
             }
         };
         if let Some(key) = keys.keys().find(|key| !known.contains(&key.as_str())) {
-            return error(format!("Declaration {name} has no {key}"));
+            return error(format!("Declaration {name} takes no key {key}"));
         }
     }
     let mut types = Types {
@@ -50,6 +50,7 @@ pub(crate) fn declare(
     };
     let mut ids = Vec::with_capacity(predicates.len());
     let mut unwritten = Vec::new();
+    let mut writes = Vec::with_capacity(predicates.len());
     for (name, entry) in predicates {
         let mut sorts = context(name, entry.get("context"))?;
         let values = match (entry.get("value"), entry.get("values")) {
@@ -66,12 +67,24 @@ pub(crate) fn declare(
             sorts.push(Sort::Value(builder.compile(&value, name, &uses)?));
         }
         let id = builder.declare_sorts(name, sorts)?;
-        match entry.get("written") {
-            None | Some(Value::Bool(true)) => {}
-            Some(Value::Bool(false)) => unwritten.push(id),
+        let written = match entry.get("written") {
+            None | Some(Value::Bool(true)) => true,
+            Some(Value::Bool(false)) => false,
             Some(_) => return error(format!("Predicate {name}'s written is true or false")),
+        };
+        if !written && builder.predicates()[id as usize].built_in {
+            return error(format!("Predicate {name} is built in, so it is written"));
+        }
+        match ids.iter().position(|&known| known == id) {
+            Some(at) if writes[at] != written => {
+                return error(format!("Predicate {name} is declared written and not"));
+            }
+            Some(_) => {}
+            None if !written => unwritten.push(id),
+            None => {}
         }
         ids.push(id);
+        writes.push(written);
     }
     Ok((ids, unwritten))
 }
@@ -106,7 +119,7 @@ fn context(name: &str, context: Option<&Value>) -> Done<Vec<Sort>> {
                 match Union::of(&sorts) {
                     Some(union) => Ok(Sort::Union(union)),
                     None => error(format!(
-                        "Predicate {name} has a union of {column}, not of two or more sorts"
+                        "Predicate {name} has a union of {column}, not of two or more distinct sorts"
                     )),
                 }
             }
