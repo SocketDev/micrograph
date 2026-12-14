@@ -1,10 +1,9 @@
-use std::cmp::Ordering;
 use std::hash::{BuildHasher, Hash};
 
 use foldhash::fast::RandomState;
 use hashbrown::HashTable;
 
-use crate::facts::column::Packed;
+use crate::facts::column::{Packed, Packer};
 use crate::facts::model::ValueId;
 use crate::overlay::json::write_string;
 use crate::overlay::types::{ValueType, is_hex, property_at};
@@ -419,28 +418,36 @@ impl Values {
                 _ => {}
             }
         }
-        let texts: Vec<Option<String>> = (0..self.len())
-            .map(|value| kept[value].then(|| self.canonical(value as ValueId)))
-            .collect();
+        let mut canonical = String::new();
+        let mut ends = Vec::with_capacity(self.len());
+        for (value, &kept) in kept.iter().enumerate() {
+            if kept {
+                self.write_canonical(value as ValueId, &mut canonical);
+            }
+            ends.push(canonical.len());
+        }
+        let text = |value: ValueId| {
+            let at = value as usize;
+            &canonical[if at == 0 { 0 } else { ends[at - 1] }..ends[at]]
+        };
         let mut sorted: Vec<ValueId> = (0..self.len() as ValueId)
             .filter(|&value| kept[value as usize])
             .collect();
-        sorted.sort_by(|&x, &y| {
-            compare_code_units(
-                texts[x as usize].as_deref().unwrap_or_default(),
-                texts[y as usize].as_deref().unwrap_or_default(),
-            )
-        });
-        drop(texts);
+        sorted.sort_by(|&x, &y| compare_code_units(text(x), text(y)));
+        drop(ends);
+        drop(canonical);
         let mut order = vec![ValueId::MAX; self.len()];
         for (new, &old) in sorted.iter().enumerate() {
             order[old as usize] = new as ValueId;
         }
-        let mut kinds = Vec::with_capacity(sorted.len());
-        let mut at = Vec::with_capacity(sorted.len() + 1);
-        let mut words = Vec::new();
-        let mut text_at = Vec::with_capacity(sorted.len() + 1);
-        let mut texts = String::new();
+        let (mut kinds, mut at, mut words, mut text_at) = (
+            Packer::default(),
+            Packer::default(),
+            Packer::default(),
+            Packer::default(),
+        );
+        let mut texts = String::with_capacity(sorted.iter().map(|&old| self.text(old).len()).sum());
+        let mut word_count = 0;
         at.push(0);
         text_at.push(0);
         for &old in &sorted {
@@ -449,24 +456,23 @@ impl Values {
             let (start, end) = self.span(old);
             texts.push_str(self.text(old));
             text_at.push(offset(texts.len()));
-            match kind {
-                Kind::Null | Kind::False | Kind::True | Kind::Number | Kind::Text => {}
-                Kind::List => {
-                    words.extend((start..end).map(|at| order[self.words.get(at) as usize]))
-                }
-                Kind::Object => {
-                    words.push(self.words.get(start));
-                    words.extend((start + 1..end).map(|at| order[self.words.get(at) as usize]));
-                }
+            for word in start..end {
+                let number = self.words.get(word);
+                let shape = kind == Kind::Object && word == start;
+                words.push(if shape {
+                    number
+                } else {
+                    order[number as usize]
+                });
             }
-            at.push(offset(words.len()));
+            word_count += end - start;
+            at.push(offset(word_count));
         }
-        texts.shrink_to_fit();
         let renumbered = Values {
-            kinds: Arena::Packed(Packed::pack(&kinds)),
-            at: Arena::Packed(Packed::pack(&at)),
-            words: Arena::Packed(Packed::pack(&words)),
-            text_at: Arena::Packed(Packed::pack(&text_at)),
+            kinds: Arena::Packed(kinds.finish()),
+            at: Arena::Packed(at.finish()),
+            words: Arena::Packed(words.finish()),
+            text_at: Arena::Packed(text_at.finish()),
             texts,
             names: self.names,
             name_at: HashMap::default(),
@@ -606,8 +612,4 @@ impl<'d> ValueObject<'d> {
             .ok()
             .map(|at| self.values.get(self.values.words.get(self.start + at)))
     }
-}
-
-pub fn compare_canonical(values: &Values, x: ValueId, y: ValueId) -> Ordering {
-    compare_code_units(&values.canonical(x), &values.canonical(y))
 }
