@@ -27,7 +27,7 @@ describe('byte x-ray', () => {
     expect(spans).toContainEqual(['', text0])
   })
 
-  it('writes the BOM back from the micrograph', () => {
+  it('writes the BOM back from the FactsSBOM', () => {
     expect(JSON.parse(found.bomText)).toMatchObject({ bomFormat: 'CycloneDX' })
     expect(found.bom.bytes).toBe(Buffer.byteLength(found.bomText))
     expect(found.micro.packageIds.length).toBeGreaterThan(1)

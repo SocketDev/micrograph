@@ -4,8 +4,8 @@ import type { NativeFactDocument } from '../query/graph-query-native.js'
 
 const PIECE = 1 << 20
 
-/** A MicroSBOM document (§1): the facts its producers state, read in the engine. */
-export class MicroSBOMDocument {
+/** A FactsSBOM document (§1): the facts its producers state, read in the engine. */
+export class FactsSBOMDocument {
   constructor(readonly native: NativeFactDocument) {}
 
   /** How many producers' graphs it holds. */
@@ -13,7 +13,7 @@ export class MicroSBOMDocument {
     return this.native.graphs()
   }
 
-  /** Its micrograph text (§3), in pieces of at most `size` bytes. */
+  /** Its text (§3), in pieces of at most `size` bytes. */
   async *pieces(size = PIECE): AsyncGenerator<Uint8Array> {
     const text = this.native.text(size)
     try {
@@ -26,8 +26,8 @@ export class MicroSBOMDocument {
   }
 }
 
-/** `document`'s micrograph text (§3). */
-export async function exportMicroSBOM(document: MicroSBOMDocument): Promise<string> {
+/** `document`'s text (§3). */
+export async function exportFactsSBOM(document: FactsSBOMDocument): Promise<string> {
   const decoder = new TextDecoder()
   let text = ''
   for await (const piece of document.pieces()) {
@@ -36,13 +36,13 @@ export async function exportMicroSBOM(document: MicroSBOMDocument): Promise<stri
   return text + decoder.decode()
 }
 
-/** The document a micrograph's text (§3) states. */
-export async function importMicroSBOM(text: string | Uint8Array): Promise<MicroSBOMDocument> {
+/** The document a text (§3) states. */
+export async function importFactsSBOM(text: string | Uint8Array): Promise<FactsSBOMDocument> {
   const bytes = typeof text === 'string' ? new TextEncoder().encode(text) : text
-  return new MicroSBOMDocument(await engine().readFactDocument(bytes))
+  return new FactsSBOMDocument(await engine().readFactDocument(bytes))
 }
 
 /** The document stating every fact `documents` state (§6). */
-export async function composeMicroSBOM(documents: readonly MicroSBOMDocument[]): Promise<MicroSBOMDocument> {
-  return new MicroSBOMDocument(await engine().composeFactDocuments(documents.map((document) => document.native)))
+export async function composeFactsSBOM(documents: readonly FactsSBOMDocument[]): Promise<FactsSBOMDocument> {
+  return new FactsSBOMDocument(await engine().composeFactDocuments(documents.map((document) => document.native)))
 }

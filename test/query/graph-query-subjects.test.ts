@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
+import { FACTS_SBOM_SPEC } from '../../src/format/document.js'
 import { Q } from '../../src/query/graph-query.js'
 import { GraphOverlays } from '../../src/overlay/overlay.js'
 import { defineGraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
@@ -142,9 +142,9 @@ describe('overlay filters over a spec of another format', () => {
   })
 })
 
-describe('subject sets over the MicroSBOM spec', () => {
+describe('subject sets over the FactsSBOM spec', () => {
   it('lifts by its declarations', async () => {
-    const engine = queryEngine(MICRO_SBOM_SPEC, reactorRecords())
+    const engine = queryEngine(FACTS_SBOM_SPEC, reactorRecords())
     const tests = Q.subjects('group', 'name', 'test')
     const uses = tests.under('use')
     const a = Q.subjects('member', 'key', 'org.example:a')
@@ -168,7 +168,7 @@ describe('subject sets over the MicroSBOM spec', () => {
   })
 
   it.each([1, 2, 3])('keep the direct occurrences of some dependencies, modules %i', async seed => {
-    const engine = queryEngine(MICRO_SBOM_SPEC, randomModules(seed))
+    const engine = queryEngine(FACTS_SBOM_SPEC, randomModules(seed))
     const dependencies = Q.named('package', 'id', 'p2@1').listers('subject', 'dependency')
     const { value } = await valueOf(engine, Q.occurrences('use', dependencies).direct(), 'occurrences')
     const reached = await subjectPaths({ sort: 'subjects', set: value.occurrences.reached })
@@ -186,8 +186,8 @@ async function inSpecOrder(spec: GraphSpec, doc: readonly unknown[], kind: strin
 
 describe('subject listings', () => {
   const docs: [string, GraphSpec, unknown[]][] = [
-    ...[1, 2, 3, 4].map((seed): [string, GraphSpec, unknown[]] => [`modules ${seed}`, MICRO_SBOM_SPEC, randomModules(seed)]),
-    ['reactor', MICRO_SBOM_SPEC, reactorRecords()],
+    ...[1, 2, 3, 4].map((seed): [string, GraphSpec, unknown[]] => [`modules ${seed}`, FACTS_SBOM_SPEC, randomModules(seed)]),
+    ['reactor', FACTS_SBOM_SPEC, reactorRecords()],
     ...[1, 2, 3].map((seed): [string, GraphSpec, unknown[]] => [`atlas ${seed}`, ATLAS, randomAtlas(seed)]),
   ]
 
@@ -222,10 +222,10 @@ describe('subject listings', () => {
         ? record.key
         : undefined
     }
-    const dependencies = await inSpecOrder(MICRO_SBOM_SPEC, doc, 'memberDependency')
+    const dependencies = await inSpecOrder(FACTS_SBOM_SPEC, doc, 'memberDependency')
     const keys = [...new Set(dependencies.flatMap(path => keyOf(path[2]) ?? []))]
     expect(keys.length).toBeGreaterThan(0)
-    const members = await inSpecOrder(MICRO_SBOM_SPEC, doc, 'member')
+    const members = await inSpecOrder(FACTS_SBOM_SPEC, doc, 'member')
     const prefixOf = (path: readonly number[]) => path.slice(0, 3).join()
     return {
       dependencies,
@@ -240,7 +240,7 @@ describe('subject listings', () => {
   }
 
   it.each(pathDependent)('select subjects by their anchor under each path above it, %s', async (_, doc) => {
-    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+    const engine = queryEngine(FACTS_SBOM_SPEC, doc)
     const { keys, keyed } = await membersAndTheirDependencies(doc)
     for (const key of keys) {
       expect(await queryPaths(engine, Q.subjects('memberDependency', 'key', key)), key).toEqual(keyed(key))
@@ -248,7 +248,7 @@ describe('subject listings', () => {
   })
 
   it.each(pathDependent)('lower to subjects under each path above their anchor, %s', async (_, doc) => {
-    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+    const engine = queryEngine(FACTS_SBOM_SPEC, doc)
     const { keys, keyed } = await membersAndTheirDependencies(doc)
     for (const key of keys) {
       expect(await queryPaths(engine, Q.subjects('member', 'key', key).under('memberDependency')), key).toEqual(
@@ -258,7 +258,7 @@ describe('subject listings', () => {
   })
 
   it.each(pathDependent)('complement subjects under each path above their anchor, %s', async (_, doc) => {
-    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+    const engine = queryEngine(FACTS_SBOM_SPEC, doc)
     const { dependencies, keys, keyed, under } = await membersAndTheirDependencies(doc)
     for (const key of keys) {
       const rest = dependencies.filter(path => !keyed(key).includes(path))
@@ -271,13 +271,13 @@ describe('subject listings', () => {
 
   it.each([1, 2, 3])('keep that order for a subset, modules %i', async seed => {
     const doc = randomModules(seed)
-    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+    const engine = queryEngine(FACTS_SBOM_SPEC, doc)
     const { value } = await valueOf(engine, Q.subjects('group', 'name', 'test').under('use'), 'subjects')
     const named = (at: number | undefined) => {
       const record = at === undefined ? undefined : doc[at]
       return typeof record === 'object' && record !== null && 'name' in record ? record.name : undefined
     }
-    const expected = (await inSpecOrder(MICRO_SBOM_SPEC, doc, 'use')).filter(path => named(path[3]) === 'test')
+    const expected = (await inSpecOrder(FACTS_SBOM_SPEC, doc, 'use')).filter(path => named(path[3]) === 'test')
     expect(expected.length).toBeGreaterThan(0)
     expect(await subjectPaths(value)).toEqual(expected)
   })

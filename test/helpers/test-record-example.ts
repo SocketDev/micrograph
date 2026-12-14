@@ -1,5 +1,5 @@
 export const RECORD_EXAMPLE = `{
-  "spec": "micro-sbom",
+  "spec": "facts-sbom",
   "version": 1,
   "k": [
     {"i":"pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar"},
@@ -52,9 +52,9 @@ export const RECORD_EXAMPLE = `{
 }
 `
 
-export const RECORD_EXAMPLE_MACROGRAPH = `{
-  "spec": "micro-sbom",
-  "encoding": "macrograph",
+export const RECORD_EXAMPLE_READABLE = `{
+  "spec": "facts-sbom",
+  "encoding": "readable",
   "version": 1,
   "producers": [
     {

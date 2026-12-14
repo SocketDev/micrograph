@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
-import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
+import { FactsSBOMOverlays } from '../../src/overlay/overlay.js'
 import {
-  MICRO_SBOM_OVERLAY_DECLARATIONS,
+  FACTS_SBOM_OVERLAY_DECLARATIONS,
   defineGraphOverlayRegistry,
 } from '../../src/overlay/overlay-registry.js'
-import { MicroSBOMStore } from '../../src/store/store.js'
+import { FactsSBOMStore } from '../../src/store/store.js'
 import { SPDX_DOCUMENTS, SPDX_FULL, SPDX_NAMESPACE, SPDX_NOASSERTION_BESIDE } from '../helpers/test-spdx.js'
 import { identity, newStore, reactor } from '../helpers/test-utils.js'
 import { SPDXError } from '../../src/spdx/spdx-document.js'
@@ -19,16 +19,16 @@ import type { GraphOverlayValues } from '../../src/overlay/overlay-registry.js'
 type Values = GraphOverlayValues<typeof REGISTRY>
 
 const REGISTRY = defineGraphOverlayRegistry({
-  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
+  ...FACTS_SBOM_OVERLAY_DECLARATIONS,
   ...SPDX_OVERLAY_DECLARATIONS,
 })
 
 function emptyOverlays() {
-  return new MicroSBOMOverlays(new MicroSBOMStore(identity), REGISTRY)
+  return new FactsSBOMOverlays(new FactsSBOMStore(identity), REGISTRY)
 }
 
-async function reloaded(overlays: MicroSBOMOverlays<string, Values>) {
-  const loaded = await MicroSBOMOverlays.load(
+async function reloaded(overlays: FactsSBOMOverlays<string, Values>) {
+  const loaded = await FactsSBOMOverlays.load(
     JSON.stringify(await overlays.document()),
     identity,
     REGISTRY,
@@ -43,7 +43,7 @@ async function reloaded(overlays: MicroSBOMOverlays<string, Values>) {
 const id = (name: string) => `${SPDX_NAMESPACE}#SPDXRef-${name}`
 const DOCUMENT = { spdxVersion: 'SPDX-2.3', SPDXID: 'SPDXRef-DOCUMENT', documentNamespace: SPDX_NAMESPACE }
 
-function rooted(store: MicroSBOMStore<string>, direct: readonly number[], unreached: readonly number[] = []) {
+function rooted(store: FactsSBOMStore<string>, direct: readonly number[], unreached: readonly number[] = []) {
   const root = store.add({ kind: 'package', id: id('root') })
   const group = store.add({ kind: 'dependencyGroup', name: 'dependencies', direct: [...direct] })
   const member = store.add({ kind: 'member', key: id('root'), package: root, dependencyGroups: [group] })
@@ -101,15 +101,15 @@ describe('writeSPDX', () => {
 
   it('refuses a producer not read from an SPDX document', async () => {
     const { store, producer } = reactor(newStore())
-    const overlays = new MicroSBOMOverlays(store, REGISTRY)
+    const overlays = new FactsSBOMOverlays(store, REGISTRY)
     await expect(writeSPDX(overlays, producer)).rejects.toEqual(
       new SPDXError('notRead', `Producer ${producer} was not read from an SPDX document`),
     )
   })
 
   describe('refuses a graph the stated relationships do not give', () => {
-    type Graph = (overlays: MicroSBOMOverlays<string, Values>, producerOf: (workspace: number) => number) => void
-    const named = (overlays: MicroSBOMOverlays<string, Values>, path: readonly number[]) => {
+    type Graph = (overlays: FactsSBOMOverlays<string, Values>, producerOf: (workspace: number) => number) => void
+    const named = (overlays: FactsSBOMOverlays<string, Values>, path: readonly number[]) => {
       overlays.set('spdx.name', path, 'x')
       overlays.set('spdx.downloadLocation', path, 'NOASSERTION')
     }

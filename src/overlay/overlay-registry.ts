@@ -1,4 +1,4 @@
-import { MICRO_SBOM_OVERLAY_DECLARATIONS } from './micro-sbom-overlays.generated.js'
+import { FACTS_SBOM_OVERLAY_DECLARATIONS } from './facts-sbom-overlays.generated.js'
 import {
   graphValueCheck,
   isGraphPos,
@@ -7,8 +7,8 @@ import {
 import { compareCodeUnits, refuseNonIJsonString } from '../util/canonical-json.js'
 
 import type { GraphNamedValueType, GraphValueType } from '../graph/graph-spec.js'
-import type { MicroSBOMSubjectKind } from '../format/micro-sbom.generated.js'
-import type { MicroSBOMOverlayValues } from './micro-sbom-overlays.generated.js'
+import type { FactsSBOMSubjectKind } from '../format/facts-sbom.generated.js'
+import type { FactsSBOMOverlayValues } from './facts-sbom-overlays.generated.js'
 import type {
   GraphEntryDeclaration,
   GraphRegistryDeclaration,
@@ -17,12 +17,12 @@ import type {
 } from './overlay-type-declarations.js'
 
 export type {
-  MicroSBOMGeneratedBy,
-  MicroSBOMLocation,
-  MicroSBOMOverlayValues,
-} from './micro-sbom-overlays.generated.js'
-export type { MicroSBOMSubjectKind } from '../format/micro-sbom.generated.js'
-export { MICRO_SBOM_OVERLAY_DECLARATIONS }
+  FactsSBOMGeneratedBy,
+  FactsSBOMLocation,
+  FactsSBOMOverlayValues,
+} from './facts-sbom-overlays.generated.js'
+export type { FactsSBOMSubjectKind } from '../format/facts-sbom.generated.js'
+export { FACTS_SBOM_OVERLAY_DECLARATIONS }
 
 // The registry states `Value`; only `value` (§8) is checked, so it must accept nothing outside `Value`.
 export type GraphOverlaySpec<Value> = {
@@ -331,17 +331,17 @@ export function checkGraphOverlayRegistry<Values>(registry: GraphOverlayRegistry
   }
 }
 
-export type MicroSBOMRegistryDeclaration = GraphRegistryDeclaration<MicroSBOMSubjectKind>
+export type FactsSBOMRegistryDeclaration = GraphRegistryDeclaration<FactsSBOMSubjectKind>
 
-/** As `defineGraphOverlayRegistry`, each overlay of a micro-SBOM subject kind. */
-export function defineMicroSBOMRegistry<const R extends MicroSBOMRegistryDeclaration>(
+/** As `defineGraphOverlayRegistry`, each overlay of a FactsSBOM subject kind. */
+export function defineFactsSBOMRegistry<const R extends FactsSBOMRegistryDeclaration>(
   declarations: R,
 ): GraphOverlayRegistry<GraphRegistryValues<R>> {
   return defineGraphOverlayRegistry(declarations)
 }
 
-export const MICRO_SBOM_OVERLAYS: GraphOverlayRegistry<MicroSBOMOverlayValues> =
-  defineMicroSBOMRegistry(MICRO_SBOM_OVERLAY_DECLARATIONS)
+export const FACTS_SBOM_OVERLAYS: GraphOverlayRegistry<FactsSBOMOverlayValues> =
+  defineFactsSBOMRegistry(FACTS_SBOM_OVERLAY_DECLARATIONS)
 
 export type GraphOverlayName<Values> = keyof Values & string
 

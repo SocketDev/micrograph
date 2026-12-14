@@ -1,0 +1,2197 @@
+{
+  "spec": "facts-sbom",
+  "encoding": "readable",
+  "version": 1,
+  "declarations": [
+    { "name": "test.note", "shared": true, "value": { "type": "json" } },
+    { "name": "test.group", "subject": "group", "value": { "type": "json" } },
+    {
+      "name": "test.member",
+      "subject": "member",
+      "repeatable": true,
+      "value": { "type": "json" }
+    },
+    {
+      "name": "test.memberDependency",
+      "subject": "memberDependency",
+      "value": { "type": "json" }
+    },
+    {
+      "name": "test.producer",
+      "subject": "producer",
+      "value": { "type": "json" }
+    },
+    {
+      "name": "test.producerPackage",
+      "subject": "producerPackage",
+      "value": { "type": "json" }
+    },
+    {
+      "name": "test.use",
+      "subject": "use",
+      "repeatable": true,
+      "value": { "type": "json" }
+    },
+    {
+      "name": "test.lists",
+      "subject": "producerPackage",
+      "value": {
+        "properties": {
+          "lines": { "items": { "type": "natural" }, "type": "list" },
+          "notes": { "items": { "ref": "test.note" }, "type": "list" }
+        },
+        "type": "object"
+      },
+      "uses": [0]
+    },
+    {
+      "name": "test.package",
+      "subject": "package",
+      "repeatable": true,
+      "value": { "ref": "test.note" },
+      "uses": [0]
+    }
+  ],
+  "producers": [
+    {
+      "tool": "t",
+      "workspaces": [
+        {
+          "root": "m0",
+          "members": [
+            {
+              "key": "m0",
+              "dependencyGroups": [
+                {
+                  "name": "main",
+                  "unresolved": true,
+                  "direct": [2],
+                  "replacements": [{ "from": 1, "to": 4 }],
+                  "overlays": {
+                    "test": {
+                      "group": {
+                        "10": 1,
+                        "9": ["xxxxxxxxxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  },
+                  "uses": [
+                    {
+                      "dependency": 0,
+                      "overlays": { "test": { "use": [{ "id": "n1" }] } }
+                    },
+                    {
+                      "dependency": 4,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 0,
+                              "9": [
+                                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                                { "a": [], "b": 1 }
+                              ],
+                              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              ],
+              "overlays": { "test": { "member": [{ "id": "n0" }] } },
+              "dependencies": [
+                {
+                  "dependency": 2,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 22,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 0,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 25,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 0,
+                        "9": ["xxxxx", { "a": [], "b": 1 }],
+                        "text": "xxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 34,
+                  "overlays": { "test": { "memberDependency": { "id": "n1" } } }
+                },
+                {
+                  "dependency": 37,
+                  "overlays": { "test": { "memberDependency": { "id": "n1" } } }
+                },
+                {
+                  "dependency": 45,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 47,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 48,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 49,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 0,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 50,
+                  "overlays": { "test": { "memberDependency": { "id": "n1" } } }
+                },
+                {
+                  "dependency": 52,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                },
+                {
+                  "dependency": 55,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 59,
+                  "overlays": { "test": { "memberDependency": { "id": "n1" } } }
+                },
+                {
+                  "dependency": 62,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 63,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 0,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 64,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 65,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 68,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 78,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 79,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 80,
+                  "overlays": { "test": { "memberDependency": { "id": "n1" } } }
+                },
+                {
+                  "dependency": 81,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                }
+              ]
+            },
+            {
+              "key": "m1",
+              "dependencyGroups": [
+                {
+                  "name": "main",
+                  "direct": [0, 5, 6],
+                  "replacements": [{ "from": 1, "to": 5 }],
+                  "overlays": { "test": { "group": { "id": "n1" } } },
+                  "uses": [
+                    {
+                      "dependency": 6,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 1,
+                              "9": ["xxxx", { "a": [], "b": 1 }],
+                              "text": "xxxx"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "test",
+                  "direct": [7, 10, 12],
+                  "replacements": [{ "from": 8, "to": 10 }],
+                  "uses": [
+                    {
+                      "dependency": 12,
+                      "overlays": { "test": { "use": [{ "id": "n1" }] } }
+                    }
+                  ]
+                }
+              ],
+              "dependencies": [
+                {
+                  "dependency": 0,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 1,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 7,
+                  "overlays": { "test": { "memberDependency": { "id": "n1" } } }
+                },
+                {
+                  "dependency": 12,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 23,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 25,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 30,
+                  "overlays": { "test": { "memberDependency": { "id": "n1" } } }
+                },
+                {
+                  "dependency": 34,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 36,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                },
+                {
+                  "dependency": 43,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 0,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 44,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                },
+                {
+                  "dependency": 53,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                },
+                {
+                  "dependency": 55,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 57,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 62,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 65,
+                  "overlays": {
+                    "declarations": [{ "file": "m1" }],
+                    "test": { "memberDependency": { "id": "n0" } }
+                  }
+                },
+                {
+                  "dependency": 73,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 75,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 0,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 77,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 0,
+                        "9": ["xxxxxxxxxxxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 78,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": ["", { "a": [], "b": 1 }],
+                        "text": ""
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 79,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 0,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 80,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 82,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "key": "m2",
+              "dependencyGroups": [
+                {
+                  "name": "main",
+                  "unresolved": true,
+                  "direct": [15, 16],
+                  "replacements": [{ "from": 1, "to": 17 }],
+                  "overlays": { "test": { "group": { "id": "n1" } } }
+                },
+                {
+                  "name": "test",
+                  "unresolved": true,
+                  "incomplete": true,
+                  "direct": [19, 13, 21],
+                  "replacements": [
+                    { "from": 1, "to": 21 },
+                    { "from": 20, "to": 14 }
+                  ],
+                  "uses": [
+                    {
+                      "dependency": 14,
+                      "overlays": { "test": { "use": [{ "id": "n1" }] } }
+                    }
+                  ]
+                },
+                {
+                  "name": "build",
+                  "unresolved": true,
+                  "incomplete": true,
+                  "direct": [22],
+                  "uses": [
+                    {
+                      "dependency": 22,
+                      "overlays": { "test": { "use": [{ "id": "n2" }] } }
+                    }
+                  ]
+                }
+              ],
+              "dependencies": [
+                {
+                  "dependency": 0,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                },
+                {
+                  "dependency": 1,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 3,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                },
+                {
+                  "dependency": 12,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": ["xxx", { "a": [], "b": 1 }],
+                        "text": "xxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 15,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                },
+                {
+                  "dependency": 16,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 21,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 22,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 29,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                },
+                {
+                  "dependency": 33,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 34,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 41,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 0,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 42,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 0,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 44,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                },
+                {
+                  "dependency": 46,
+                  "overlays": { "test": { "memberDependency": { "id": "n1" } } }
+                },
+                {
+                  "dependency": 49,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 51,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 59,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 65,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 66,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 0,
+                        "9": ["xxxxxxxxxxxxx", { "a": [], "b": 1 }],
+                        "text": "xxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 69,
+                  "overlays": { "test": { "memberDependency": { "id": "n1" } } }
+                },
+                {
+                  "dependency": 75,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 78,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 79,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                }
+              ]
+            },
+            {
+              "key": "m3",
+              "dependencyGroups": [
+                {
+                  "name": "main",
+                  "direct": [0, 24],
+                  "replacements": [{ "from": 1, "to": 25 }],
+                  "overlays": { "test": { "group": { "id": "n0" } } },
+                  "uses": [
+                    {
+                      "dependency": 0,
+                      "overlays": { "test": { "use": [{ "id": "n2" }] } }
+                    },
+                    {
+                      "dependency": 25,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 1,
+                              "9": [
+                                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                                { "a": [], "b": 1 }
+                              ],
+                              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "test",
+                  "direct": [28, 29],
+                  "overlays": { "test": { "group": { "id": "n0" } } },
+                  "uses": [
+                    {
+                      "dependency": 27,
+                      "overlays": { "test": { "use": [{ "id": "n1" }] } }
+                    }
+                  ]
+                },
+                {
+                  "name": "build",
+                  "unresolved": true,
+                  "incomplete": true,
+                  "direct": [20, 27, 8],
+                  "overlays": {
+                    "test": {
+                      "group": {
+                        "10": 0,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  },
+                  "uses": [
+                    {
+                      "dependency": 23,
+                      "overlays": { "test": { "use": [{ "id": "n0" }] } }
+                    },
+                    {
+                      "dependency": 26,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 0,
+                              "9": [
+                                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                                { "a": [], "b": 1 }
+                              ],
+                              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              ],
+              "dependencies": [
+                {
+                  "dependency": 0,
+                  "overlays": {
+                    "declarations": [{ "file": "m3" }],
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 1,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                },
+                {
+                  "dependency": 22,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 23,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 26,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                },
+                {
+                  "dependency": 34,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 36,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 50,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                },
+                {
+                  "dependency": 52,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": ["xxxxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
+                        "text": "xxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 53,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 54,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 56,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 61,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 69,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 72,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 74,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 75,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 79,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": ["xxxxxxxxxxxx", { "a": [], "b": 1 }],
+                        "text": "xxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "key": "m4",
+              "dependencyGroups": [
+                {
+                  "name": "main",
+                  "direct": [31, 32],
+                  "overlays": { "test": { "group": { "id": "n0" } } }
+                },
+                {
+                  "name": "test",
+                  "direct": [1, 33, 0],
+                  "uses": [
+                    {
+                      "dependency": 33,
+                      "overlays": { "test": { "use": [{ "id": "n1" }] } }
+                    }
+                  ]
+                }
+              ],
+              "dependencies": [
+                {
+                  "dependency": 12,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                },
+                {
+                  "dependency": 20,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 21,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 0,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 22,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 25,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 34,
+                  "overlays": { "test": { "memberDependency": { "id": "n1" } } }
+                },
+                {
+                  "dependency": 36,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 37,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                },
+                {
+                  "dependency": 44,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                },
+                {
+                  "dependency": 45,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 50,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 51,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": ["xxxx", { "a": [], "b": 1 }],
+                        "text": "xxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 57,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 59,
+                  "overlays": { "test": { "memberDependency": { "id": "n1" } } }
+                },
+                {
+                  "dependency": 66,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 72,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": ["xxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
+                        "text": "xxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 74,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 0,
+                        "9": ["xx", { "a": [], "b": 1 }],
+                        "text": "xx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 76,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                },
+                {
+                  "dependency": 78,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 80,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                }
+              ]
+            },
+            {
+              "key": "m5",
+              "dependencyGroups": [
+                {
+                  "name": "main",
+                  "direct": [36, 39],
+                  "replacements": [{ "from": 20, "to": 40 }],
+                  "uses": [
+                    {
+                      "dependency": 36,
+                      "overlays": { "test": { "use": [{ "id": "n1" }] } }
+                    },
+                    {
+                      "dependency": 40,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 2,
+                              "9": [
+                                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                                { "a": [], "b": 1 }
+                              ],
+                              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "test",
+                  "direct": [38],
+                  "replacements": [{ "from": 20, "to": 40 }],
+                  "uses": [
+                    {
+                      "dependency": 39,
+                      "overlays": { "test": { "use": [{ "id": "n1" }] } }
+                    }
+                  ]
+                }
+              ],
+              "dependencies": [
+                {
+                  "dependency": 0,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 1,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                },
+                {
+                  "dependency": 22,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 0,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 23,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 33,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 35,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 36,
+                  "overlays": { "declarations": [{ "file": "m5" }] }
+                },
+                {
+                  "dependency": 40,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": ["xxxxxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
+                        "text": "xxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 42,
+                  "overlays": { "test": { "memberDependency": { "id": "n1" } } }
+                },
+                {
+                  "dependency": 45,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 0,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 47,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 49,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": ["xxxx", { "a": [], "b": 1 }],
+                        "text": "xxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 50,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 51,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": ["xxxxxxxxxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 53,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": ["xxxxxxxx", { "a": [], "b": 1 }],
+                        "text": "xxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 54,
+                  "overlays": { "test": { "memberDependency": { "id": "n1" } } }
+                },
+                {
+                  "dependency": 58,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                },
+                {
+                  "dependency": 61,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 65,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 66,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": ["xxxx", { "a": [], "b": 1 }],
+                        "text": "xxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 67,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 70,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 71,
+                  "overlays": { "test": { "memberDependency": { "id": "n1" } } }
+                },
+                {
+                  "dependency": 79,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 80,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 81,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                },
+                {
+                  "dependency": 82,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 0,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          ],
+          "dependencies": [
+            {
+              "package": {
+                "id": "p0@1",
+                "overlays": {
+                  "test": {
+                    "lists": {
+                      "lines": [
+                        30108565930,
+                        564636524301,
+                        70927628781,
+                        116197239607,
+                        132168578915,
+                        569520811084,
+                        364559551235,
+                        588798990938,
+                        181002362165,
+                        558637345675,
+                        349881827132,
+                        230578950140,
+                        373516817577,
+                        267912186216,
+                        971882536308,
+                        394329005852,
+                        339283503359,
+                        776830202667,
+                        712812443496,
+                        642434644745,
+                        603750957641,
+                        586103468667,
+                        541716276668,
+                        788029768737,
+                        197553411358,
+                        290097313933,
+                        238821408012,
+                        425380411790,
+                        668131779646,
+                        136859616264,
+                        531815784284,
+                        496704280143,
+                        568549499846,
+                        975276089739,
+                        486800913233,
+                        751973993144,
+                        512082821922,
+                        414494199445,
+                        539332945365,
+                        102773558115,
+                        753205994609,
+                        965886434772,
+                        750095273833,
+                        994938666699,
+                        570495165651,
+                        305018213344,
+                        534874349366,
+                        235978577053,
+                        802854575915,
+                        15145609620,
+                        226538451388,
+                        474819265073,
+                        958716395311,
+                        338170698611,
+                        644282571738,
+                        414383830,
+                        776045671431,
+                        973293912364,
+                        803078324533,
+                        515725614270,
+                        717958630062,
+                        274351153988,
+                        496552304830,
+                        407788380281,
+                        719514493830,
+                        583680282346,
+                        945719642564,
+                        368932164739,
+                        502228084485,
+                        774521348765,
+                        943472015438,
+                        666014526970,
+                        681236755568,
+                        949634068412,
+                        160228673368,
+                        383711577160,
+                        784803874325,
+                        408250781474,
+                        395465638954,
+                        581309812841,
+                        972330884775,
+                        19552656915,
+                        83309729583,
+                        888039732351,
+                        71942703099,
+                        362916027195,
+                        506550001213,
+                        91715832008,
+                        435286375461,
+                        910725140012,
+                        269850160926,
+                        884946420090,
+                        672524007735,
+                        352681448217,
+                        416598997777,
+                        80020582536,
+                        963946509640,
+                        261833816766,
+                        971399712143,
+                        761367727303,
+                        482005672529,
+                        398256461601,
+                        834287508856,
+                        416704128496,
+                        876335771754,
+                        194683278677,
+                        870134440716,
+                        652772672707,
+                        717252957867,
+                        466499440139,
+                        53548631258,
+                        388098940486,
+                        536787945777,
+                        267824593931,
+                        305463912198,
+                        359537910670,
+                        235253640916,
+                        864122355356,
+                        896881141932,
+                        79357035923,
+                        441574269905,
+                        232776769204,
+                        662997397128,
+                        72443641489,
+                        612660829676,
+                        689766714582,
+                        27435992145,
+                        35116064129,
+                        796049194643,
+                        46751832822,
+                        245397678343,
+                        186739761149,
+                        650645731948,
+                        740273873088,
+                        22089064121,
+                        755811788840,
+                        954548829933,
+                        912378778448,
+                        437713928986,
+                        648097252240,
+                        878789013717,
+                        694212591042,
+                        813487068982,
+                        59663728112,
+                        349204768892,
+                        210569141665,
+                        115402822615,
+                        898362774634,
+                        314916143426,
+                        910118662752,
+                        390465977601,
+                        999937681015,
+                        828492085449,
+                        423605742398,
+                        483668424654,
+                        942859489470
+                      ],
+                      "notes": [
+                        {
+                          "10": 1,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n2" },
+                        {
+                          "10": 1,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n1" },
+                        { "id": "n2" },
+                        {
+                          "10": 1,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n1" },
+                        { "id": "n2" },
+                        { "10": 2, "9": ["", { "a": [], "b": 1 }], "text": "" }
+                      ]
+                    },
+                    "producerPackage": {
+                      "10": 1,
+                      "9": ["xxxxxxxxxxxxxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
+                      "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "package": {
+                "id": "p2@1",
+                "overlays": {
+                  "test": {
+                    "lists": {
+                      "lines": [712795550934, 321845076512],
+                      "notes": [
+                        {
+                          "10": 2,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        {
+                          "10": 0,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        {
+                          "10": 1,
+                          "9": ["xxxxxxxxxxxx", { "a": [], "b": 1 }],
+                          "text": "xxxxxxxxxxxx"
+                        },
+                        { "id": "n1" },
+                        {
+                          "10": 2,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        {
+                          "10": 1,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n0" },
+                        { "id": "n0" },
+                        {
+                          "10": 1,
+                          "9": ["xxxxxxxx", { "a": [], "b": 1 }],
+                          "text": "xxxxxxxx"
+                        },
+                        { "id": "n0" },
+                        {
+                          "10": 0,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        {
+                          "10": 0,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n2" },
+                        { "id": "n1" },
+                        { "10": 0, "9": ["", { "a": [], "b": 1 }], "text": "" },
+                        { "id": "n2" },
+                        {
+                          "10": 1,
+                          "9": ["xxxxxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
+                          "text": "xxxxxxxxxxxxxxxxxxx"
+                        },
+                        {
+                          "10": 1,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n1" },
+                        {
+                          "10": 2,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        {
+                          "10": 1,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        {
+                          "10": 2,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n0" },
+                        { "id": "n1" },
+                        {
+                          "10": 1,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        {
+                          "10": 0,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        }
+                      ]
+                    },
+                    "producerPackage": {
+                      "10": 0,
+                      "9": [
+                        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                        { "a": [], "b": 1 }
+                      ],
+                      "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                    }
+                  }
+                }
+              }
+            },
+            { "package": { "id": "p1@1" }, "dependsOn": [0, 1] },
+            { "package": { "id": "p1@1" }, "dependsOn": [0] },
+            {
+              "package": { "id": "p2@1" },
+              "unresolved": true,
+              "dependsOn": [3]
+            },
+            { "package": { "id": "p2@1" }, "dependsOn": [1] },
+            { "package": { "id": "p0@1" }, "dependsOn": [1] },
+            { "package": { "id": "p0@1" }, "dependsOn": [7] },
+            { "member": "m3", "unresolved": true, "incomplete": true },
+            { "package": { "id": "p2@1" }, "dependsOn": [8] },
+            {
+              "member": "m3",
+              "unresolved": true,
+              "incomplete": true,
+              "dependsOn": [9]
+            },
+            { "package": { "id": "p2@1" }, "dependsOn": [11] },
+            { "package": { "id": "p0@1" }, "dependsOn": [11] },
+            { "package": { "id": "p0@1" }, "dependsOn": [1, 13] },
+            {
+              "package": { "id": "p1@1" },
+              "unresolved": true,
+              "incomplete": true,
+              "dependsOn": [13]
+            },
+            { "package": { "id": "p1@1" }, "dependsOn": [14] },
+            { "package": { "id": "p0@1" }, "dependsOn": [13] },
+            { "package": { "id": "p2@1" }, "dependsOn": [14] },
+            {
+              "package": { "id": "p0@1" },
+              "unresolved": true,
+              "incomplete": true,
+              "dependsOn": [16]
+            },
+            { "member": "m3", "dependsOn": [18] },
+            { "package": { "id": "p1@1" } },
+            { "package": { "id": "p2@1" }, "dependsOn": [20] },
+            {
+              "package": { "id": "p1@1" },
+              "unresolved": true,
+              "incomplete": true
+            },
+            { "package": { "id": "p0@1" }, "unresolved": true },
+            { "package": { "id": "p1@1" }, "dependsOn": [1, 23] },
+            {
+              "package": { "id": "p2@1" },
+              "unresolved": true,
+              "incomplete": true,
+              "dependsOn": [20]
+            },
+            { "member": "m1", "unresolved": true, "dependsOn": [20, 23] },
+            { "package": { "id": "p0@1" }, "dependsOn": [26] },
+            { "package": { "id": "p0@1" }, "dependsOn": [0, 27] },
+            { "package": { "id": "p1@1" }, "dependsOn": [29] },
+            {
+              "package": { "id": "p2@1" },
+              "unresolved": true,
+              "dependsOn": [0, 20]
+            },
+            { "package": { "id": "p2@1" }, "dependsOn": [30] },
+            { "package": { "id": "p1@1" }, "dependsOn": [1, 21] },
+            { "package": { "id": "p2@1" }, "dependsOn": [0, 1] },
+            { "member": "m2" },
+            { "package": { "id": "p2@1" }, "dependsOn": [36] },
+            { "package": { "id": "p2@1" }, "dependsOn": [34, 35] },
+            { "member": "m0", "unresolved": true, "incomplete": true },
+            { "package": { "id": "p2@1" }, "dependsOn": [37, 39] },
+            { "package": { "id": "p2@1" }, "dependsOn": [20, 38] },
+            { "package": { "id": "p1@1" }, "dependsOn": [20, 34] },
+            { "package": { "id": "p1@1" }, "dependsOn": [23, 25] },
+            { "member": "m0", "dependsOn": [29, 41] },
+            { "member": "m1" },
+            { "member": "m3", "dependsOn": [1, 44] },
+            {
+              "member": "m3",
+              "unresolved": true,
+              "incomplete": true,
+              "dependsOn": [46]
+            },
+            { "package": { "id": "p2@1" }, "dependsOn": [45] },
+            { "member": "m3", "dependsOn": [45, 46] },
+            { "member": "m5" },
+            { "package": { "id": "p1@1" }, "dependsOn": [34, 49] },
+            { "package": { "id": "p0@1" }, "dependsOn": [44, 49] },
+            { "package": { "id": "p2@1" }, "dependsOn": [37, 52] },
+            { "package": { "id": "p2@1" }, "dependsOn": [49, 51] },
+            { "package": { "id": "p1@1" }, "dependsOn": [52] },
+            { "package": { "id": "p0@1" }, "dependsOn": [0, 53] },
+            { "package": { "id": "p0@1" }, "dependsOn": [35, 55] },
+            { "package": { "id": "p0@1" }, "dependsOn": [51, 56] },
+            { "package": { "id": "p2@1" }, "dependsOn": [0] },
+            { "package": { "id": "p0@1" }, "dependsOn": [1, 57] },
+            { "package": { "id": "p1@1" }, "dependsOn": [0, 4] },
+            { "package": { "id": "p0@1" }, "dependsOn": [4, 59] },
+            { "package": { "id": "p0@1" }, "dependsOn": [23] },
+            { "package": { "id": "p1@1" }, "dependsOn": [34, 36] },
+            { "package": { "id": "p1@1" }, "dependsOn": [33, 57] },
+            { "package": { "id": "p1@1" }, "dependsOn": [0, 63] },
+            {
+              "package": { "id": "p0@1" },
+              "unresolved": true,
+              "dependsOn": [0, 66]
+            },
+            {
+              "package": { "id": "p2@1" },
+              "unresolved": true,
+              "dependsOn": [12, 65]
+            },
+            { "package": { "id": "p1@1" }, "dependsOn": [1, 66] },
+            {
+              "member": "m0",
+              "unresolved": true,
+              "incomplete": true,
+              "dependsOn": [69]
+            },
+            { "package": { "id": "p1@1" }, "dependsOn": [30, 68] },
+            {
+              "package": { "id": "p0@1" },
+              "unresolved": true,
+              "incomplete": true,
+              "dependsOn": [20]
+            },
+            { "package": { "id": "p1@1" }, "dependsOn": [70] },
+            { "package": { "id": "p2@1" }, "dependsOn": [74] },
+            { "package": { "id": "p0@1" }, "dependsOn": [72, 73] },
+            {
+              "package": { "id": "p1@1" },
+              "unresolved": true,
+              "incomplete": true,
+              "dependsOn": [73]
+            },
+            { "package": { "id": "p1@1" }, "dependsOn": [22, 74] },
+            { "package": { "id": "p2@1" }, "dependsOn": [0, 59] },
+            { "package": { "id": "p2@1" }, "dependsOn": [67] },
+            { "member": "m0", "unresolved": true, "dependsOn": [73] },
+            {
+              "package": { "id": "p1@1" },
+              "unresolved": true,
+              "dependsOn": [50]
+            },
+            {
+              "package": { "id": "p1@1" },
+              "unresolved": true,
+              "dependsOn": [62]
+            },
+            { "package": { "id": "p2@1" }, "unresolved": true },
+            {
+              "package": { "id": "p1@1" },
+              "unresolved": true,
+              "incomplete": true,
+              "dependsOn": [1, 64]
+            }
+          ],
+          "unreached": [
+            42,
+            43,
+            44,
+            47,
+            48,
+            50,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            60,
+            61,
+            62,
+            63,
+            64,
+            65,
+            66,
+            67,
+            68,
+            69,
+            70,
+            71,
+            75,
+            76,
+            77,
+            78,
+            79,
+            80,
+            81,
+            82
+          ]
+        }
+      ],
+      "overlays": {
+        "test": {
+          "producer": {
+            "10": 1,
+            "9": ["xxxx", { "a": [], "b": 1 }],
+            "text": "xxxx"
+          }
+        }
+      }
+    }
+  ],
+  "packages": [
+    {
+      "package": { "id": "p0@1" },
+      "overlays": { "test": { "package": [{ "id": "n0" }] } }
+    },
+    {
+      "package": { "id": "p2@1" },
+      "overlays": { "test": { "package": [{ "id": "n1" }] } }
+    }
+  ]
+}

@@ -1,10 +1,10 @@
-import { GraphQueryEngine } from '@socketsecurity/micrograph/graph-query'
-import { validateGraph } from '@socketsecurity/micrograph/graph-validate'
+import { GraphQueryEngine } from '@socketsecurity/facts/graph-query'
+import { validateGraph } from '@socketsecurity/facts/graph-validate'
 
 import { LAYOUT_TEXT, PATHS, SPEC, blockStarts, handle } from './server.ts'
 
 import type { Demo } from '../demos/demo.ts'
-import type { GraphQueryNode } from '@socketsecurity/micrograph/graph-query'
+import type { GraphQueryNode } from '@socketsecurity/facts/graph-query'
 
 type Piece = { n: string; x?: number; b?: number }
 type Replacement = { f: number; t: number }

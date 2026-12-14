@@ -1,15 +1,15 @@
 import { access, readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 
-import { GraphQueryEngine, Q } from '@socketsecurity/micrograph/graph-query'
-import { compileGraphSpec } from '@socketsecurity/micrograph/graph-spec'
+import { GraphQueryEngine, Q } from '@socketsecurity/facts/graph-query'
+import { compileGraphSpec } from '@socketsecurity/facts/graph-spec'
 
 import { chargeOf, once } from '../demos/demo.ts'
 import { galaxyFile, writeGalaxy } from './generate.ts'
 import { fleets, place, plane, shape, systemName } from './shape.ts'
 
-import type { GraphChain, GraphCount, GraphQueryFailure, GraphQueryPlan, GraphQueryStats, GraphQueryValue } from '@socketsecurity/micrograph/graph-query'
-import type { GraphSpec } from '@socketsecurity/micrograph/graph-spec'
+import type { GraphChain, GraphCount, GraphQueryFailure, GraphQueryPlan, GraphQueryStats, GraphQueryValue } from '@socketsecurity/facts/graph-query'
+import type { GraphSpec } from '@socketsecurity/facts/graph-spec'
 import type { Charge, TileLimits } from '../demos/demo.ts'
 import type { Fleet, Shape } from './shape.ts'
 

@@ -10,7 +10,7 @@ const { exports }: { exports: Record<string, { default: string }> } =
 export default defineConfig({
   resolve: {
     alias: Object.entries(exports).map(([subpath, entry]) => ({
-      find: `@socketsecurity/micrograph${subpath.slice(1)}`,
+      find: `@socketsecurity/facts${subpath.slice(1)}`,
       replacement: fileURLToPath(
         new URL(
           entry.default.replace(/^\.\/dist\//, './src/').replace(/\.js$/, '.ts'),

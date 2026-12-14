@@ -1,10 +1,10 @@
 import { readFileSync } from 'node:fs'
 
-import specJson from '../../src/format/micro-sbom-spec.json' with { type: 'json' }
+import specJson from '../../src/format/facts-sbom-spec.json' with { type: 'json' }
 import { compiledSpec } from './test-spec-source.js'
 
 import type { GraphSpec } from '../../src/graph/graph-spec.js'
-import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
+import { FACTS_SBOM_SPEC } from '../../src/format/document.js'
 import { nodeListOf } from './test-record-list.js'
 import { fieldsAt } from './test-walk-reference.js'
 import { RECORD_EXAMPLE } from './test-record-example.js'
@@ -23,16 +23,16 @@ export function example(file: string): string {
 
 /** §10's node records as a record list (`test-record-list.ts`). */
 export function exampleDoc(): Record<string, unknown>[] {
-  return nodeListOf(MICRO_SBOM_SPEC, JSON.parse(RECORD_EXAMPLE))
+  return nodeListOf(FACTS_SBOM_SPEC, JSON.parse(RECORD_EXAMPLE))
 }
 
-export function microSBOMSpecWithout(field: 'uses' | 'unreached' | 'workspace' | 'reads'): GraphSpec {
+export function factsSBOMSpecWithout(field: 'uses' | 'unreached' | 'workspace' | 'reads'): GraphSpec {
   const json = structuredClone(specJson)
   Reflect.deleteProperty(json.domain, field)
   return compiledSpec(json)
 }
 
-export function microSBOMSpecReadingDirect(): GraphSpec {
+export function factsSBOMSpecReadingDirect(): GraphSpec {
   return compiledSpec({
     ...specJson,
     subjects: { ...specJson.subjects, directDependency: [...specJson.subjects.group, { slot: 'direct' }] },
@@ -42,10 +42,10 @@ export function microSBOMSpecReadingDirect(): GraphSpec {
 }
 
 /**
- * MicroSBOM as a later grammar may extend it (§9): a `service` kind of its own
+ * FactsSBOM as a later grammar may extend it (§9): a `service` kind of its own
  * block, which producers name and which names packages, and a `note` on a package.
  */
-export function microSBOMSpecExtended(): GraphSpec {
+export function factsSBOMSpecExtended(): GraphSpec {
   const blocks = [...specJson.blocks]
   blocks.splice(blocks.findIndex(({ kind }) => kind === 'package') + 1, 0, { kind: 'service', key: 's' })
   return compiledSpec({

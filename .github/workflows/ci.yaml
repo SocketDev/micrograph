@@ -55,7 +55,7 @@ jobs:
       - run: |
           cargo fmt --check
           cargo clippy --locked --release --all-targets -- -D warnings
-          cargo test --locked --release -p micrograph -p micrograph-node
+          cargo test --locked --release -p facts -p facts-node
       - if: runner.os == 'macOS'
         run: |
           pnpm run build:native

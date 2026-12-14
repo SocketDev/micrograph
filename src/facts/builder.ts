@@ -1,20 +1,20 @@
 import { engine } from '../engine/engine.js'
 import { IntColumn } from '../util/int-column.js'
-import { MicroSBOMDocument } from './document.js'
+import { FactsSBOMDocument } from './document.js'
 
 import type { GraphDeclaredValue, GraphTypeDeclaration } from '../overlay/overlay-type-declarations.js'
 import type { NativeFactWriter } from '../query/graph-query-native.js'
-import type { MICRO_SBOM_DECLARATIONS } from './micro-sbom-facts.generated.js'
+import type { FACTS_SBOM_DECLARATIONS } from './facts-sbom-facts.generated.js'
 import type { FactDeclared } from './query.js'
 
-export type MicroSBOMTermSort = 'word' | 'workspace' | 'group' | 'dependency'
+export type FactsSBOMTermSort = 'word' | 'workspace' | 'group' | 'dependency'
 
 /** A sort of term a predicate's column takes (§0); a list of two or more is a column taking any of them. */
-export type MicroSBOMSort = MicroSBOMTermSort | readonly MicroSBOMTermSort[]
+export type FactsSBOMSort = FactsSBOMTermSort | readonly FactsSBOMTermSort[]
 
 /** A predicate's signature (§8): the sorts of its term columns, then the type of its one value column as `value`, or of each as `values`; `written: false` keeps its facts out of the text. */
-export type MicroSBOMPredicateDeclaration = {
-  readonly context: readonly MicroSBOMSort[]
+export type FactsSBOMPredicateDeclaration = {
+  readonly context: readonly FactsSBOMSort[]
   readonly written?: boolean
 } & (
   | { readonly value?: GraphTypeDeclaration; readonly values?: never }
@@ -22,15 +22,15 @@ export type MicroSBOMPredicateDeclaration = {
 )
 
 /** A named type (§8), which value types name as `{ type: 'ref', name, value }`. */
-export type MicroSBOMNamedTypeDeclaration = { readonly value: GraphTypeDeclaration; readonly context?: never }
+export type FactsSBOMNamedTypeDeclaration = { readonly value: GraphTypeDeclaration; readonly context?: never }
 
 /** Predicates and named types by name, in the writer's form. */
-export type MicroSBOMDeclarations = {
-  readonly [name: string]: MicroSBOMPredicateDeclaration | MicroSBOMNamedTypeDeclaration
+export type FactsSBOMDeclarations = {
+  readonly [name: string]: FactsSBOMPredicateDeclaration | FactsSBOMNamedTypeDeclaration
 }
 
 /** States predicate `name` of `subject`, with a value for each of its value columns. */
-export type MicroSBOMState = (name: string, subject: MicroSBOMSubject, values: readonly unknown[]) => void
+export type FactsSBOMState = (name: string, subject: FactsSBOMSubject, values: readonly unknown[]) => void
 
 const WHOLE = 0
 const ONE = 1
@@ -41,8 +41,8 @@ const TERMS = 5
 const WORD_TERM = 0
 const WORKSPACE_TERM = 1
 const GROUP_TERM = 2
-const GROUP_DEPENDENCY_TERM = 3
-const MEMBER_DEPENDENCY_TERM = 4
+const MEMBER_DEPENDENCY_TERM = 3
+const GROUP_DEPENDENCY_TERM = 4
 const TERM_WIDTH = 3
 const UNRESOLVED = 1
 const INCOMPLETE = 2
@@ -132,29 +132,29 @@ class WorkspaceInput {
 
 }
 
-type Builder = MicroSBOMBuilder<unknown>
+type Builder = FactsSBOMBuilder<unknown>
 
 type Settled = { readonly writer: NativeFactWriter; settle(promise: Promise<unknown>): void; opened(by: number): void }
 
 let settledOf: (builder: Builder) => Settled
-let stateOn: (subject: MicroSBOMSubject, predicate: number, values: readonly unknown[]) => void
-let inputOf: (workspace: MicroSBOMWorkspace) => WorkspaceInput
-let entryOf: (entry: MicroSBOMEntry, workspace: MicroSBOMWorkspace) => number
-let flush: (producer: MicroSBOMProducer, past: number) => void
-let statePackage: (producer: MicroSBOMProducer, predicate: number, id: string, values: readonly unknown[]) => void
-let stateTerms: (producer: MicroSBOMProducer, predicate: number, values: readonly unknown[], encode: Encode) => void
-let memberEntry: (member: MicroSBOMMember, workspace: MicroSBOMWorkspace) => number
-let memberIndex: (member: MicroSBOMMember, workspace: MicroSBOMWorkspace) => number
-let termOf: (subject: MicroSBOMSubject) => TermNumbers
-let builderOf: (subject: MicroSBOMSubject) => Builder
-let producerOf: (workspace: MicroSBOMWorkspace) => MicroSBOMProducer
-let graphOf: (producer: MicroSBOMProducer) => number
+let stateOn: (subject: FactsSBOMSubject, predicate: number, values: readonly unknown[]) => void
+let inputOf: (workspace: FactsSBOMWorkspace) => WorkspaceInput
+let entryOf: (entry: FactsSBOMEntry, workspace: FactsSBOMWorkspace) => number
+let flush: (producer: FactsSBOMProducer, past: number) => void
+let statePackage: (producer: FactsSBOMProducer, predicate: number, id: string, values: readonly unknown[]) => void
+let stateTerms: (producer: FactsSBOMProducer, predicate: number, values: readonly unknown[], encode: Encode) => void
+let memberEntry: (member: FactsSBOMMember, workspace: FactsSBOMWorkspace) => number
+let memberIndex: (member: FactsSBOMMember, workspace: FactsSBOMWorkspace) => number
+let termOf: (subject: FactsSBOMSubject) => TermNumbers
+let builderOf: (subject: FactsSBOMSubject) => Builder
+let producerOf: (workspace: FactsSBOMWorkspace) => FactsSBOMProducer
+let graphOf: (producer: FactsSBOMProducer) => number
 
-type TermNumbers = readonly [workspace: MicroSBOMWorkspace, tag: number, a: number, b: number]
+type TermNumbers = readonly [workspace: FactsSBOMWorkspace, tag: number, a: number, b: number]
 type Encode = (terms: IntColumn, word: (text: string) => number) => void
 
 /** What a statement is about: a producer, package, workspace, member, group, or what an entry brings into a member or group. */
-export abstract class MicroSBOMSubject {
+export abstract class FactsSBOMSubject {
   readonly #builder: Builder
 
   protected constructor(builder: Builder) {
@@ -175,7 +175,7 @@ export abstract class MicroSBOMSubject {
 }
 
 /** A producer's graph (§1): what one producer states. */
-export class MicroSBOMProducer extends MicroSBOMSubject {
+export class FactsSBOMProducer extends FactsSBOMSubject {
   readonly #graph: number
   #words: string[] = []
   #statements = new Statements()
@@ -186,18 +186,18 @@ export class MicroSBOMProducer extends MicroSBOMSubject {
   }
 
   /** A workspace of this producer; its facts reach the builder at `commit`. */
-  workspace(): MicroSBOMWorkspace {
-    return new MicroSBOMWorkspace(this)
+  workspace(): FactsSBOMWorkspace {
+    return new FactsSBOMWorkspace(this)
   }
 
   /** Package `id`, as the subject of this producer's statements. */
-  package(id: string): MicroSBOMPackage {
-    return new MicroSBOMPackage(this, id)
+  package(id: string): FactsSBOMPackage {
+    return new FactsSBOMPackage(this, id)
   }
 
   /** `terms` as the subject of a predicate of any signature; workspace terms must be of one of this producer's workspaces. */
-  terms<const T extends readonly MicroSBOMTerm[]>(...terms: T): MicroSBOMTerms<T> {
-    return new MicroSBOMTerms(this, terms)
+  terms<const T extends readonly FactsSBOMTerm[]>(...terms: T): FactsSBOMTerms<T> {
+    return new FactsSBOMTerms(this, terms)
   }
 
   protected override stated(predicate: number, values: readonly unknown[]): void {
@@ -241,11 +241,11 @@ export class MicroSBOMProducer extends MicroSBOMSubject {
 }
 
 /** A package, as the subject of one producer's statements. */
-export class MicroSBOMPackage extends MicroSBOMSubject {
-  readonly #producer: MicroSBOMProducer
+export class FactsSBOMPackage extends FactsSBOMSubject {
+  readonly #producer: FactsSBOMProducer
   readonly #id: string
 
-  constructor(producer: MicroSBOMProducer, id: string) {
+  constructor(producer: FactsSBOMProducer, id: string) {
     super(builderOf(producer))
     this.#producer = producer
     this.#id = id
@@ -258,12 +258,12 @@ export class MicroSBOMPackage extends MicroSBOMSubject {
 }
 
 /** A workspace (§1): its members, their groups, and the lockfile entries they depend on. */
-export class MicroSBOMWorkspace extends MicroSBOMSubject {
-  readonly #producer: MicroSBOMProducer
+export class FactsSBOMWorkspace extends FactsSBOMSubject {
+  readonly #producer: FactsSBOMProducer
   readonly #graph: number
   #input: WorkspaceInput | undefined = new WorkspaceInput()
 
-  constructor(producer: MicroSBOMProducer) {
+  constructor(producer: FactsSBOMProducer) {
     super(builderOf(producer))
     this.#producer = producer
     this.#graph = graphOf(producer)
@@ -281,20 +281,20 @@ export class MicroSBOMWorkspace extends MicroSBOMSubject {
   }
 
   /** Its member keyed `key`. */
-  member(key: string): MicroSBOMMember {
+  member(key: string): FactsSBOMMember {
     const input = inputOf(this)
-    return new MicroSBOMMember(this, input.members.push(input.word(key)))
+    return new FactsSBOMMember(this, input.members.push(input.word(key)))
   }
 
   /** A lockfile entry resolved to package `id`; each call is an entry of its own. */
-  dependency(id: string): MicroSBOMDependency {
+  dependency(id: string): FactsSBOMDependency {
     const input = inputOf(this)
-    return new MicroSBOMDependency(this, input.entry(input.word(id)))
+    return new FactsSBOMDependency(this, input.entry(input.word(id)))
   }
 
   /** A lockfile entry for `member` as another member's dependency; each call is an entry of its own. */
-  module(member: MicroSBOMMember): MicroSBOMDependency {
-    return new MicroSBOMDependency(this, inputOf(this).entry(~memberIndex(member, this)))
+  module(member: FactsSBOMMember): FactsSBOMDependency {
+    return new FactsSBOMDependency(this, inputOf(this).entry(~memberIndex(member, this)))
   }
 
   /** Encodes the workspace and states its facts; rejects naming each statement whose subject reaches nothing, the rest stated. */
@@ -343,20 +343,20 @@ export class MicroSBOMWorkspace extends MicroSBOMSubject {
 }
 
 /** What a group or entry depends on: an entry, or a member of the same workspace as its one `module` entry. */
-export type MicroSBOMEntry = MicroSBOMDependency | MicroSBOMMember
+export type FactsSBOMEntry = FactsSBOMDependency | FactsSBOMMember
 
 /** A lockfile entry (§1): one resolution of a package or member, and what it brings in. */
-export class MicroSBOMDependency {
-  readonly #workspace: MicroSBOMWorkspace
+export class FactsSBOMDependency {
+  readonly #workspace: FactsSBOMWorkspace
   readonly #entry: number
 
-  constructor(workspace: MicroSBOMWorkspace, entry: number) {
+  constructor(workspace: FactsSBOMWorkspace, entry: number) {
     this.#workspace = workspace
     this.#entry = entry
   }
 
   /** States that it depends on each of `entries`. */
-  dependsOn(...entries: MicroSBOMEntry[]): this {
+  dependsOn(...entries: FactsSBOMEntry[]): this {
     const { dependsOn } = inputOf(this.#workspace)
     for (const entry of entries) {
       dependsOn.push(this.#entry)
@@ -377,7 +377,7 @@ export class MicroSBOMDependency {
 
   static {
     entryOf = (entry, workspace) => {
-      if (entry instanceof MicroSBOMDependency) {
+      if (entry instanceof FactsSBOMDependency) {
         if (entry.#workspace !== workspace) {
           throw new Error("The entry is another workspace's")
         }
@@ -389,13 +389,13 @@ export class MicroSBOMDependency {
 }
 
 /** A workspace's member (§1): a project its producer resolves. */
-export class MicroSBOMMember extends MicroSBOMSubject {
-  readonly #workspace: MicroSBOMWorkspace
+export class FactsSBOMMember extends FactsSBOMSubject {
+  readonly #workspace: FactsSBOMWorkspace
   readonly #member: number
   #entry = -1
-  #groups: Map<string, MicroSBOMGroup> | undefined
+  #groups: Map<string, FactsSBOMGroup> | undefined
 
-  constructor(workspace: MicroSBOMWorkspace, member: number) {
+  constructor(workspace: FactsSBOMWorkspace, member: number) {
     super(builderOf(workspace))
     this.#workspace = workspace
     this.#member = member
@@ -431,22 +431,22 @@ export class MicroSBOMMember extends MicroSBOMSubject {
   }
 
   /** Its group named `name`. */
-  group(name: string): MicroSBOMGroup {
+  group(name: string): FactsSBOMGroup {
     this.#groups ??= new Map()
     let group = this.#groups.get(name)
     if (group === undefined) {
       const input = inputOf(this.#workspace)
       input.groups.push(this.#member)
       input.groups.push(input.word(name))
-      group = new MicroSBOMGroup(this.#workspace, input.groupFlags.push(0))
+      group = new FactsSBOMGroup(this.#workspace, input.groupFlags.push(0))
       this.#groups.set(name, group)
     }
     return group
   }
 
   /** What `entry` brings into it, as the subject of statements. */
-  dependency(entry: MicroSBOMEntry): MicroSBOMMemberDependency {
-    return new MicroSBOMMemberDependency(this.#workspace, this.#member, entryOf(entry, this.#workspace))
+  dependency(entry: FactsSBOMEntry): FactsSBOMMemberDependency {
+    return new FactsSBOMMemberDependency(this.#workspace, this.#member, entryOf(entry, this.#workspace))
   }
 
   protected override stated(predicate: number, values: readonly unknown[]): void {
@@ -456,18 +456,18 @@ export class MicroSBOMMember extends MicroSBOMSubject {
 }
 
 /** A member's group (§1): the entries it lists as direct dependencies. */
-export class MicroSBOMGroup extends MicroSBOMSubject {
-  readonly #workspace: MicroSBOMWorkspace
+export class FactsSBOMGroup extends FactsSBOMSubject {
+  readonly #workspace: FactsSBOMWorkspace
   readonly #group: number
 
-  constructor(workspace: MicroSBOMWorkspace, group: number) {
+  constructor(workspace: FactsSBOMWorkspace, group: number) {
     super(builderOf(workspace))
     this.#workspace = workspace
     this.#group = group
   }
 
   /** States each of `entries` as a direct dependency. */
-  direct(...entries: MicroSBOMEntry[]): this {
+  direct(...entries: FactsSBOMEntry[]): this {
     const { direct } = inputOf(this.#workspace)
     for (const entry of entries) {
       direct.push(this.#group)
@@ -487,8 +487,8 @@ export class MicroSBOMGroup extends MicroSBOMSubject {
   }
 
   /** What `entry` brings into it, as the subject of statements. */
-  dependency(entry: MicroSBOMEntry): MicroSBOMGroupDependency {
-    return new MicroSBOMGroupDependency(this.#workspace, this.#group, entryOf(entry, this.#workspace))
+  dependency(entry: FactsSBOMEntry): FactsSBOMGroupDependency {
+    return new FactsSBOMGroupDependency(this.#workspace, this.#group, entryOf(entry, this.#workspace))
   }
 
   protected override stated(predicate: number, values: readonly unknown[]): void {
@@ -502,12 +502,12 @@ export class MicroSBOMGroup extends MicroSBOMSubject {
 }
 
 /** What an entry brings into a member, through any of its groups. */
-export class MicroSBOMMemberDependency extends MicroSBOMSubject {
-  readonly #workspace: MicroSBOMWorkspace
+export class FactsSBOMMemberDependency extends FactsSBOMSubject {
+  readonly #workspace: FactsSBOMWorkspace
   readonly #member: number
   readonly #entry: number
 
-  constructor(workspace: MicroSBOMWorkspace, member: number, entry: number) {
+  constructor(workspace: FactsSBOMWorkspace, member: number, entry: number) {
     super(builderOf(workspace))
     this.#workspace = workspace
     this.#member = member
@@ -525,12 +525,12 @@ export class MicroSBOMMemberDependency extends MicroSBOMSubject {
 }
 
 /** What an entry brings into one group. */
-export class MicroSBOMGroupDependency extends MicroSBOMSubject {
-  readonly #workspace: MicroSBOMWorkspace
+export class FactsSBOMGroupDependency extends FactsSBOMSubject {
+  readonly #workspace: FactsSBOMWorkspace
   readonly #group: number
   readonly #entry: number
 
-  constructor(workspace: MicroSBOMWorkspace, group: number, entry: number) {
+  constructor(workspace: FactsSBOMWorkspace, group: number, entry: number) {
     super(builderOf(workspace))
     this.#workspace = workspace
     this.#group = group
@@ -548,17 +548,17 @@ export class MicroSBOMGroupDependency extends MicroSBOMSubject {
 }
 
 /** A term of a `terms` subject: a word by its text, a workspace, a group, or what an entry brings into a member or group. */
-export type MicroSBOMTerm = string | MicroSBOMWorkspace | MicroSBOMGroup | MicroSBOMMemberDependency | MicroSBOMGroupDependency
+export type FactsSBOMTerm = string | FactsSBOMWorkspace | FactsSBOMGroup | FactsSBOMMemberDependency | FactsSBOMGroupDependency
 
 /** Terms of a producer, or of one of its workspaces, as the subject of a predicate whose context they fit; one fact for each choice of the dependencies its terms bring in. */
-export class MicroSBOMTerms<T extends readonly MicroSBOMTerm[]> extends MicroSBOMSubject {
+export class FactsSBOMTerms<T extends readonly FactsSBOMTerm[]> extends FactsSBOMSubject {
   readonly terms: T
-  readonly #producer: MicroSBOMProducer
-  readonly #workspace: MicroSBOMWorkspace | undefined
+  readonly #producer: FactsSBOMProducer
+  readonly #workspace: FactsSBOMWorkspace | undefined
 
-  constructor(producer: MicroSBOMProducer, terms: T) {
+  constructor(producer: FactsSBOMProducer, terms: T) {
     super(builderOf(producer))
-    let workspace: MicroSBOMWorkspace | undefined
+    let workspace: FactsSBOMWorkspace | undefined
     for (const term of terms) {
       if (typeof term === 'string') {
         continue
@@ -597,66 +597,66 @@ export class MicroSBOMTerms<T extends readonly MicroSBOMTerm[]> extends MicroSBO
 
 }
 
-type MicroSBOMTermFor<S> = S extends 'word'
+type FactsSBOMTermFor<S> = S extends 'word'
   ? string
   : S extends 'workspace'
-    ? MicroSBOMWorkspace
+    ? FactsSBOMWorkspace
     : S extends 'group'
-      ? MicroSBOMGroup
+      ? FactsSBOMGroup
       : S extends 'dependency'
-        ? MicroSBOMMemberDependency | MicroSBOMGroupDependency
+        ? FactsSBOMMemberDependency | FactsSBOMGroupDependency
         : S extends readonly (infer U)[]
-          ? MicroSBOMTermFor<U>
+          ? FactsSBOMTermFor<U>
           : never
 
 /** The terms a context `C` takes, a column of a union taking any of its sorts. */
-export type MicroSBOMTermsFor<C> = Extract<{ readonly [K in keyof C]: MicroSBOMTermFor<C[K]> }, readonly MicroSBOMTerm[]>
+export type FactsSBOMTermsFor<C> = Extract<{ readonly [K in keyof C]: FactsSBOMTermFor<C[K]> }, readonly FactsSBOMTerm[]>
 
 /** The subjects a predicate of context `C` takes; a group stands for each dependency it brings in. */
-export type MicroSBOMSubjectFor<C> = MicroSBOMTerms<MicroSBOMTermsFor<C>> | MicroSBOMHandleFor<C>
+export type FactsSBOMSubjectFor<C> = FactsSBOMTerms<FactsSBOMTermsFor<C>> | FactsSBOMHandleFor<C>
 
 /** The handle of a predicate of context `C` is stated of: a group also stands for each dependency it brings in. */
-export type MicroSBOMHandleFor<C> = C extends readonly []
-  ? MicroSBOMProducer
+export type FactsSBOMHandleFor<C> = C extends readonly []
+  ? FactsSBOMProducer
   : C extends readonly ['word']
-    ? MicroSBOMPackage
+    ? FactsSBOMPackage
     : C extends readonly ['workspace']
-      ? MicroSBOMWorkspace
+      ? FactsSBOMWorkspace
       : C extends readonly ['workspace', 'word']
-        ? MicroSBOMMember
+        ? FactsSBOMMember
         : C extends readonly ['workspace', 'word', 'group']
-          ? MicroSBOMGroup
+          ? FactsSBOMGroup
           : C extends readonly ['workspace', 'word', 'group', 'dependency']
-            ? MicroSBOMGroup | MicroSBOMGroupDependency
+            ? FactsSBOMGroup | FactsSBOMGroupDependency
             : C extends readonly ['workspace', 'word', 'dependency']
-              ? MicroSBOMMemberDependency
+              ? FactsSBOMMemberDependency
               : never
 
 /** A graph's own facts: who made it, and, where a resolver ran, its tool, source and run. */
-export type MicroSBOMProducerAbout = {
+export type FactsSBOMProducerAbout = {
   readonly tool?: string
   readonly source?: string
   readonly run?: string
-  readonly generatedBy?: GraphDeclaredValue<FactDeclared<typeof MICRO_SBOM_DECLARATIONS, 'generatedBy', 0>>
+  readonly generatedBy?: GraphDeclaredValue<FactDeclared<typeof FACTS_SBOM_DECLARATIONS, 'generatedBy', 0>>
 }
 
 /** Takes facts from several producers at once, each workspace encoded on the engine's threads at its commit. */
-export class MicroSBOMBuilder<T> {
+export class FactsSBOMBuilder<T> {
   /** Statements of each predicate the builder declares, by name, a dotted name nested. */
   readonly state: T
   readonly #writer: NativeFactWriter
   readonly #predicates = new Map<string, number>()
-  readonly #producers: MicroSBOMProducer[] = []
+  readonly #producers: FactsSBOMProducer[] = []
   readonly #settling = new Set<Promise<void>>()
   readonly #failed: unknown[] = []
   #open = 0
   #finishing = false
 
-  /** A builder of MicroSBOM's predicates `own` and those `declarations` declare (§8), which `statements` states through the state it is given. */
-  constructor(own: typeof MICRO_SBOM_DECLARATIONS, declarations: MicroSBOMDeclarations, statements: (state: MicroSBOMState) => T) {
+  /** A builder of FactsSBOM's predicates `own` and those `declarations` declare (§8), which `statements` states through the state it is given. */
+  constructor(own: typeof FACTS_SBOM_DECLARATIONS, declarations: FactsSBOMDeclarations, statements: (state: FactsSBOMState) => T) {
     const builtIn = Object.keys(declarations).find((name) => Object.hasOwn(own, name))
     if (builtIn !== undefined) {
-      throw new Error(`${builtIn} is declared by MicroSBOM`)
+      throw new Error(`${builtIn} is declared by FactsSBOM`)
     }
     const entries = Object.entries({ ...own, ...declarations })
     this.#writer = new (engine().NativeFactWriter)(JSON.stringify(entries))
@@ -688,13 +688,13 @@ export class MicroSBOMBuilder<T> {
   }
 
   /** A producer's graph, stating what `about` gives. */
-  producer(about: MicroSBOMProducerAbout): MicroSBOMProducer {
+  producer(about: FactsSBOMProducerAbout): FactsSBOMProducer {
     if (this.#finishing) {
       throw new Error('The builder is finishing')
     }
     const listed = (text: string | undefined) => (text === undefined ? [] : [text])
     const graph = this.#writer.producer(listed(about.tool), listed(about.source), listed(about.run))
-    const producer = new MicroSBOMProducer(this, graph)
+    const producer = new FactsSBOMProducer(this, graph)
     this.#producers.push(producer)
     if (about.generatedBy !== undefined) {
       this.#stateOn('generatedBy', producer, [about.generatedBy])
@@ -702,7 +702,7 @@ export class MicroSBOMBuilder<T> {
     return producer
   }
 
-  #stateOn(predicate: string, subject: MicroSBOMSubject, values: readonly unknown[]): void {
+  #stateOn(predicate: string, subject: FactsSBOMSubject, values: readonly unknown[]): void {
     const id = this.#predicates.get(predicate)
     if (id === undefined) {
       throw new Error(`No predicate ${predicate}`)
@@ -717,7 +717,7 @@ export class MicroSBOMBuilder<T> {
   }
 
   /** The document of every fact stated, once every workspace is committed. */
-  async finish(): Promise<MicroSBOMDocument> {
+  async finish(): Promise<FactsSBOMDocument> {
     if (this.#open > 0) {
       throw new Error(`${this.#open} workspaces are not committed`)
     }
@@ -730,7 +730,7 @@ export class MicroSBOMBuilder<T> {
     if (failed !== undefined) {
       throw failed
     }
-    return new MicroSBOMDocument(await this.#writer.finish())
+    return new FactsSBOMDocument(await this.#writer.finish())
   }
 
   #settle(promise: Promise<unknown>): void {

@@ -10,7 +10,7 @@ Then open http://127.0.0.1:4952/. `--seed` changes the city, `--size` the street
 
 ## The grid
 
-[`spec.json`](spec.json) declares five kinds; the server generates a micrograph of them, validates it and builds the engine.
+[`spec.json`](spec.json) declares five kinds; the server generates a document of them, validates it and builds the engine.
 
 | Kind | Slots | Holds |
 |---|---|---|
@@ -38,6 +38,6 @@ Then open http://127.0.0.1:4952/. `--seed` changes the city, `--size` the street
 
 ## The readout
 
-- **Engine time, steps, held, built:** the run's own stats ([query language](../../docs/query-language.md) §6 `Stats`; steps B1, held and built B5, the cache B6).
+- **Engine time, steps, held, built:** the run's own stats ([FactsQL](../../docs/query-language.md) §6 `Stats`; steps B1, held and built B5, the cache B6).
 - **Server, round trip:** wall time in the server, and with HTTP and JSON.
 - **Engine:** document size, generation, validation and engine build, the memory limit per run, server RSS and heap.

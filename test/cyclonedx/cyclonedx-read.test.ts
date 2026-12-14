@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
-import { microSBOMMacrograph } from '../../src/format/macrograph.js'
-import { validateMicroSBOM } from '../../src/format/validate.js'
-import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
+import { factsSBOMReadable } from '../../src/format/readable.js'
+import { validateFactsSBOM } from '../../src/format/validate.js'
+import { FactsSBOMOverlays } from '../../src/overlay/overlay.js'
 import {
-  MICRO_SBOM_OVERLAY_DECLARATIONS,
+  FACTS_SBOM_OVERLAY_DECLARATIONS,
   defineGraphOverlayRegistry,
 } from '../../src/overlay/overlay-registry.js'
-import { MicroSBOMStore } from '../../src/store/store.js'
+import { FactsSBOMStore } from '../../src/store/store.js'
 import {
   CYCLONEDX_1_5,
   CYCLONEDX_1_7,
@@ -27,8 +27,8 @@ import { nestedObjectText } from '../helpers/test-utils.js'
 import { cycloneDXRun } from '../../src/cyclonedx/cyclonedx-equivalence.js'
 import { addCycloneDX, cycloneDXPurl } from '../../src/cyclonedx/cyclonedx-read.js'
 
-import type { MicroSBOMListFlags } from '../../src/format/document.js'
-import type { MicroSBOMMacrographWorkspace } from '../../src/format/macrograph.js'
+import type { FactsSBOMListFlags } from '../../src/format/document.js'
+import type { FactsSBOMReadableWorkspace } from '../../src/format/readable.js'
 import type { GraphOverlayValues } from '../../src/overlay/overlay-registry.js'
 import type { JsonValue } from '../../src/util/canonical-json.js'
 import type { CycloneDXComponentMember } from '../../src/cyclonedx/cyclonedx-overlays.js'
@@ -36,17 +36,17 @@ import type { CycloneDXComponentMember } from '../../src/cyclonedx/cyclonedx-ove
 type Values = GraphOverlayValues<typeof REGISTRY>
 
 const REGISTRY = defineGraphOverlayRegistry({
-  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
+  ...FACTS_SBOM_OVERLAY_DECLARATIONS,
   ...CYCLONEDX_OVERLAY_DECLARATIONS,
 })
 
 async function read(json: unknown, source?: string) {
-  const overlays = new MicroSBOMOverlays(new MicroSBOMStore((id: string) => id), REGISTRY)
+  const overlays = new FactsSBOMOverlays(new FactsSBOMStore((id: string) => id), REGISTRY)
   const producer = await addCycloneDX(overlays, json, source === undefined ? {} : { source })
   return { overlays, producer }
 }
 
-function packageNode(overlays: MicroSBOMOverlays<string, Values>, id: string): number {
+function packageNode(overlays: FactsSBOMOverlays<string, Values>, id: string): number {
   for (let node = 0; node < overlays.store.size; node++) {
     const stored = overlays.store.readStored(node)
     if (stored.kind === 'package' && stored.id === id) {
@@ -58,11 +58,11 @@ function packageNode(overlays: MicroSBOMOverlays<string, Values>, id: string): n
 
 // Each dependency by its package's id or `member:` its key, then `?` when unresolved.
 // `?`: more may exist; `+`: more do.
-function suffix(listed: MicroSBOMListFlags): string {
+function suffix(listed: FactsSBOMListFlags): string {
   return listed.incomplete ? '+' : listed.unresolved ? '?' : ''
 }
 
-function graphOf(workspace: MicroSBOMMacrographWorkspace | undefined) {
+function graphOf(workspace: FactsSBOMReadableWorkspace | undefined) {
   const dependencies = workspace?.dependencies ?? []
   const name = (index: number) => {
     const dependency = dependencies[index]
@@ -96,7 +96,7 @@ function graphOf(workspace: MicroSBOMMacrographWorkspace | undefined) {
 describe('addCycloneDX', () => {
   it('reads a BOM as one producer, metadata.component as its one member', async () => {
     const { overlays } = await read(CYCLONEDX_FULL, 'bom.json')
-    const { producers } = await microSBOMMacrograph(overlays)
+    const { producers } = await factsSBOMReadable(overlays)
     expect(producers.map(({ tool, source }) => ({ tool, source }))).toEqual([
       { tool: 'cyclonedx', source: 'bom.json' },
     ])
@@ -137,7 +137,7 @@ describe('addCycloneDX', () => {
 
   it('reads what compositions state of each component: complete, incomplete in any variant, or unknown', async () => {
     const { overlays, producer } = await read(CYCLONEDX_COMPOSITIONS)
-    const { producers } = await microSBOMMacrograph(overlays)
+    const { producers } = await factsSBOMReadable(overlays)
     expect(graphOf(producers[0]?.workspaces[0])).toEqual({
       groups: [
         {
@@ -181,7 +181,7 @@ describe('addCycloneDX', () => {
 
   it('keeps every entry and composition as stated: every edge the entries list, a reading for each composition, and entries the graph does not state', async () => {
     const { overlays, producer } = await read(CYCLONEDX_STATED_TWICE)
-    const { producers } = await microSBOMMacrograph(overlays)
+    const { producers } = await factsSBOMReadable(overlays)
     const workspace = producers[0]?.workspaces[0]
     const { groups, unreached } = graphOf(workspace)
     expect({ groups, unreached }).toEqual({
@@ -227,7 +227,7 @@ describe('addCycloneDX', () => {
         { ref, dependsOn: ['x'] },
       ]),
     })
-    const { producers } = await microSBOMMacrograph(overlays)
+    const { producers } = await factsSBOMReadable(overlays)
     const listed = producers[0]?.workspaces[0]?.dependencies ?? []
     expect(listed).toHaveLength(refs.length + 1)
     expect(listed.reduce((edges, { dependsOn }) => edges + (dependsOn?.length ?? 0), 0)).toBe(2 * refs.length)
@@ -235,7 +235,7 @@ describe('addCycloneDX', () => {
 
   it('reads a BOM that describes no component as a member keyed by no bom-ref, of unknown dependencies', async () => {
     const { overlays } = await read(CYCLONEDX_NO_ROOT)
-    const { producers } = await microSBOMMacrograph(overlays)
+    const { producers } = await factsSBOMReadable(overlays)
     expect(graphOf(producers[0]?.workspaces[0])).toEqual({
       groups: [{ key: '', groups: [{ group: 'dependencies', direct: [], replacements: undefined, more: '?' }] }],
       dependsOn: { one: ['two?'], 'two?': [] },
@@ -247,7 +247,7 @@ describe('addCycloneDX', () => {
   it('writes a dependency on metadata.component as a native graph writes one on a workspace member', async () => {
     const { overlays } = await read(CYCLONEDX_ROOT_UNSTATED)
     const { o: _, ...imported } = await overlays.store.document()
-    const store = new MicroSBOMStore((id: string) => id)
+    const store = new FactsSBOMStore((id: string) => id)
     const group = store.add({ kind: 'dependencyGroup', name: 'dependencies', unresolved: true })
     const member = store.add({ kind: 'member', key: 'app', package: store.add({ kind: 'package', id: 'app' }), dependencyGroups: [group] })
     const module = store.add({ kind: 'dependency', member, unresolved: true })
@@ -259,7 +259,7 @@ describe('addCycloneDX', () => {
 
   it('gives a root with no dependencies entry an unresolved group', async () => {
     const { overlays } = await read(CYCLONEDX_ROOT_UNSTATED)
-    const { producers } = await microSBOMMacrograph(overlays)
+    const { producers } = await factsSBOMReadable(overlays)
     expect(graphOf(producers[0]?.workspaces[0])).toEqual({
       groups: [{ key: 'app', groups: [{ group: 'dependencies', direct: [], replacements: undefined, more: '?' }] }],
       dependsOn: { one: ['member:app?'], 'member:app?': [] },
@@ -321,7 +321,7 @@ describe('addCycloneDX', () => {
   it('writes documents the validator accepts, lockfile form included', async () => {
     for (const [, json] of CYCLONEDX_DOCUMENTS) {
       const { overlays } = await read(json)
-      expect(await validateMicroSBOM(JSON.stringify(await overlays.document()), REGISTRY)).toEqual([])
+      expect(await validateFactsSBOM(JSON.stringify(await overlays.document()), REGISTRY)).toEqual([])
     }
   })
 
@@ -346,20 +346,20 @@ describe('addCycloneDX', () => {
     const { overlays, producer } = await read(CYCLONEDX_FULL, 'full.json')
     const other = await addCycloneDX(overlays, CYCLONEDX_1_5, { source: 'other.json' })
     expect(other).not.toBe(producer)
-    const { producers } = await microSBOMMacrograph(overlays)
+    const { producers } = await factsSBOMReadable(overlays)
     expect(producers.map(({ source }) => source)).toEqual(['full.json', 'other.json'])
-    expect(await validateMicroSBOM(JSON.stringify(await overlays.document()), REGISTRY)).toEqual([])
+    expect(await validateFactsSBOM(JSON.stringify(await overlays.document()), REGISTRY)).toEqual([])
   })
 
   it('reads two BOMs with one source as two producers, named by their runs', async () => {
     const { overlays, producer } = await read(CYCLONEDX_FULL, 'bom.json')
     const other = await addCycloneDX(overlays, CYCLONEDX_1_5, { source: 'bom.json' })
     expect(other).not.toBe(producer)
-    const { producers } = await microSBOMMacrograph(overlays)
+    const { producers } = await factsSBOMReadable(overlays)
     expect(producers.map(({ source, run }) => `${source} ${run}`).sort()).toEqual(
       [`bom.json ${cycloneDXRun(CYCLONEDX_FULL)}`, `bom.json ${cycloneDXRun(CYCLONEDX_1_5)}`].sort(),
     )
-    expect(await validateMicroSBOM(JSON.stringify(await overlays.document()), REGISTRY)).toEqual([])
+    expect(await validateFactsSBOM(JSON.stringify(await overlays.document()), REGISTRY)).toEqual([])
   })
 
   it('reads one BOM, or an equivalent one, as one producer', async () => {
@@ -394,13 +394,13 @@ describe('addCycloneDX', () => {
   })
 
   it('takes overlapping reads of one source', async () => {
-    const overlays = new MicroSBOMOverlays(new MicroSBOMStore((id: string) => id), REGISTRY)
+    const overlays = new FactsSBOMOverlays(new FactsSBOMStore((id: string) => id), REGISTRY)
     await Promise.all([
       addCycloneDX(overlays, CYCLONEDX_FULL, { source: 'bom.json' }),
       addCycloneDX(overlays, CYCLONEDX_1_5, { source: 'bom.json' }),
       addCycloneDX(overlays, CYCLONEDX_FULL, { source: 'bom.json' }),
     ])
-    const { producers } = await microSBOMMacrograph(overlays)
+    const { producers } = await factsSBOMReadable(overlays)
     expect(producers.map(({ run }) => run).sort()).toEqual(
       [cycloneDXRun(CYCLONEDX_FULL), cycloneDXRun(CYCLONEDX_1_5)].sort(),
     )
@@ -408,7 +408,7 @@ describe('addCycloneDX', () => {
 
   it('reads a cycle into a loaded store as into the one it was written from', async () => {
     const { overlays: first } = await read(CYCLONEDX_1_7)
-    const overlays = await MicroSBOMOverlays.load(JSON.stringify(await first.document()), (id: string) => id, REGISTRY)
+    const overlays = await FactsSBOMOverlays.load(JSON.stringify(await first.document()), (id: string) => id, REGISTRY)
     const cyclic = {
       ...CYCLONEDX_1_5,
       dependencies: [

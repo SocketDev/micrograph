@@ -29,7 +29,7 @@ export function isSubjectKind(kind: string): kind is SubjectKind {
 
 type LiftForm = 'end' | 'level' | 'reach' | 'name'
 
-// Query language §5's lifts of MicroSBOM.
+// Query language §5's lifts of FactsSBOM.
 const LIFTS: readonly (readonly [from: SubjectKind, to: SubjectKind, form: LiftForm])[] = [
   ['use', 'group', 'end'],
   ['group', 'member', 'end'],
@@ -52,7 +52,7 @@ type ReferenceSubjects = {
   chain(from: SubjectKind, to: SubjectKind): readonly LiftForm[] | undefined
 }
 
-/** RS §8's subjects of a document, in its order, and query language §1's lifts between them, by brute force. */
+/** RS §8's subjects of a document, in its order, and FactsQL §1's lifts between them, by brute force. */
 export function referenceSubjects(doc: readonly unknown[]): ReferenceSubjects {
   const type = (at: number) => fieldsAt(doc, at)['type']
   const list = (at: number, slot: string) => numbers(fieldsAt(doc, at)[slot])

@@ -35,7 +35,7 @@ Then open http://127.0.0.1:4990/. `--size` picks the terrain (`small` to `vast`)
 | `dropped(sites of a dam, sources: sea)` | the cells whose way to the sea passes the dam: the lake |
 | every cell − `steps(rain, sea)` | after a dam, the cells with no way to the sea |
 
-A path is a sequence of `up` edges, and two paths differ when their edges differ (query language §1, §4.5). On a forest there is one path from a cell up to each wet cell above it. So the count is the number of wet cells upstream, the cell itself included.
+A path is a sequence of `up` edges, and two paths differ when their edges differ (FactsQL §1, §4.5). On a forest there is one path from a cell up to each wet cell above it. So the count is the number of wet cells upstream, the cell itself included.
 
 ## The page
 

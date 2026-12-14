@@ -1,34 +1,34 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  MICRO_SBOM_OVERLAY_DECLARATIONS,
+  FACTS_SBOM_OVERLAY_DECLARATIONS,
   defineGraphOverlayRegistry,
 } from '../../src/overlay/overlay-registry.js'
-import { MicroSBOMOverlays, storeSubjectGraph } from '../../src/overlay/overlay.js'
+import { FactsSBOMOverlays, storeSubjectGraph } from '../../src/overlay/overlay.js'
 import { SOCKET_OVERLAYS, SOCKET_OVERLAY_DECLARATIONS } from '../../src/socket/socket-overlays.js'
 import { isGraphDeclaredValue } from '../../src/overlay/overlay-registry.js'
-import { forEachMicroSBOMSubject } from '../../src/overlay/subject-index.js'
+import { forEachFactsSBOMSubject } from '../../src/overlay/subject-index.js'
 import { identity, newStore, reactor } from '../helpers/test-utils.js'
-import { validateMicroSBOM } from '../../src/format/validate.js'
+import { validateFactsSBOM } from '../../src/format/validate.js'
 
 import type { SocketOverlayValues } from '../../src/socket/socket-overlays.js'
 import { encodedOverlays } from '../helpers/test-encoded.js'
 
-const REGISTRY = defineGraphOverlayRegistry({ ...MICRO_SBOM_OVERLAY_DECLARATIONS, ...SOCKET_OVERLAY_DECLARATIONS })
+const REGISTRY = defineGraphOverlayRegistry({ ...FACTS_SBOM_OVERLAY_DECLARATIONS, ...SOCKET_OVERLAY_DECLARATIONS })
 
 async function withUses() {
   const { store } = reactor(newStore())
   const numbering = await store.numbering()
   const uses: number[][] = []
   const graph = storeSubjectGraph(store, numbering)
-  await forEachMicroSBOMSubject(graph, 'use', path => {
+  await forEachFactsSBOMSubject(graph, 'use', path => {
     uses.push(path.map(position => numbering.nodeAt(position) ?? -1))
   })
-  return { overlays: new MicroSBOMOverlays(store, REGISTRY), uses }
+  return { overlays: new FactsSBOMOverlays(store, REGISTRY), uses }
 }
 
 describe('SOCKET_OVERLAYS', () => {
-  it("registers beside MicroSBOM's own overlays, and reads back", async () => {
+  it("registers beside FactsSBOM's own overlays, and reads back", async () => {
     const { overlays, uses } = await withUses()
     const [first = [], second = []] = uses
     overlays.set('maven.scope', first, 'compile')
@@ -36,8 +36,8 @@ describe('SOCKET_OVERLAYS', () => {
     overlays.set('socket.dev', second, true)
     overlays.set('socket.tooling', first, true)
     const doc = await overlays.document()
-    expect(await validateMicroSBOM(JSON.stringify(doc), REGISTRY)).toEqual([])
-    const read = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, REGISTRY)
+    expect(await validateFactsSBOM(JSON.stringify(doc), REGISTRY)).toEqual([])
+    const read = await FactsSBOMOverlays.load(JSON.stringify(doc), identity, REGISTRY)
     expect(await encodedOverlays(read)).toEqual(await encodedOverlays(overlays))
   })
 
@@ -71,7 +71,7 @@ describe('SOCKET_OVERLAYS', () => {
 
   it('marks a package unknown on the package itself, never under a producer', async () => {
     const { store, producer, guava, failureaccess } = reactor(newStore())
-    const overlays = new MicroSBOMOverlays(store, REGISTRY)
+    const overlays = new FactsSBOMOverlays(store, REGISTRY)
     overlays.set('socket.unknown', [guava], true)
     expect(() =>
       overlays.set('socket.unknown', [producer, guava], true),
@@ -80,8 +80,8 @@ describe('SOCKET_OVERLAYS', () => {
       overlays.state('socket.unknown', [failureaccess], false),
     ).toThrow(/refuses/)
     const doc = await overlays.document()
-    expect(await validateMicroSBOM(JSON.stringify(doc), REGISTRY)).toEqual([])
-    const read = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, REGISTRY)
+    expect(await validateFactsSBOM(JSON.stringify(doc), REGISTRY)).toEqual([])
+    const read = await FactsSBOMOverlays.load(JSON.stringify(doc), identity, REGISTRY)
     expect(await encodedOverlays(read)).toEqual(await encodedOverlays(overlays))
   })
 
@@ -99,7 +99,7 @@ describe('SOCKET_OVERLAYS', () => {
     const [use = []] = uses
     overlays.set('maven.scope', use, 'compile')
     const text = JSON.stringify(await overlays.document())
-    const problems = await validateMicroSBOM(text.replace('"compile"', '"import"'), REGISTRY)
+    const problems = await validateFactsSBOM(text.replace('"compile"', '"import"'), REGISTRY)
     expect(problems.map(({ rule }) => rule)).toEqual(['O3'])
   })
 
@@ -109,7 +109,7 @@ describe('SOCKET_OVERLAYS', () => {
       overlays.set('maven.scope', use, 'compile')
     }
     const text = JSON.stringify(await overlays.document())
-    const problems = await validateMicroSBOM(text.replace('"compile"', '"import"'), REGISTRY)
+    const problems = await validateFactsSBOM(text.replace('"compile"', '"import"'), REGISTRY)
     expect(uses.length).toBeGreaterThan(1)
     expect(problems.map(({ rule }) => rule)).toEqual(['O3'])
   })

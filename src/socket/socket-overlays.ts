@@ -1,4 +1,4 @@
-import { defineMicroSBOMRegistry } from '../overlay/overlay-registry.js'
+import { defineFactsSBOMRegistry } from '../overlay/overlay-registry.js'
 import {
   MAVEN_SCOPE_VALUES,
   SOCKET_OVERLAY_DECLARATIONS,
@@ -17,7 +17,7 @@ export type {
 export { SOCKET_OVERLAY_DECLARATIONS }
 
 export const SOCKET_OVERLAYS: GraphOverlayRegistry<SocketOverlayValues> =
-  defineMicroSBOMRegistry(SOCKET_OVERLAY_DECLARATIONS)
+  defineFactsSBOMRegistry(SOCKET_OVERLAY_DECLARATIONS)
 
 export const MAVEN_SCOPES: readonly MavenScope[] = MAVEN_SCOPE_VALUES
 

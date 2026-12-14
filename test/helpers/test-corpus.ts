@@ -2,31 +2,31 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
-import { MICRO_SBOM_SUBJECT_KINDS } from '../../src/format/micro-sbom.generated.js'
+import { FACTS_SBOM_SPEC, isObject } from '../../src/format/document.js'
+import { FACTS_SBOM_SUBJECT_KINDS } from '../../src/format/facts-sbom.generated.js'
 import { compileOverlaySet } from '../../src/graph/graph-spec.js'
-import { MICRO_SBOM_OVERLAYS, checkGraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
+import { FACTS_SBOM_OVERLAYS, checkGraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
 import { ATLAS, ATLAS_HOPS, ATLAS_PLACES, ATLAS_REACH } from './test-atlas-docs.js'
-import { microSBOMSpecExtended, microSBOMSpecReadingDirect, microSBOMSpecWithout } from './test-domain.js'
+import { factsSBOMSpecExtended, factsSBOMSpecReadingDirect, factsSBOMSpecWithout } from './test-domain.js'
 import { canonicalJson } from '../../src/util/canonical-json.js'
 
 import type { GraphSpec } from '../../src/graph/graph-spec.js'
 import type { GraphOverlayDeclaration, GraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
 
-/** `MICROGRAPH_CORPUS` reads another corpus, such as a larger one the generator wrote. */
+/** `FACTS_CORPUS` reads another corpus, such as a larger one the generator wrote. */
 const CORPUS_DIR =
-  process.env['MICROGRAPH_CORPUS'] ?? fileURLToPath(new URL('../../corpus/', import.meta.url))
+  process.env['FACTS_CORPUS'] ?? fileURLToPath(new URL('../../corpus/', import.meta.url))
 
 export type CorpusFrom = 'docs' | 'reference' | 'construction' | 'snapshot'
 
 export const CORPUS_SPECS: Readonly<Record<string, () => GraphSpec>> = {
-  'micro-sbom': () => MICRO_SBOM_SPEC,
-  'micro-sbom-without-uses': () => microSBOMSpecWithout('uses'),
-  'micro-sbom-without-unreached': () => microSBOMSpecWithout('unreached'),
-  'micro-sbom-without-workspace': () => microSBOMSpecWithout('workspace'),
-  'micro-sbom-without-reads': () => microSBOMSpecWithout('reads'),
-  'micro-sbom-reading-direct': microSBOMSpecReadingDirect,
-  'micro-sbom-extended': microSBOMSpecExtended,
+  'facts-sbom': () => FACTS_SBOM_SPEC,
+  'facts-sbom-without-uses': () => factsSBOMSpecWithout('uses'),
+  'facts-sbom-without-unreached': () => factsSBOMSpecWithout('unreached'),
+  'facts-sbom-without-workspace': () => factsSBOMSpecWithout('workspace'),
+  'facts-sbom-without-reads': () => factsSBOMSpecWithout('reads'),
+  'facts-sbom-reading-direct': factsSBOMSpecReadingDirect,
+  'facts-sbom-extended': factsSBOMSpecExtended,
   atlas: () => ATLAS,
   'atlas-reach': () => ATLAS_REACH,
   'atlas-with-hops': () => ATLAS_HOPS,
@@ -46,8 +46,8 @@ export const CORPUS_REGISTRY_DIR = fileURLToPath(new URL('../../corpus/registrie
 
 function overlaySetRegistry(file: string): GraphOverlayRegistry<Record<string, unknown>> {
   const json: unknown = JSON.parse(readFileSync(join(CORPUS_REGISTRY_DIR, `${file}.json`), 'utf8'))
-  const set = compileOverlaySet(json, MICRO_SBOM_SUBJECT_KINDS)
-  const registry: Record<string, GraphOverlayDeclaration<unknown>> = { ...MICRO_SBOM_OVERLAYS }
+  const set = compileOverlaySet(json, FACTS_SBOM_SUBJECT_KINDS)
+  const registry: Record<string, GraphOverlayDeclaration<unknown>> = { ...FACTS_SBOM_OVERLAYS }
   for (const name of set.shared) {
     const type = set.types.find(candidate => candidate.name === name)
     if (!type) {
@@ -62,10 +62,10 @@ function overlaySetRegistry(file: string): GraphOverlayRegistry<Record<string, u
   return registry
 }
 
-export type CorpusRegistryName = 'micro-sbom' | 'test' | 'example' | 'chunks' | 'query'
+export type CorpusRegistryName = 'facts-sbom' | 'test' | 'example' | 'chunks' | 'query'
 
 export const CORPUS_REGISTRIES: Readonly<Record<CorpusRegistryName, GraphOverlayRegistry<Record<string, unknown>>>> = {
-  'micro-sbom': MICRO_SBOM_OVERLAYS,
+  'facts-sbom': FACTS_SBOM_OVERLAYS,
   test: overlaySetRegistry('test'),
   example: overlaySetRegistry('example'),
   chunks: overlaySetRegistry('chunks'),

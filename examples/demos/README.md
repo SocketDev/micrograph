@@ -14,7 +14,7 @@ Then open http://127.0.0.1:4960/demos; `--port` picks another.
 - Only tiles in view run, at most 8; the others, and every tile behind an open full view or in a hidden tab, stop querying and drawing.
 - The server tracks one open full view: opening one in a second tab closes the first tab's.
 - Click or Enter opens `/demos/<id>`: the demo's own page, unchanged, in a frame. Back, Esc or "← All demos" return to the same scroll.
-- The top bar: live and paused tiles, engine ms per second for the tiles, with the share they used, and for the full view, queries per second, the most one tile run held (query language §8, B5) against its limit, and the server's RSS.
+- The top bar: live and paused tiles, engine ms per second for the tiles, with the share they used, and for the full view, queries per second, the most one tile run held (FactsQL §8, B5) against its limit, and the server's RSS.
 
 ## Budgets
 

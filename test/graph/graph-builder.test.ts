@@ -1,22 +1,22 @@
 import { describe, expect, it } from 'vitest'
 
 import atlasJson from '../helpers/test-atlas-spec.json' with { type: 'json' }
-import { MICRO_SBOM_KINDS, MICRO_SBOM_SPEC } from '../../src/format/document.js'
+import { FACTS_SBOM_KINDS, FACTS_SBOM_SPEC } from '../../src/format/document.js'
 import { GraphBuilder, graphBuilderSpec } from '../../src/graph/graph-builder.js'
 import { compileGraphSpec } from '../../src/graph/graph-spec.js'
 import { validateGraph } from '../../src/graph/graph-validate.js'
 import { GraphRecordError } from '../../src/graph/graph-errors.js'
 import { engine } from '../../src/engine/engine.js'
-import { microSBOMNodeInputOf } from '../../src/format/micro-sbom.generated.js'
-import { MicroSBOMStore } from '../../src/store/store.js'
+import { factsSBOMNodeInputOf } from '../../src/format/facts-sbom.generated.js'
+import { FactsSBOMStore } from '../../src/store/store.js'
 import { ATLAS_KIND_NAMES, atlasNodeInputOf } from '../helpers/test-atlas.generated.js'
 import { laidOut } from '../helpers/test-record-list.js'
 import { ATLAS_PLACES } from '../helpers/test-atlas-docs.js'
 
-import type { MicroSBOMKind } from '../../src/format/document.js'
+import type { FactsSBOMKind } from '../../src/format/document.js'
 import type { GraphBuilderInput, GraphBuilderSpec } from '../../src/graph/graph-builder.js'
 import type { GraphSpec } from '../../src/graph/graph-spec.js'
-import type { MicroSBOMNodeInput } from '../../src/format/micro-sbom.generated.js'
+import type { FactsSBOMNodeInput } from '../../src/format/facts-sbom.generated.js'
 import type { AtlasKind, AtlasNodeInput } from '../helpers/test-atlas.generated.js'
 
 const ATLAS = compileGraphSpec(atlasJson)
@@ -180,7 +180,7 @@ describe('a builder over another spec', () => {
 
   it("refuses by the spec's own rule names", async () => {
     await expect(
-      loadedBuilder(JSON.stringify({ spec: 'micro-sbom', version: 1 })),
+      loadedBuilder(JSON.stringify({ spec: 'facts-sbom', version: 1 })),
     ).rejects.toMatchObject({ rule: 'A0' })
     const store = builder()
     await addMap(store, 't', ['A'])
@@ -340,22 +340,22 @@ describe('a builder over another spec', () => {
 
   it('takes no store of another spec', async () => {
     const foreign = new GraphBuilder<
-      MicroSBOMKind,
+      FactsSBOMKind,
       never,
-      MicroSBOMNodeInput<string>
+      FactsSBOMNodeInput<string>
     >(
       {
         spec: ATLAS,
-        kinds: MICRO_SBOM_KINDS,
-        inputOf: microSBOMNodeInputOf,
+        kinds: FACTS_SBOM_KINDS,
+        inputOf: factsSBOMNodeInputOf,
         refuse: (rule, message) => new GraphRecordError(rule, message),
       },
       node => node,
     )
-    const microSBOM = new MicroSBOMStore((id: string) => id)
-    expect(microSBOM.spec).toBe(MICRO_SBOM_SPEC)
-    await expect(microSBOM.addStore(foreign)).rejects.toThrow(
-      'A store of atlas adds to no store of micro-sbom',
+    const factsSBOM = new FactsSBOMStore((id: string) => id)
+    expect(factsSBOM.spec).toBe(FACTS_SBOM_SPEC)
+    await expect(factsSBOM.addStore(foreign)).rejects.toThrow(
+      'A store of atlas adds to no store of facts-sbom',
     )
   })
 })
@@ -385,10 +385,10 @@ describe('a document\'s bytes', () => {
 describe('a store\'s text', () => {
   it('is written by a numbering of that store alone', async () => {
     const native = engine()
-    const spec = MICRO_SBOM_SPEC.native
+    const spec = FACTS_SBOM_SPEC.native
     const [own, other] = [new native.NativeStore(spec), new native.NativeStore(spec)]
     const numbering = await own.numbering(0)
     expect(() => other.text(numbering)).toThrow("The numbering numbers another store's nodes")
-    expect(await own.text(numbering).next(64)).toBe('{"spec":"micro-sbom","version":1}')
+    expect(await own.text(numbering).next(64)).toBe('{"spec":"facts-sbom","version":1}')
   })
 })

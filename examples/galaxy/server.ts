@@ -3,7 +3,7 @@ import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
-import { GRAPH_QUERY_BUDGET } from '@socketsecurity/micrograph/graph-query'
+import { GRAPH_QUERY_BUDGET } from '@socketsecurity/facts/graph-query'
 
 import { DOCUMENTS, QUERY_TEXTS, SIZES, flight, nameOf, openGalaxy, reach } from './galaxy.ts'
 

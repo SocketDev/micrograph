@@ -26,9 +26,9 @@ const run = promisify(execFile)
 
 const CONSUMER: Record<string, string> = {
   'package.json': '{"name":"consumer","private":true,"type":"module"}\n',
-  'server.js': `import { engine } from '@socketsecurity/micrograph/engine'\nconsole.log(engine().version())\n`,
+  'server.js': `import { engine } from '@socketsecurity/facts/engine'\nconsole.log(engine().version())\n`,
   'app/layout.js': 'export default function Layout({ children }) { return children }\n',
-  'app/probe/route.js': `import { engine } from '@socketsecurity/micrograph/engine'
+  'app/probe/route.js': `import { engine } from '@socketsecurity/facts/engine'
 export const dynamic = 'force-dynamic'
 export function GET() { return new Response(engine().version()) }
 `,
@@ -41,10 +41,10 @@ let work = ''
 const appOf = (layout: Layout) => join(work, layout)
 
 async function stagePackage(): Promise<string> {
-  const pkg = join(work, 'micrograph')
+  const pkg = join(work, 'facts')
   mkdirSync(join(pkg, 'target'), { recursive: true })
   copyFileSync(join(ROOT, 'package.json'), join(pkg, 'package.json'))
-  copyFileSync(join(ROOT, 'target', 'micrograph-native.node'), join(pkg, 'target', 'micrograph-native.node'))
+  copyFileSync(join(ROOT, 'target', 'facts-native.node'), join(pkg, 'target', 'facts-native.node'))
   await run(process.execPath, [
     TSC,
     '-p', join(ROOT, 'tsconfig.json'),
@@ -62,7 +62,7 @@ function stageConsumer(layout: Layout, pkg: string): void {
     mkdirSync(dirname(join(app, file)), { recursive: true })
     writeFileSync(join(app, file), text)
   }
-  const installed = join(app, 'node_modules', '@socketsecurity', 'micrograph')
+  const installed = join(app, 'node_modules', '@socketsecurity', 'facts')
   mkdirSync(dirname(installed), { recursive: true })
   if (layout === 'linked') {
     symlinkSync(pkg, installed, 'junction')

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 
-import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
+import { FACTS_SBOM_SPEC, isObject } from '../../src/format/document.js'
 import { graphValueCheck } from '../../src/graph/graph-spec.js'
 import { graphKeyedRecord } from '../../src/overlay/overlay-declarations.js'
 import { canonicalJson, compareCodeUnits } from '../../src/util/canonical-json.js'
@@ -476,14 +476,14 @@ export class ReferenceWriter {
         )
       for (const { record } of ordered) {
         positions.set(record, lines.length)
-        lines.push(keyed(MICRO_SBOM_SPEC.chunks, { name: record.name, ...declared(record.name), value: placed(record.value) }))
+        lines.push(keyed(FACTS_SBOM_SPEC.chunks, { name: record.name, ...declared(record.name), value: placed(record.value) }))
       }
     }
     return {
       chunks: lines,
       scoped: scoped.map(record =>
         keyed(
-          MICRO_SBOM_SPEC.overlays,
+          FACTS_SBOM_SPEC.overlays,
           Object.fromEntries(Object.entries(record).map(([member, value]) => [member, placed(value)])),
         ),
       ),

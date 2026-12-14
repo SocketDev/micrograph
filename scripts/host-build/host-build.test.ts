@@ -4,7 +4,7 @@ import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { validateMicroSBOM } from '@socketsecurity/micrograph/validate'
+import { validateFactsSBOM } from '@socketsecurity/facts/validate'
 
 import { HOST_REGISTRY, hostBuild } from './host-build.ts'
 
@@ -19,7 +19,7 @@ describe('host build', () => {
       expect(record.counts.values).toBeGreaterThan(record.counts.uses)
       const text = readFileSync(out, 'utf8')
       expect(Buffer.byteLength(text)).toBe(record.bytes)
-      expect(await validateMicroSBOM(text, HOST_REGISTRY)).toEqual([])
+      expect(await validateFactsSBOM(text, HOST_REGISTRY)).toEqual([])
       expect((await hostBuild('record', 200_000, 3, undefined)).digest).toBe(record.digest)
     } finally {
       rmSync(dir, { recursive: true, force: true })

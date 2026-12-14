@@ -1,12 +1,12 @@
 import { readFileSync } from 'node:fs'
 
-import { GraphBuilder, graphBuilderSpec } from '@socketsecurity/micrograph/graph-builder'
-import { compileGraphSpec } from '@socketsecurity/micrograph/graph-spec'
-import { GraphOverlays } from '@socketsecurity/micrograph/overlay'
-import { defineGraphOverlayRegistry } from '@socketsecurity/micrograph/overlay-registry'
+import { GraphBuilder, graphBuilderSpec } from '@socketsecurity/facts/graph-builder'
+import { compileGraphSpec } from '@socketsecurity/facts/graph-spec'
+import { GraphOverlays } from '@socketsecurity/facts/overlay'
+import { defineGraphOverlayRegistry } from '@socketsecurity/facts/overlay-registry'
 
-import type { GraphBuilderInput } from '@socketsecurity/micrograph/graph-builder'
-import type { GraphOverlayDeclaration } from '@socketsecurity/micrograph/overlay-registry'
+import type { GraphBuilderInput } from '@socketsecurity/facts/graph-builder'
+import type { GraphOverlayDeclaration } from '@socketsecurity/facts/overlay-registry'
 import type { Lineage, Role } from './realm.ts'
 
 const HERE = new URL('./', import.meta.url)
@@ -66,7 +66,7 @@ function sorted(ids: Iterable<string>): string[] {
   return [...ids].sort(byId)
 }
 
-/** The micrograph of the root's ancestry, every parent claim kept as the chronicle states it. */
+/** The text of the root's ancestry, every parent claim kept as the chronicle states it. */
 export async function extract(lineage: Lineage): Promise<Extracted> {
   const edges = new Map<string, Map<string, Edge>>()
   const unknown = new Map<string, Set<Role>>()

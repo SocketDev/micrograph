@@ -1,0 +1,44 @@
+{
+  "name": "facts-sbom",
+  "version": 1,
+  "sorts": [{ "name": "dependency" }, { "name": "group" }, { "name": "workspace", "local": true }],
+  "types": {
+    "generatedBy": { "type": "object", "properties": { "name": { "type": "string" }, "version": { "type": "string" } }, "required": ["name"] },
+    "location": { "type": "object", "properties": { "file": { "type": "string" }, "start": { "type": "natural" }, "end": { "type": "natural" }, "text": { "type": "string" } }, "required": ["file"] }
+  },
+  "define": [
+    { "name": "package", "key": "p", "columns": ["dependency", "word"], "roles": ["dependency", "package"] },
+    { "name": "module", "key": "m", "columns": ["dependency", "word"], "roles": ["dependency", "key"] },
+    { "name": "dependsOn", "key": "d", "columns": ["dependency", "dependency"], "roles": ["parent", "child"] },
+    { "name": "name", "key": "n", "columns": ["group", "word"], "roles": ["group", "name"] },
+    { "name": "direct", "key": "i", "columns": ["group", "dependency"] },
+    { "name": "replaced", "key": "r", "columns": ["group", "dependency", "dependency"], "roles": ["group", "from", "to"] },
+    { "name": "unresolved", "key": "u", "columns": [["dependency", "group"]], "roles": ["node"] },
+    { "name": "incomplete", "key": "c", "columns": [["dependency", "group"]], "roles": ["node"] }
+  ],
+  "state": [
+    { "name": "tool", "key": "t", "columns": ["word"], "roles": ["tool"] },
+    { "name": "source", "key": "s", "columns": ["word"], "roles": ["source"] },
+    { "name": "run", "key": "n", "columns": ["word"], "roles": ["run"] },
+    { "name": "member", "key": "m", "columns": ["workspace", "word"], "roles": ["workspace", "key"] },
+    { "name": "root", "key": "r", "columns": ["workspace", "word"], "roles": ["workspace", "key"] },
+    { "name": "memberPackage", "key": "p", "columns": ["workspace", "word", "word"], "roles": ["workspace", "key", "package"] },
+    { "name": "group", "key": "g", "columns": ["workspace", "word", "group"], "roles": ["workspace", "key", "group"] },
+    { "name": "unreached", "key": "e", "columns": ["workspace", "dependency"] },
+    { "name": "generatedBy", "columns": [{ "ref": "generatedBy" }] },
+    { "name": "environment", "columns": ["workspace", { "type": "map", "values": { "type": "string" } }] },
+    { "name": "definedAt", "columns": ["workspace", "word", { "ref": "location" }], "roles": ["workspace", "key", "value"] },
+    { "name": "declaredAt", "columns": ["workspace", "word", "dependency", { "ref": "location" }], "roles": ["workspace", "key", "dependency", "value"] },
+    { "name": "writtenAt", "columns": ["workspace", "word", "dependency", { "ref": "location" }], "roles": ["workspace", "key", "dependency", "value"] }
+  ],
+  "walks": {
+    "group": { "from": "group", "roots": "direct", "step": "dependsOn", "replace": "replaced", "unresolved": "unresolved", "incomplete": "incomplete" },
+    "unreached": { "from": "workspace", "roots": "unreached", "step": "dependsOn", "unresolved": "unresolved", "incomplete": "incomplete" }
+  },
+  "domain": { "walk": "group", "package": "package", "sources": "group", "unreached": "unreached" },
+  "extensions": [
+    { "name": "lockfileForm", "rule": "W13",
+      "params": { "members": "member", "groups": "group", "walk": "group", "unreached": "unreached",
+                  "labels": ["package", "module"], "flags": ["unresolved", "incomplete"], "declarations": "declaredAt" } }
+  ]
+}

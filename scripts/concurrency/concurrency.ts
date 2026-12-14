@@ -6,17 +6,17 @@ import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 
-import { MICRO_SBOM_SPEC } from '@socketsecurity/micrograph/document'
-import { exportMicroSBOM } from '@socketsecurity/micrograph/micro-sbom-export'
-import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
-import { graphDeclarationRecords } from '@socketsecurity/micrograph/overlay-declarations'
-import { graphOverlayNames } from '@socketsecurity/micrograph/overlay-registry'
-import { SOCKET_UNRESOLVED_OVERLAYS } from '@socketsecurity/micrograph/socket-overlays'
+import { FACTS_SBOM_SPEC } from '@socketsecurity/facts/document'
+import { exportFactsSBOM } from '@socketsecurity/facts/facts-sbom-export'
+import { FactsSBOMOverlays } from '@socketsecurity/facts/overlay'
+import { graphDeclarationRecords } from '@socketsecurity/facts/overlay-declarations'
+import { graphOverlayNames } from '@socketsecurity/facts/overlay-registry'
+import { SOCKET_UNRESOLVED_OVERLAYS } from '@socketsecurity/facts/socket-overlays'
 
 import { STRESS_REGISTRY, buildStressGraph, stressShape, stressTargets } from '../stress/stress-graph.js'
 import { STRESS_EXPLAINED, stressOverlayQueries, stressQueries } from '../stress/stress-queries.js'
 
-import type { GraphOverlaySpec } from '@socketsecurity/micrograph/overlay-registry'
+import type { GraphOverlaySpec } from '@socketsecurity/facts/overlay-registry'
 
 export type Prepared = { readonly bytes: number; readonly digest: string; readonly queries: readonly string[] }
 
@@ -30,12 +30,12 @@ export async function prepareConcurrency(dir: string, size: number, seed: number
   const built = (await buildStressGraph(shape)).overlays
   const path = join(dir, 'doc.json')
   try {
-    await pipeline(exportMicroSBOM(built, { encoding: 'micrograph', size: 1 << 20 }), createWriteStream(path))
+    await pipeline(exportFactsSBOM(built, { encoding: 'text', size: 1 << 20 }), createWriteStream(path))
   } finally {
     built.close()
   }
   const bytes = readFileSync(path)
-  const overlays = await MicroSBOMOverlays.load(bytes, identity, STRESS_REGISTRY)
+  const overlays = await FactsSBOMOverlays.load(bytes, identity, STRESS_REGISTRY)
   const listed: Listed[] = []
   const declared: [string, GraphOverlaySpec<unknown>][] = []
   try {
@@ -58,9 +58,9 @@ export async function prepareConcurrency(dir: string, size: number, seed: number
     overlays.close()
   }
   const queries = [...stressQueries(STRESS_EXPLAINED), ...stressOverlayQueries()]
-  copyFileSync(join(process.cwd(), 'src/format/micro-sbom-spec.json'), join(dir, 'spec.json'))
+  copyFileSync(join(process.cwd(), 'src/format/facts-sbom-spec.json'), join(dir, 'spec.json'))
   writeFileSync(join(dir, 'overlays.json'), JSON.stringify(listed))
-  writeFileSync(join(dir, 'declarations.json'), graphDeclarationRecords(MICRO_SBOM_SPEC, declared))
+  writeFileSync(join(dir, 'declarations.json'), graphDeclarationRecords(FACTS_SBOM_SPEC, declared))
   writeFileSync(
     join(dir, 'queries.json'),
     JSON.stringify({ params: stressTargets(shape), queries: queries.map(({ name, expr }) => ({ name, node: expr.node })) }),
@@ -99,7 +99,7 @@ async function main(argv: readonly string[]): Promise<void> {
   if (!Number.isInteger(seed) || seed < 0 || seed > 0xffff_ffff) {
     throw new Error(`--seed takes an integer from 0 to 2^32 - 1, not ${args.get('seed')}`)
   }
-  const dir = args.get('out') ?? join(tmpdir(), 'micrograph-concurrency')
+  const dir = args.get('out') ?? join(tmpdir(), 'facts-concurrency')
   const stages = (args.get('stages') ?? 'prepare,one,free,many').split(',')
   if (!stages.every(stage => STAGES.has(stage))) {
     throw new Error(USAGE)
@@ -120,7 +120,7 @@ async function main(argv: readonly string[]): Promise<void> {
   for (const mode of ['one', 'free', 'many'].filter(mode => stages.includes(mode))) {
     const bench = spawnSync(
       'cargo',
-      ['run', '--release', '--quiet', '-p', 'micrograph-bench', '--', dir, 'concurrent', mode, args.get('clients') ?? '1,2,4,8', args.get('rounds') ?? '3'],
+      ['run', '--release', '--quiet', '-p', 'facts-bench', '--', dir, 'concurrent', mode, args.get('clients') ?? '1,2,4,8', args.get('rounds') ?? '3'],
       { stdio: 'inherit', env },
     )
     if (bench.status !== 0) {

@@ -1,0 +1,456 @@
+mod declare;
+mod json;
+#[cfg(test)]
+mod tests;
+mod workspace;
+
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use crate::facts::predicates::{DECLARED_AT, RUN, SOURCE, TOOL};
+use crate::facts::{Builder, Document, Place, Predicate, PredicateId, Sort, Term, omitted};
+use crate::overlay::types::ValueType;
+use crate::work::{Done, Meter, Work, error};
+
+use workspace::Parsed;
+pub use workspace::{Statements, WorkspaceInput};
+
+/// What a statement names, by the shape of its subject.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Shape {
+    /// A producer, or a workspace in a workspace's statements.
+    Whole = 0,
+    /// A package, or a member in a workspace's statements.
+    One = 1,
+    Group = 2,
+    GroupDependency = 3,
+    MemberDependency = 4,
+    /// `b` terms from `a` in the statements' terms.
+    Terms = 5,
+}
+
+impl Shape {
+    pub(crate) fn of(number: u32) -> Done<Shape> {
+        Ok(match number {
+            0 => Shape::Whole,
+            1 => Shape::One,
+            2 => Shape::Group,
+            3 => Shape::GroupDependency,
+            4 => Shape::MemberDependency,
+            5 => Shape::Terms,
+            _ => return error(format!("No subject shape {number}")),
+        })
+    }
+}
+
+/// A statement row: predicate, shape, two subject numbers, and how many
+/// values it takes, the next in order.
+pub const STATEMENT_WIDTH: usize = 5;
+
+/// A term of a `Terms` subject: its tag and two numbers.
+pub const TERM_WIDTH: usize = 3;
+
+/// What a term of a `Terms` subject names, by its numbers `a` and `b`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Tag {
+    Word = 0,
+    Workspace = 1,
+    Group = 2,
+    /// Each dependency member `a` reads entry `b` as.
+    MemberDependency = 3,
+    /// The dependency group `a` reads entry `b` as.
+    GroupDependency = 4,
+}
+
+impl Tag {
+    pub(crate) fn of(number: u32) -> Done<Tag> {
+        Ok(match number {
+            0 => Tag::Word,
+            1 => Tag::Workspace,
+            2 => Tag::Group,
+            3 => Tag::MemberDependency,
+            4 => Tag::GroupDependency,
+            _ => return error(format!("No term tag {number}")),
+        })
+    }
+
+    fn sort(self) -> Sort {
+        match self {
+            Tag::Word => Sort::Word,
+            Tag::Workspace => Sort::Workspace,
+            Tag::Group => Sort::Group,
+            Tag::MemberDependency | Tag::GroupDependency => Sort::Dependency,
+        }
+    }
+}
+
+/// A builder several producers write into at once: each workspace is encoded
+/// apart, and only its facts take the builder.
+pub struct Writer {
+    held: Mutex<Held>,
+    signatures: Vec<Signature>,
+    unwritten: Vec<PredicateId>,
+}
+
+/// What a statement of a predicate must be.
+pub(crate) struct Signature {
+    name: Box<str>,
+    graph: bool,
+    built_in: bool,
+    terms: Box<[Sort]>,
+    values: Box<[Arc<ValueType>]>,
+    omitted: Option<usize>,
+}
+
+impl Signature {
+    fn of(predicate: &Predicate) -> Signature {
+        Signature {
+            name: predicate.name.clone(),
+            graph: predicate.place == Place::Graph,
+            built_in: predicate.built_in,
+            terms: predicate
+                .columns
+                .iter()
+                .filter(|sort| !matches!(sort, Sort::Value(_)))
+                .cloned()
+                .collect(),
+            values: predicate
+                .columns
+                .iter()
+                .filter_map(|sort| match sort {
+                    Sort::Value(value_type) => Some(value_type.clone()),
+                    _ => None,
+                })
+                .collect(),
+            omitted: omitted(&predicate.columns).map(|(column, _)| column),
+        }
+    }
+
+    /// Whether a statement of `shape` stands for each dependency its group reaches.
+    pub(crate) fn covers(&self, shape: Shape) -> bool {
+        shape == Shape::Group && self.terms.len() == 4 && self.omitted == Some(3)
+    }
+
+    pub(crate) fn values(&self) -> u32 {
+        self.values.len() as u32
+    }
+}
+
+/// A document, and the predicates its text leaves out.
+pub struct Built {
+    pub document: Arc<Document>,
+    pub unwritten: Vec<Predicate>,
+}
+
+pub(crate) struct Held {
+    pub builder: Builder,
+    pub graphs: u32,
+    interrupted: bool,
+}
+
+pub(crate) fn unbudgeted(operator: &str) -> Work {
+    Work::new(
+        operator,
+        &Meter {
+            budget: f64::INFINITY,
+            time_limit_ms: f64::INFINITY,
+            memory_limit: f64::INFINITY,
+            asked: Instant::now(),
+        },
+    )
+}
+
+impl Writer {
+    /// Declares `declarations` (see `declare`); gives each predicate's id in their order.
+    pub fn new(declarations: &serde_json::Value) -> Done<(Writer, Vec<PredicateId>)> {
+        let mut builder = Builder::new(&mut unbudgeted("build"));
+        let (ids, unwritten) = declare::declare(&mut builder, declarations)?;
+        let signatures = builder.predicates().iter().map(Signature::of).collect();
+        Ok((
+            Writer {
+                held: Mutex::new(Held {
+                    builder,
+                    graphs: 0,
+                    interrupted: false,
+                }),
+                signatures,
+                unwritten,
+            },
+            ids,
+        ))
+    }
+
+    /// Runs `write` on the builder, once `graph` is a producer's; a write
+    /// that fails may have stated part of its facts, so the writer then
+    /// refuses further use.
+    pub(crate) fn writing<T>(
+        &self,
+        graph: Option<u32>,
+        write: impl FnOnce(&mut Held) -> Done<T>,
+    ) -> Done<T> {
+        let mut held = self.held.lock().or_else(|_| interrupted())?;
+        if held.interrupted {
+            return interrupted();
+        }
+        if let Some(graph) = graph.filter(|&graph| graph >= held.graphs) {
+            return error(format!("No producer {graph}"));
+        }
+        let written = write(&mut held);
+        held.interrupted = written.is_err();
+        written
+    }
+
+    pub(crate) fn signature(&self, predicate: PredicateId) -> Done<&Signature> {
+        match self.signatures.get(predicate as usize) {
+            Some(signature) => Ok(signature),
+            None => error(format!("No predicate {predicate}")),
+        }
+    }
+
+    /// Refuses what the builder would refuse of `statements`, so a call
+    /// that fails states nothing. `subjects` bounds a row's subject numbers,
+    /// `term` each term of a `Terms` subject. Gives each row's first value.
+    pub(crate) fn check(
+        &self,
+        statements: &Statements,
+        values: &Parsed,
+        in_workspace: bool,
+        subjects: impl Fn(Shape, u32, u32) -> Done<()>,
+        term: impl Fn(Tag, u32, u32) -> Done<()>,
+    ) -> Done<Vec<u32>> {
+        use Sort::{Dependency, Group, Word, Workspace};
+        if !statements.rows.len().is_multiple_of(STATEMENT_WIDTH) {
+            return error(format!(
+                "Statement rows hold {STATEMENT_WIDTH} numbers each"
+            ));
+        }
+        let mut sorts: Vec<Sort> = Vec::new();
+        let mut starts = Vec::with_capacity(statements.rows.len() / STATEMENT_WIDTH);
+        let mut next = 0;
+        for row in statements.rows.as_chunks::<STATEMENT_WIDTH>().0 {
+            let signature = self.signature(row[0])?;
+            let name = &signature.name;
+            if !signature.graph {
+                return error(format!("{name} is no graph's predicate"));
+            }
+            let shape = Shape::of(row[1])?;
+            let subject: &[Sort] = match (in_workspace, shape) {
+                (_, Shape::Terms) if row[0] == DECLARED_AT => {
+                    return error(format!("{name} is stated of member.dependency(entry)"));
+                }
+                (_, Shape::Terms) if signature.built_in => {
+                    return error(format!("{name} is stated of its own subject, not of terms"));
+                }
+                (_, Shape::Terms) => {
+                    sorts.clear();
+                    for &[tag, a, b] in statements.terms(row[2], row[3])? {
+                        let tag = Tag::of(tag)?;
+                        term(tag, a, b)?;
+                        sorts.push(tag.sort());
+                    }
+                    &sorts
+                }
+                (false, Shape::Whole) => &[],
+                (false, Shape::One) => &[Word],
+                (true, Shape::Whole) => &[Workspace],
+                (true, Shape::One) => &[Workspace, Word],
+                (true, Shape::Group) => &[Workspace, Word, Group],
+                (true, Shape::GroupDependency) => &[Workspace, Word, Group, Dependency],
+                (true, Shape::MemberDependency) => &[Workspace, Word, Dependency],
+                (false, shape) => return error(format!("A producer's statement has no {shape:?}")),
+            };
+            subjects(shape, row[2], row[3])?;
+            let terms = &signature.terms;
+            if !(terms.len() == subject.len() || in_workspace && signature.covers(shape))
+                || !terms
+                    .iter()
+                    .zip(subject)
+                    .all(|(sort, given)| sort.holds(given))
+            {
+                return error(format!("{name} takes no {shape:?} subject"));
+            }
+            if row[4] != signature.values() {
+                return error(format!(
+                    "{name} takes {} values, not {}",
+                    signature.values(),
+                    row[4]
+                ));
+            }
+            starts.push(next);
+            for value_type in &signature.values {
+                let Some(value) = values.get(next) else {
+                    return error(format!("{name} takes {} values", signature.values()));
+                };
+                if !values.values.accepts(value_type, value) {
+                    let text = values.values.canonical(value);
+                    return error(format!("{name} does not take {text}"));
+                }
+                next += 1;
+            }
+        }
+        if next as usize != values.len() {
+            return error(format!(
+                "The statements take {next} values, not {}",
+                values.len()
+            ));
+        }
+        Ok(starts)
+    }
+
+    /// A producer's graph, with its tool, source and run.
+    pub fn producer(&self, tool: &[String], source: &[String], run: &[String]) -> Done<u32> {
+        let texts = [(TOOL, tool), (SOURCE, source), (RUN, run)];
+        json::i_json_words(texts.iter().flat_map(|(_, texts)| texts.iter()))?;
+        self.writing(None, |held| {
+            let Held {
+                builder, graphs, ..
+            } = held;
+            let words = texts
+                .into_iter()
+                .flat_map(|(predicate, texts)| texts.iter().map(move |text| (predicate, text)))
+                .map(|(predicate, text)| Ok((predicate, builder.word(text)?)))
+                .collect::<Done<Vec<_>>>()?;
+            let mut graph = builder.graph();
+            *graphs = graph.at() + 1;
+            for (predicate, word) in words {
+                graph.state(predicate, &[Term::Word(word)])?;
+            }
+            Ok(graph.at())
+        })
+    }
+
+    /// A producer's statements about itself and packages.
+    pub fn state(&self, graph: u32, statements: &Statements) -> Done<()> {
+        let values = statements.parsed()?;
+        json::i_json_words(statements.words.iter())?;
+        let word = |at: u32| workspace::below(at, statements.words.len(), "word").map(drop);
+        let starts = self.check(
+            statements,
+            &values,
+            false,
+            |shape, a, _| match shape {
+                Shape::One => word(a),
+                _ => Ok(()),
+            },
+            |tag, a, _| match tag {
+                Tag::Word => word(a),
+                _ => error(format!("A producer's statement names no {tag:?}")),
+            },
+        )?;
+        self.writing(Some(graph), |held| {
+            let builder = &mut held.builder;
+            let words = statements
+                .words
+                .iter()
+                .map(|text| builder.word(text))
+                .collect::<Done<Vec<_>>>()?;
+            let mut graph = builder.graph_at(graph);
+            let mut terms = Vec::new();
+            for (row, &start) in statements
+                .rows
+                .as_chunks::<STATEMENT_WIDTH>()
+                .0
+                .iter()
+                .zip(&starts)
+            {
+                terms.clear();
+                match Shape::of(row[1])? {
+                    Shape::One => terms.push(Term::Word(words[row[2] as usize])),
+                    Shape::Terms => terms.extend(
+                        statements
+                            .terms(row[2], row[3])?
+                            .iter()
+                            .map(|&[_, word, _]| Term::Word(words[word as usize])),
+                    ),
+                    _ => {}
+                }
+                terms.extend(values.held(start, self.signature(row[0])?.values()));
+                graph.state(row[0], &terms)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Encodes `input` in lockfile form apart, then writes its facts and
+    /// statements. Gives each statement whose subject names no term, the
+    /// others all written.
+    pub fn commit(&self, graph: u32, input: WorkspaceInput) -> Done<Vec<String>> {
+        workspace::commit(self, graph, input)
+    }
+
+    pub fn finish(self) -> Done<Built> {
+        let held = self.held.into_inner().or_else(|_| interrupted())?;
+        if held.interrupted {
+            return interrupted();
+        }
+        let document = held.builder.finish(&mut unbudgeted("build"))?;
+        let unwritten = self
+            .unwritten
+            .iter()
+            .map(|&predicate| document.predicates()[predicate as usize].clone())
+            .collect();
+        Ok(Built {
+            document: Arc::new(document),
+            unwritten,
+        })
+    }
+}
+
+fn interrupted<T>() -> Done<T> {
+    error("A failed write left the document incomplete")
+}
+
+impl Built {
+    /// Writes the document canonical without its unwritten predicates' facts,
+    /// streamed into `out`.
+    pub fn write(&self, out: &mut impl std::io::Write) -> Done<()> {
+        let unwritten: Vec<PredicateId> = self
+            .document
+            .predicates()
+            .iter()
+            .enumerate()
+            .filter(|(_, predicate)| {
+                self.unwritten
+                    .iter()
+                    .any(|left| same_predicate(left, predicate))
+            })
+            .map(|(at, _)| at as PredicateId)
+            .collect();
+        self.document
+            .write_without(&unwritten, out, &mut unbudgeted("write"))
+    }
+}
+
+fn same_predicate(x: &Predicate, y: &Predicate) -> bool {
+    x.name == y.name
+        && x.columns.len() == y.columns.len()
+        && x.columns.iter().zip(&y.columns).all(|(x, y)| x.same(y))
+}
+
+/// Reads a document's bytes.
+pub fn read_document(bytes: &[u8]) -> Done<Built> {
+    Ok(Built {
+        document: Arc::new(Document::read(bytes, &mut unbudgeted("read"))?),
+        unwritten: Vec::new(),
+    })
+}
+
+/// The union of `documents`, leaving out what any of them leaves out.
+pub fn compose_documents(documents: &[&Built]) -> Done<Built> {
+    let parts: Vec<&Document> = documents.iter().map(|built| &*built.document).collect();
+    let mut unwritten: Vec<Predicate> = Vec::new();
+    for predicate in documents.iter().flat_map(|built| &built.unwritten) {
+        if !unwritten
+            .iter()
+            .any(|known| same_predicate(known, predicate))
+        {
+            unwritten.push(predicate.clone());
+        }
+    }
+    Ok(Built {
+        document: Arc::new(crate::facts::compose(&parts, &mut unbudgeted("compose"))?),
+        unwritten,
+    })
+}

@@ -12,7 +12,7 @@ export type GraphSlot = {
   readonly role: string
   // The record member that holds the slot in this form.
   readonly name: string
-  // The member's short key in the micrograph.
+  // The member's short key in the text.
   readonly key: string
   readonly arity: GraphArity
   // A record of the form always has it, empty or not.
@@ -156,7 +156,7 @@ export type GraphDeclaredOverlay = {
   readonly written: boolean
 }
 
-// The members every micrograph's header has (§3).
+// The members every document's header has (§3).
 export const GRAPH_HEADER_MEMBERS: readonly string[] = ['spec', 'version']
 // A block of records of no node kind, and its records' members' short keys.
 export type GraphRecordBlock = {

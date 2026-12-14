@@ -2,7 +2,7 @@ import { request } from 'node:http'
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { validateMicroSBOM } from '@socketsecurity/micrograph/validate'
+import { validateFactsSBOM } from '@socketsecurity/facts/validate'
 
 import { REGISTRY, indexDocument, startExplorer, syntheticDocument } from './server.js'
 
@@ -132,7 +132,7 @@ describe('interactive example', () => {
   const clear = () => fetched('/api/clear', { method: 'POST' })
 
   it('writes a well-formed monorepo of thousands of packages', async () => {
-    expect(await validateMicroSBOM(one, REGISTRY)).toEqual([])
+    expect(await validateFactsSBOM(one, REGISTRY)).toEqual([])
     const index = await indexDocument(encoded(one))
     expect(index.packages.length).toBeGreaterThan(1000)
     expect(index.nodes.filter(node => node.kind === 'member').length).toBeGreaterThan(10)
@@ -217,7 +217,7 @@ describe('interactive example', () => {
     expect(twice.scan.inputs).toHaveLength(3)
   })
 
-  it('refuses what is no MicroSBOM, or too large, and keeps what is loaded', async () => {
+  it('refuses what is no FactsSBOM, or too large, and keeps what is loaded', async () => {
     const before = await scan()
     const refusals: readonly (readonly [string | Uint8Array, number])[] = [
       ['not json', 400],

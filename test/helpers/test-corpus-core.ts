@@ -155,12 +155,12 @@ function atlasCasesOf(
   ]
 }
 
-function microSBOMCases(): Omit<CoreCase, 'spec' | 'from'>[] {
+function factsSBOMCases(): Omit<CoreCase, 'spec' | 'from'>[] {
   const { spec, version, k, ...rest }: Doc = JSON.parse(RECORD_EXAMPLE)
   const doc = { spec, version, k, ...rest }
   const layout = (detail: string) => [{ rule: 'W11', detail }]
   const ranked = (d: Doc[], direct: number): Doc => ({
-    spec: 'micro-sbom',
+    spec: 'facts-sbom',
     version: 1,
     k: [{ i: 'pkg:npm/a@1' }, { i: 'pkg:npm/b@1' }],
     d,
@@ -170,17 +170,17 @@ function microSBOMCases(): Omit<CoreCase, 'spec' | 'from'>[] {
     p: [{ t: 'npm', w: [0] }],
   })
   return [
-    { name: 'micro-sbom/block-out-of-place', document: { spec, version, ...rest, k }, expected: layout('k is out of its place') },
-    { name: 'micro-sbom/block-not-a-list', document: { ...doc, k: { i: 'a' } }, expected: layout('block k is no list of records') },
-    { name: 'micro-sbom/empty-block', document: { ...doc, k: [] }, expected: layout('block k is empty') },
-    { name: 'micro-sbom/member-of-no-block', document: { spec, version, x: [{ i: 'a' }], k, ...rest, y: 1 }, expected: [] },
-    { name: 'micro-sbom/earlier-dependency', document: ranked([{ p: 1 }, { p: 0, d: [0] }], 1), expected: [] },
-    { name: 'micro-sbom/later-dependency', document: ranked([{ p: 0, d: [1] }, { p: 1 }], 0), expected: [] },
+    { name: 'facts-sbom/block-out-of-place', document: { spec, version, ...rest, k }, expected: layout('k is out of its place') },
+    { name: 'facts-sbom/block-not-a-list', document: { ...doc, k: { i: 'a' } }, expected: layout('block k is no list of records') },
+    { name: 'facts-sbom/empty-block', document: { ...doc, k: [] }, expected: layout('block k is empty') },
+    { name: 'facts-sbom/member-of-no-block', document: { spec, version, x: [{ i: 'a' }], k, ...rest, y: 1 }, expected: [] },
+    { name: 'facts-sbom/earlier-dependency', document: ranked([{ p: 1 }, { p: 0, d: [0] }], 1), expected: [] },
+    { name: 'facts-sbom/later-dependency', document: ranked([{ p: 0, d: [1] }, { p: 1 }], 0), expected: [] },
   ]
 }
 
 const SELF_DEPENDENT: Doc = {
-  spec: 'micro-sbom',
+  spec: 'facts-sbom',
   version: 1,
   k: [{ i: 'pkg:npm/a@1' }],
   d: [{ p: 0, d: [0] }],
@@ -196,7 +196,7 @@ export function coreCases(): CoreCase[] {
   return [
     ...of('atlas', atlasCases('atlas', ['map'])),
     ...of('atlas-places', atlasCases('atlas-places', ['place', 'map'])),
-    ...of('micro-sbom', [...microSBOMCases(), { name: 'micro-sbom/self-dependency', document: SELF_DEPENDENT, expected: [] }]),
+    ...of('facts-sbom', [...factsSBOMCases(), { name: 'facts-sbom/self-dependency', document: SELF_DEPENDENT, expected: [] }]),
   ]
 }
 

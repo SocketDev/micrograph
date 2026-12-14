@@ -1,9 +1,9 @@
-import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
-import { MICRO_SBOM_OVERLAY_DECLARATIONS, defineGraphOverlayRegistry } from '@socketsecurity/micrograph/overlay-registry'
-import { MicroSBOMStore } from '@socketsecurity/micrograph/store'
+import { FactsSBOMOverlays } from '@socketsecurity/facts/overlay'
+import { FACTS_SBOM_OVERLAY_DECLARATIONS, defineGraphOverlayRegistry } from '@socketsecurity/facts/overlay-registry'
+import { FactsSBOMStore } from '@socketsecurity/facts/store'
 
 const REGISTRY = defineGraphOverlayRegistry({
-  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
+  ...FACTS_SBOM_OVERLAY_DECLARATIONS,
   'example.optional': {
     subject: 'use',
     repeatable: false,
@@ -12,7 +12,7 @@ const REGISTRY = defineGraphOverlayRegistry({
 })
 
 export async function build() {
-  const store = new MicroSBOMStore((id: string) => id)
+  const store = new FactsSBOMStore((id: string) => id)
   const alpha = store.add({ kind: 'package', id: 'alpha@1.0.0' })
   const checker = store.add({ kind: 'package', id: 'checker@4.0.0' })
   const usesAlpha = store.add({ kind: 'dependency', package: alpha })
@@ -46,7 +46,7 @@ export async function build() {
     tool: 'example-tool',
     workspaces: [workspace],
   })
-  const overlays = new MicroSBOMOverlays(store, REGISTRY)
+  const overlays = new FactsSBOMOverlays(store, REGISTRY)
   overlays.set(
     'example.optional',
     [producer, workspace, project, test, usesAlpha],

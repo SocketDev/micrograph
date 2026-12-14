@@ -13,8 +13,8 @@ import {
 import { SPDX_PACKAGE_MEMBERS } from './spdx-overlays.js'
 import { writeSPDX } from './spdx-write.js'
 
-import type { MicroSBOMLoadOptions, MicroSBOMOverlays } from '../overlay/overlay.js'
-import type { MicroSBOMOverlayValues } from '../overlay/overlay-registry.js'
+import type { FactsSBOMLoadOptions, FactsSBOMOverlays } from '../overlay/overlay.js'
+import type { FactsSBOMOverlayValues } from '../overlay/overlay-registry.js'
 import type { SBOMProjection } from '../projection/sbom-projection.js'
 import type { JsonValue } from '../util/canonical-json.js'
 import type { SPDXDependencies, SPDXJsonObject, SPDXPackage } from './spdx-document.js'
@@ -55,7 +55,7 @@ export type SPDXElementsOf = {
   readonly member: (member: SPDXExported & { readonly key: string; readonly node: number }) => SPDXPackageFields
 }
 
-export type SPDXExportOptions = MicroSBOMLoadOptions & SPDXElementsOf
+export type SPDXExportOptions = FactsSBOMLoadOptions & SPDXElementsOf
 
 const URI_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/
 const NOT_FIELDS: ReadonlySet<SPDXPackageMember> = new Set<SPDXPackageMember>(['SPDXID', ...FILE_MEMBERS])
@@ -67,8 +67,8 @@ const FIELD_MEMBERS = SPDX_PACKAGE_MEMBERS.filter(
  * One document per workspace of `producer`: the document `addSPDX` read, or
  * the projection of each workspace (§7).
  */
-export async function exportSPDX<P, Values extends MicroSBOMOverlayValues & SPDXOverlayValues>(
-  overlays: MicroSBOMOverlays<P, Values>,
+export async function exportSPDX<P, Values extends FactsSBOMOverlayValues & SPDXOverlayValues>(
+  overlays: FactsSBOMOverlays<P, Values>,
   producer: number,
   options: SPDXExportOptions,
 ): Promise<SPDXJsonObject[]> {
@@ -80,8 +80,8 @@ export async function exportSPDX<P, Values extends MicroSBOMOverlayValues & SPDX
 }
 
 /** The SPDX document of the workspace subject `[producer, workspace]` (§7). */
-export async function projectSPDX<P, Values extends MicroSBOMOverlayValues>(
-  overlays: MicroSBOMOverlays<P, Values>,
+export async function projectSPDX<P, Values extends FactsSBOMOverlayValues>(
+  overlays: FactsSBOMOverlays<P, Values>,
   producer: number,
   workspace: number,
   options: SPDXExportOptions,
@@ -89,8 +89,8 @@ export async function projectSPDX<P, Values extends MicroSBOMOverlayValues>(
   return spdxOf(overlays, await projectSBOM(overlays, producer, workspace, options), options)
 }
 
-function spdxOf<P, Values extends MicroSBOMOverlayValues>(
-  overlays: MicroSBOMOverlays<P, Values>,
+function spdxOf<P, Values extends FactsSBOMOverlayValues>(
+  overlays: FactsSBOMOverlays<P, Values>,
   { producer, workspace, records }: SBOMProjection,
   options: SPDXElementsOf,
 ): SPDXJsonObject {

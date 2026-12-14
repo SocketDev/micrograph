@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
+import { FACTS_SBOM_SPEC } from '../../src/format/document.js'
 import { Q } from '../../src/query/graph-query.js'
 import { ATLAS, atlas } from '../helpers/test-atlas-docs.js'
 import { referenceDropped } from '../helpers/test-dropped-reference.js'
@@ -23,7 +23,7 @@ const item = (source: number | undefined, nodes: number[], packages: number[]) =
 
 describe('dropped', () => {
   it('gives §10 what taking a package out takes with it, per reading', async () => {
-    const engine = queryEngine(MICRO_SBOM_SPEC, exampleDoc())
+    const engine = queryEngine(FACTS_SBOM_SPEC, exampleDoc())
     const of = async (id: string, options: Parameters<typeof Q.dropped>[1]) =>
       (await valueOf(engine, Q.dropped(Q.nodes('package', 'id', id), options), 'dropped')).value.listings
     expect(await of(GUAVA, { bySource: true })).toEqual([item(15, [5], [1]), item(16, [9], [0])])
@@ -32,7 +32,7 @@ describe('dropped', () => {
   })
 
   it('refuses a spec with no domain, packages of another kind and sources of another kind', () => {
-    const engine = queryEngine(MICRO_SBOM_SPEC, exampleDoc())
+    const engine = queryEngine(FACTS_SBOM_SPEC, exampleDoc())
     expect(refusal(() => engine.compile(Q.dropped(Q.nodes('package'), { bySource: true })))).toBeUndefined()
     expect(refusal(() => queryEngine(ATLAS, atlas()).compile(Q.dropped(Q.nodes('place'))))).toBe('spec')
     expect(refusal(() => engine.compile(Q.dropped(Q.nodes('member'))))).toBe('sort')
@@ -45,7 +45,7 @@ describe('dropped, against brute force', () => {
 
   it.each(seeds)('finds what the removed dependencies dominate, modules %i', async seed => {
     const doc = withUnresolved(randomModules(seed, 2))
-    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+    const engine = queryEngine(FACTS_SBOM_SPEC, doc)
     const isUnresolved = (node: number) => fieldsAt(doc, node)['unresolved'] === true
     const isIncomplete = (node: number) => fieldsAt(doc, node)['incomplete'] === true
     const groups = groupWalk(doc)

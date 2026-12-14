@@ -1,4 +1,4 @@
-import type { CycloneDXJsonObject } from '@socketsecurity/micrograph/cyclonedx-bom'
+import type { CycloneDXJsonObject } from '@socketsecurity/facts/cyclonedx-bom'
 
 export type Ecosystem = 'golang' | 'npm' | 'maven'
 

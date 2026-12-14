@@ -2,27 +2,27 @@ import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
 
-import { MicroSBOMOverlays, composeMicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
+import { FactsSBOMOverlays, composeFactsSBOMOverlays } from '@socketsecurity/facts/overlay'
 
 import { CYCLONEDX_FULL } from '../../test/helpers/test-cyclonedx.js'
 import { SPDX_FULL } from '../../test/helpers/test-spdx.js'
 import { identity } from '../../test/helpers/test-utils.js'
-import { SIZES_REGISTRY, sizesBuilt, sizesInputs, sizesMicrograph } from './sizes.js'
+import { SIZES_REGISTRY, sizesBuilt, sizesInputs, sizesText } from './sizes.js'
 
 import type { SizesJson, SizesOverlays } from './sizes.js'
 
 const CACHE = fileURLToPath(new URL('../../.sizes', import.meta.url))
 
 const composed = async (...parts: SizesOverlays[]) =>
-  sizesMicrograph(await composeMicroSBOMOverlays(SIZES_REGISTRY, identity, parts))
+  sizesText(await composeFactsSBOMOverlays(SIZES_REGISTRY, identity, parts))
 
 async function rereads(inputs: readonly SizesJson[]): Promise<void> {
   let previous: { overlays: SizesOverlays; loaded: SizesOverlays } | undefined
   for (const input of inputs) {
     const { overlays } = await sizesBuilt(input)
-    const text = await sizesMicrograph(overlays)
-    const loaded: SizesOverlays = await MicroSBOMOverlays.load(text, identity, SIZES_REGISTRY)
-    expect(await sizesMicrograph(loaded)).toBe(text)
+    const text = await sizesText(overlays)
+    const loaded: SizesOverlays = await FactsSBOMOverlays.load(text, identity, SIZES_REGISTRY)
+    expect(await sizesText(loaded)).toBe(text)
     expect(await composed(loaded, overlays)).toBe(text)
     if (previous) {
       expect(await composed(previous.loaded, loaded)).toBe(await composed(previous.overlays, overlays))
@@ -31,7 +31,7 @@ async function rereads(inputs: readonly SizesJson[]): Promise<void> {
   }
 }
 
-describe('a micrograph read back', () => {
+describe('a document read back', () => {
   it('writes and merges the fixtures as they were built', async () => {
     await rereads([
       ['cyclonedx', CYCLONEDX_FULL],
@@ -39,7 +39,7 @@ describe('a micrograph read back', () => {
     ])
   })
 
-  it.runIf(process.env['MICROGRAPH_SIZES'] === '1')(
+  it.runIf(process.env['FACTS_SIZES'] === '1')(
     'writes and merges the README inputs as they were built',
     async () => {
       await rereads(await sizesInputs(CACHE))

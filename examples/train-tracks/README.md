@@ -1,6 +1,6 @@
 # Train tracks
 
-A local page where coloured trains run on a model railway, each reading the track through its own replacements. Edit the micrograph and the engine re-routes them.
+A local page where coloured trains run on a model railway, each reading the track through its own replacements. Edit the document and the engine re-routes them.
 
 ```sh
 pnpm run build:native && pnpm run build && node examples/train-tracks/server.ts
@@ -10,7 +10,7 @@ Then open http://127.0.0.1:4950/; `--port` picks another. Node runs `server.ts` 
 
 ## The spec
 
-`spec.json`, a spec of its own; `layout.json` is the default micrograph.
+`spec.json`, a spec of its own; `layout.json` is the default document.
 
 | Kind | Identity | Slots |
 |---|---|---|
@@ -22,7 +22,7 @@ Then open http://127.0.0.1:4950/; `--port` picks another. Node runs `server.ts` 
 - **Walk `ride`:** from `train`, roots `start`, step `next`, rewritten through the train's `replacements`. A train reads each `next` naming a replacement's `from` as its `to`; its start is not rewritten.
 - **Switches:** `branch` is a switch's diverging exit. No walk steps it: it is the track a replacement turns onto, and what the page's switch helper reads.
 - **A replacement replaces a piece wherever the layout names it**, so a switch's straight exit is entered from that switch alone.
-- **Rules:** T10 a layout has track, T11 a train starts somewhere, T12 no two of a train's replacements share a `from` and no `to` is a `from` (as in MicroSBOM's W12).
+- **Rules:** T10 a layout has track, T11 a train starts somewhere, T12 no two of a train's replacements share a `from` and no `to` is a `from` (as in FactsSBOM's W12).
 - **Subjects:** `ride` is `[layout, train, piece]`, in walk order: depth first from the start, each piece the first time it is reached.
 
 ## What it asks
@@ -52,4 +52,4 @@ Then open http://127.0.0.1:4950/; `--port` picks another. Node runs `server.ts` 
 - **Validate:** the spec's rules (`validateGraph`); **engine rebuild:** the engine built over the new document, and its queries compiled.
 - **Round trip:** the browser's fetch. **Edit → reroute:** from sending the edit to the frame that draws the new routes.
 - **Document size:** as written and minified. **Server memory:** RSS and JS heap.
-- **Engine memory per run:** the largest `held` of the runs against the engine's default limit, and the cache they `built` (query language §8, B5 and B6).
+- **Engine memory per run:** the largest `held` of the runs against the engine's default limit, and the cache they `built` (FactsQL §8, B5 and B6).

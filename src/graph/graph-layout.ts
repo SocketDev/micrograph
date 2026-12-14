@@ -3,7 +3,7 @@ import { GRAPH_HEADER_MEMBERS, graphKindAt } from './graph-spec.js'
 import type { GraphBreak, GraphSpec } from './graph-spec.js'
 
 /**
- * A micrograph's records by block (§3). Node records are numbered across the
+ * A document's records by block (§3). Node records are numbered across the
  * node blocks in the spec's order, from 0: a node's position is its block's
  * start and its index in the block.
  */

@@ -1,6 +1,6 @@
-# micrograph query language
+# FactsQL
 
-One query language over the facts of a micrograph. A query is a JSON tree (§2), compiled against a spec (§1), then run over one document. MicroSBOM (`docs/micro-sbom.md`, cited as RS) is the worked example.
+FactsQL is one query language over the facts of a document. A query is a JSON tree (§2), compiled against a spec (§1), then run over one document. FactsSBOM (`docs/facts-sbom.md`, cited as RS) is the worked example.
 
 ## 0. Foundations
 
@@ -204,7 +204,7 @@ A path is **condensed** when, in each strongly connected component of the graph 
   - With `subjects`, each item also lists the rows it counts.
   - Cost: per row of `⟦input⟧` the patterns' join; with `by`, each distinct value parsed once.
 
-## 5. MicroSBOM
+## 5. FactsSBOM
 
 - **Sorts:** `dependency`, `group`, and `workspace`, local.
 - **Identifying:** `package(dependency, package: word)`, `module(dependency, key: word)`, `dependsOn(parent, child)`, `name(group, name: word)`, `direct(group, dependency)`, `replaced(group, from, to)`, `unresolved(node)`, `incomplete(node)`, a node a dependency or group.

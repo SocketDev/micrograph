@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>micrograph explorer</title>
+<title>Socket Facts explorer</title>
 <style>
 :root{color-scheme:light dark;
 --bg:light-dark(#f7f3ef,#17121a);--surface:light-dark(#fff,#221a26);--surface2:light-dark(#fbf8f5,#1d1620);
@@ -140,9 +140,9 @@ footer code{font:12px var(--mono)}
 </head>
 <body>
 <div class="bar">
-    <div class="brand"><span class="mark">μ</span><span>micrograph explorer</span></div>
+    <div class="brand"><span class="mark">F</span><span>Socket Facts explorer</span></div>
     <span class="src" id="src">Loading</span>
-    <button class="btn primary" id="load" title="Compose one or more MicroSBOM files (micrograph or macrograph text) into the view">Load files…</button>
+    <button class="btn primary" id="load" title="Compose one or more FactsSBOM files (text or readable form) into the view">Load files…</button>
     <button class="btn" id="demo" title="Compose the synthetic monorepo into the view">Demo</button>
     <button class="btn" id="clear" title="Empty the composed model">Clear</button>
     <input type="file" id="files" multiple accept=".json,application/json" hidden>
@@ -155,7 +155,7 @@ footer code{font:12px var(--mono)}
 <header class="top">
   <div class="strip" aria-live="polite">
     <div class="m" title="What the composed document holds"><span>Composed scan</span><b id="pkgs">–<small>packages</small></b><i id="shape">&nbsp;</i><i id="ecos">&nbsp;</i></div>
-    <div class="m" title="The composed graph written out as a micrograph, and the server process holding it"><span>Composed document</span><b id="raw">–</b><i id="brotli">&nbsp;</i><i id="digest">&nbsp;</i><i id="mem">&nbsp;</i></div>
+    <div class="m" title="The composed document written out as text, and the server process holding it"><span>Composed document</span><b id="raw">–</b><i id="brotli">&nbsp;</i><i id="digest">&nbsp;</i><i id="mem">&nbsp;</i></div>
     <div class="m" title="The files composed so far, and what the last add cost"><span>Inputs · last add · <button class="link" id="show-adds">every add</button></span><b id="inputs">–</b><i id="last">&nbsp;</i></div>
     <div class="m big" title="Sum of the engine's own stats.ms for the queries of the last hover, click or search"><span>Engine · last interaction</span><b id="engine">–</b><i id="engine-detail">&nbsp;</i><i id="pct">&nbsp;</i></div>
   </div>
@@ -182,7 +182,7 @@ footer code{font:12px var(--mono)}
   <footer id="foot"></footer>
 </template>
 <template id="nothing">
-  <section class="panel" style="grid-column:1/-1"><div class="empty"><h3>Nothing loaded</h3><p>Load MicroSBOM files, micrograph or macrograph text, one or several at a time: each is composed with what is loaded (spec §6). Or drop them on the page.</p><div class="btns"><button class="btn primary" data-act="load">Load files…</button><button class="btn" data-act="demo">Load the demo</button></div></div></section>
+  <section class="panel" style="grid-column:1/-1"><div class="empty"><h3>Nothing loaded</h3><p>Load FactsSBOM files, text or readable form, one or several at a time: each is composed with what is loaded (spec §6). Or drop them on the page.</p><div class="btns"><button class="btn primary" data-act="load">Load files…</button><button class="btn" data-act="demo">Load the demo</button></div></div></section>
 </template>
 <script src="explorer.js"></script>
 </body>

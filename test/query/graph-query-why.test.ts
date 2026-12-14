@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
+import { FACTS_SBOM_SPEC } from '../../src/format/document.js'
 import { Q, type GraphWhyListing } from '../../src/query/graph-query.js'
 import { ATLAS, atlas } from '../helpers/test-atlas-docs.js'
 import { chainedPaths, expandedPaths, referencePaths, referenceWhy } from '../helpers/test-paths-reference.js'
@@ -18,7 +18,7 @@ function flaggedExample() {
     [13, { unresolved: true }],
     [14, { unresolved: true, incomplete: true }],
   ])
-  return queryEngine(MICRO_SBOM_SPEC, doc.map((record, at) => ({ ...fieldsAt(doc, at), ...flags.get(at) })))
+  return queryEngine(FACTS_SBOM_SPEC, doc.map((record, at) => ({ ...fieldsAt(doc, at), ...flags.get(at) })))
 }
 
 const states = (listings: readonly GraphWhyListing[]) => {
@@ -34,7 +34,7 @@ const states = (listings: readonly GraphWhyListing[]) => {
 type Sources = ReturnType<typeof Q.nodes> | undefined
 
 async function matchesReference(doc: unknown[], sources: Sources, ks: readonly number[]) {
-  const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+  const engine = queryEngine(FACTS_SBOM_SPEC, doc)
   const from = (await valueOf(engine, sources ?? Q.nodes('member'), 'nodes')).value.nodes
   const dependencies = dependenciesOf(doc)
   const targets = [...dependencies.values()].flat().sort((a, b) => a - b)
@@ -66,7 +66,7 @@ async function matchesReference(doc: unknown[], sources: Sources, ks: readonly n
 describe('why', () => {
   it('gives §10 why a package is present', async () => {
     const doc: unknown[] = JSON.parse(RECORD_EXAMPLE)
-    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+    const engine = queryEngine(FACTS_SBOM_SPEC, doc)
     const packages = Q.nodes('package', 'id', FAILUREACCESS)
     const why = await valueOf(engine, Q.why(packages, 3, { total: true, bySource: true }), 'why')
     expect(why.value.listings).toEqual(FAILUREACCESS_WHY)
@@ -94,7 +94,7 @@ describe('why', () => {
 
   it('reads every member by default, and leaves out totals not asked for', async () => {
     const doc: unknown[] = JSON.parse(RECORD_EXAMPLE)
-    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+    const engine = queryEngine(FACTS_SBOM_SPEC, doc)
     const packages = Q.nodes('package')
     const members = await valueOf(engine, Q.why(packages, 5, { sources: Q.nodes('member') }), 'why')
     const unnamed = await valueOf(engine, Q.why(packages, 5), 'why')
@@ -105,7 +105,7 @@ describe('why', () => {
 
   it('refuses a spec with no domain, packages of another kind, sources of no walk, and a bad k', async () => {
     const packages = Q.nodes('package')
-    const engine = queryEngine(MICRO_SBOM_SPEC, JSON.parse(RECORD_EXAMPLE))
+    const engine = queryEngine(FACTS_SBOM_SPEC, JSON.parse(RECORD_EXAMPLE))
     expect(refusal(() => engine.compile(Q.why(packages, 1, { sources: Q.nodes('member') })))).toBeUndefined()
     expect(refusal(() => queryEngine(ATLAS, atlas()).compile(Q.why(Q.nodes('place'), 1)))).toBe('spec')
     expect(refusal(() => engine.compile(Q.why(Q.nodes('member'), 1)))).toBe('sort')
@@ -132,14 +132,14 @@ describe('why', () => {
       { type: 'workspace', root: 11, members: [11, 12] },
       { type: 'producer', tool: 't', workspaces: [13] },
     ]
-    const why = await valueOf(queryEngine(MICRO_SBOM_SPEC, doc), Q.why(Q.nodes('package', 'id', 't@1'), 3), 'why')
+    const why = await valueOf(queryEngine(FACTS_SBOM_SPEC, doc), Q.why(Q.nodes('package', 'id', 't@1'), 3), 'why')
     const [c, d] = [[7, 5, 3, 2], [7, 5, 4, 2]].map(nodes => nodes.map(node => [9, node]))
     expect(expandedPaths(why.value.listings)).toEqual([[c, c, d]])
     expect(await matchesReference(doc, undefined, [1, 2, 3, 4])).toBe(true)
   })
 
   it('bounds its listing before listing', async () => {
-    const engine = queryEngine(MICRO_SBOM_SPEC, dependencyLayers(80))
+    const engine = queryEngine(FACTS_SBOM_SPEC, dependencyLayers(80))
     const budget = 1e6
     const failed = await engine.run(engine.compile(Q.why(Q.nodes('package', 'id', 'x@1'), 1e9)), { budget })
     expect(failed).toMatchObject({

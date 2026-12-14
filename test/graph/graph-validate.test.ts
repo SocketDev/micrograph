@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
 import { GRAPH_MAX_DEPTH } from '../../src/util/i-json.js'
-import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
-import microSBOMJson from '../../src/format/micro-sbom-spec.json' with { type: 'json' }
+import { FACTS_SBOM_SPEC, isObject } from '../../src/format/document.js'
+import factsSBOMJson from '../../src/format/facts-sbom-spec.json' with { type: 'json' }
 import atlasJson from '../helpers/test-atlas-spec.json' with { type: 'json' }
 import { corpusFiles, corpusLines, corpusSpec, field, readCorpus, text, texts } from '../helpers/test-corpus.js'
 import { type Random, below, random } from '../helpers/test-scenarios.js'
@@ -80,7 +80,7 @@ describe('records naming later ones', () => {
 
 const SPECS_NAMED: Readonly<Record<string, readonly (readonly [string, GraphSpec])[]>> = {
   atlas: [['', ATLAS]],
-  'micro-sbom': [['', MICRO_SBOM_SPEC]],
+  'facts-sbom': [['', FACTS_SBOM_SPEC]],
 }
 
 const CORE_DOCUMENTS = corpusFiles('documents', '.json').flatMap(name => {
@@ -203,8 +203,8 @@ describe('the core rules', () => {
     'find the members a walk from each workspace finds unlisted (W3b), seed %i',
     async (seed, { expect }) => {
       const records = randomWithinRecords(seed)
-      const list = new RecordList(MICRO_SBOM_SPEC, records)
-      const found = (await valueCoreProblems(MICRO_SBOM_SPEC, laidOut(MICRO_SBOM_SPEC, records)))
+      const list = new RecordList(FACTS_SBOM_SPEC, records)
+      const found = (await valueCoreProblems(FACTS_SBOM_SPEC, laidOut(FACTS_SBOM_SPEC, records)))
         .filter(({ rule }) => rule === 'W3b')
         .map(({ at, detail }) => `workspace ${at}: ${/names (member \d+) /.exec(detail)?.[1]}`)
       const walked = walkedWithinBreaks(records).map(
@@ -219,9 +219,9 @@ describe('the core rules', () => {
     const json = RECORD_EXAMPLE
       .replace('"k": [', `"k": [{"i":"x","more":${deep}},`)
       .replace('"d": [', `"d": [{"p":${deep}},`)
-    const problems = await valueCoreProblems(MICRO_SBOM_SPEC, JSON.parse(json))
+    const problems = await valueCoreProblems(FACTS_SBOM_SPEC, JSON.parse(json))
     expect(problems.map(({ rule }) => rule)).toContain('W1')
-    expect(await graphCoreProblems(MICRO_SBOM_SPEC, bytesOf(json))).toEqual(problems)
+    expect(await graphCoreProblems(FACTS_SBOM_SPEC, bytesOf(json))).toEqual(problems)
   })
 
   it.each(corpusLines('format/text.jsonl').map(each => [text(each, 'name'), each] as const))(
@@ -230,13 +230,13 @@ describe('the core rules', () => {
       const expected = field(each, 'expected')
       const refused = field(expected, 'refused')
       const bytes = bytesOf(text(each, 'text'))
-      const read = graphCoreProblems(MICRO_SBOM_SPEC, bytes)
+      const read = graphCoreProblems(FACTS_SBOM_SPEC, bytes)
       if (typeof refused === 'string') {
         await expect(read).rejects.toThrow(GraphTextError)
         await expect(read).rejects.toHaveProperty('message', refused)
         let error: unknown
         try {
-          new GraphQueryEngine(MICRO_SBOM_SPEC, bytes)
+          new GraphQueryEngine(FACTS_SBOM_SPEC, bytes)
         } catch (thrown) {
           error = thrown
         }
@@ -249,7 +249,7 @@ describe('the core rules', () => {
   )
 
   it('refuse bytes that are not UTF-8 as text', async () => {
-    const read = graphCoreProblems(MICRO_SBOM_SPEC, Uint8Array.from([0x5b, 0x22, 0xed, 0xa0, 0x80, 0x22, 0x5d]))
+    const read = graphCoreProblems(FACTS_SBOM_SPEC, Uint8Array.from([0x5b, 0x22, 0xed, 0xa0, 0x80, 0x22, 0x5d]))
     await expect(read).rejects.toThrow(GraphTextError)
     await expect(read).rejects.toHaveProperty('message', 'Document text: is not UTF-8')
   })
@@ -261,13 +261,13 @@ describe('the core rules', () => {
         '"d": [',
         String.raw`"d": [{"\u0070":0,"d":[1.5]},{"p":0,"dir\u0065ct":true,"\u0064":[]},`,
       )
-    const problems = await valueCoreProblems(MICRO_SBOM_SPEC, JSON.parse(json))
+    const problems = await valueCoreProblems(FACTS_SBOM_SPEC, JSON.parse(json))
     expect(problems.length).toBeGreaterThan(0)
-    expect(await graphCoreProblems(MICRO_SBOM_SPEC, bytesOf(json))).toEqual(problems)
+    expect(await graphCoreProblems(FACTS_SBOM_SPEC, bytesOf(json))).toEqual(problems)
   })
 
   it('refuse text that is no JSON', async () => {
-    const read = graphCoreProblems(MICRO_SBOM_SPEC, bytesOf('[{'))
+    const read = graphCoreProblems(FACTS_SBOM_SPEC, bytesOf('[{'))
     await expect(read).rejects.toThrow(GraphTextError)
     await expect(read).rejects.toThrow(/^Document text: is no JSON: /)
   })
@@ -276,8 +276,8 @@ describe('the core rules', () => {
 describe('spec extensions', () => {
   it('refuses a spec that names an extension the engine has no check for', async () => {
     const spec = compileGraphSpec({
-      ...microSBOMJson,
-      extensions: microSBOMJson.extensions.map(extension => ({ ...extension, name: 'elsewhere' })),
+      ...factsSBOMJson,
+      extensions: factsSBOMJson.extensions.map(extension => ({ ...extension, name: 'elsewhere' })),
     })
     await expect(graphExtensionProblems(spec, new TextEncoder().encode('{}'))).rejects.toThrow(
       new GraphSpecError('Spec extension elsewhere has no registered check'),

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
-import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
+import { FACTS_SBOM_SPEC } from '../../src/format/document.js'
 import { Q } from '../../src/query/graph-query.js'
 import { ATLAS, atlas } from '../helpers/test-atlas-docs.js'
-import { FAILUREACCESS, dependenciesOf, exampleDoc, microSBOMSpecWithout } from '../helpers/test-domain.js'
+import { FAILUREACCESS, dependenciesOf, exampleDoc, factsSBOMSpecWithout } from '../helpers/test-domain.js'
 import { nearTargets, referencePaths } from '../helpers/test-paths-reference.js'
 import { queryEngine, refusal, subjectPaths, valueOf } from '../helpers/test-query.js'
 import { randomModules } from '../helpers/test-utils.js'
@@ -22,7 +22,7 @@ const JIMFS = 'pkg:maven/com.google.jimfs/jimfs@1.3.0?type=jar'
 
 describe('dependents', () => {
   it('gives §10 the packages that bring a package in, per reading', async () => {
-    const engine = queryEngine(MICRO_SBOM_SPEC, exampleDoc())
+    const engine = queryEngine(FACTS_SBOM_SPEC, exampleDoc())
     const of = async (id: string, depth?: number) =>
       (await valueOf(engine, Q.dependents(Q.nodes('package', 'id', id), depth), 'nodes')).value.nodes
     expect(await of(FAILUREACCESS_1)).toEqual([2, 3])
@@ -33,13 +33,13 @@ describe('dependents', () => {
   it('searches the readings of what a workspace leaves unreached', async () => {
     const example = exampleDoc()
     const doc = example.map((record, at) => (at === 18 ? { ...fieldsAt(example, at), unreached: [7] } : record))
-    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+    const engine = queryEngine(FACTS_SBOM_SPEC, doc)
     const found = await valueOf(engine, Q.dependents(Q.nodes('package', 'id', FAILUREACCESS)), 'nodes')
     expect(found.value.nodes).toEqual([2, 3])
   })
 
   it('refuses a spec with no domain, packages of another kind and a depth below 1', async () => {
-    const engine = queryEngine(MICRO_SBOM_SPEC, exampleDoc())
+    const engine = queryEngine(FACTS_SBOM_SPEC, exampleDoc())
     expect(refusal(() => engine.compile(Q.dependents(Q.nodes('package'), 2)))).toBeUndefined()
     expect(refusal(() => queryEngine(ATLAS, atlas()).compile(Q.dependents(Q.nodes('place'))))).toBe('spec')
     expect(refusal(() => engine.compile(Q.dependents(Q.nodes('member'))))).toBe('sort')
@@ -51,16 +51,16 @@ describe('dependents', () => {
     const doc = example.map((record, at) => (at === 18 ? { ...fieldsAt(example, at), unreached: [7] } : record))
     const of = async (spec: GraphSpec) =>
       (await valueOf(queryEngine(spec, doc), Q.dependents(Q.nodes('package', 'id', FAILUREACCESS)), 'nodes')).value.nodes
-    expect(await of(MICRO_SBOM_SPEC)).toEqual([2, 3])
-    expect(await of(microSBOMSpecWithout('unreached'))).toEqual([2])
+    expect(await of(FACTS_SBOM_SPEC)).toEqual([2, 3])
+    expect(await of(factsSBOMSpecWithout('unreached'))).toEqual([2])
   })
 
   it('leaves introducedBy as it is where the domain binds no unreached walk', async () => {
     const query = Q.introducedBy('use', Q.nodes('package', 'id', FAILUREACCESS))
     const uses = async (spec: GraphSpec) =>
       subjectPaths((await valueOf(queryEngine(spec, exampleDoc()), query, 'subjects')).value)
-    const found = await uses(microSBOMSpecWithout('unreached'))
-    expect(found).toEqual(await uses(MICRO_SBOM_SPEC))
+    const found = await uses(factsSBOMSpecWithout('unreached'))
+    expect(found).toEqual(await uses(FACTS_SBOM_SPEC))
     expect(found.length).toBeGreaterThan(0)
   })
 })
@@ -75,7 +75,7 @@ describe('dependents, against brute force', () => {
       fieldsAt(modules, at)['type'] === 'dependency' && at % 4 === seed % 4 ? [at] : [],
     )
     const doc = modules.map((record, at) => (at === workspace ? { ...fieldsAt(modules, at), unreached } : record))
-    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+    const engine = queryEngine(FACTS_SBOM_SPEC, doc)
     const isUnresolved = (node: number) => fieldsAt(doc, node)['unresolved'] === true
     const caveat = doc.flatMap((_, at) => (isUnresolved(at) ? [at] : []))
     const groups = groupWalk(doc)
@@ -115,7 +115,7 @@ describe('dependents, against brute force', () => {
 
 describe('dependencies', () => {
   it('gives §10 the packages a package brings in, per reading', async () => {
-    const engine = queryEngine(MICRO_SBOM_SPEC, exampleDoc())
+    const engine = queryEngine(FACTS_SBOM_SPEC, exampleDoc())
     const of = async (id: string, depth?: number) =>
       (await valueOf(engine, Q.dependencies(Q.nodes('package', 'id', id), depth), 'nodes')).value.nodes
     expect(await of(JIMFS)).toEqual([0, 2])
@@ -127,7 +127,7 @@ describe('dependencies', () => {
   it('searches the readings of what a workspace leaves unreached', async () => {
     const example = exampleDoc()
     const doc = example.map((record, at) => (at === 18 ? { ...fieldsAt(example, at), unreached: [7] } : record))
-    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+    const engine = queryEngine(FACTS_SBOM_SPEC, doc)
     const found = await valueOf(engine, Q.dependencies(Q.nodes('package', 'id', JIMFS)), 'nodes')
     expect(found.value.nodes).toEqual([0, 1, 2])
   })
@@ -143,7 +143,7 @@ describe('dependencies, against brute force', () => {
       fieldsAt(modules, at)['type'] === 'dependency' && at % 4 === seed % 4 ? [at] : [],
     )
     const doc = modules.map((record, at) => (at === workspace ? { ...fieldsAt(modules, at), unreached } : record))
-    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+    const engine = queryEngine(FACTS_SBOM_SPEC, doc)
     const isUnresolved = (node: number) => fieldsAt(doc, node)['unresolved'] === true
     const groups = groupWalk(doc)
     const workspaces = unreachedWalk(doc)

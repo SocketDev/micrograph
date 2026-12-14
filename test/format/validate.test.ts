@@ -1,22 +1,22 @@
 import { describe, expect, it } from 'vitest'
 
-import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
-import { MICRO_SBOM_OVERLAYS, defineGraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
-import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
+import { FACTS_SBOM_SPEC, isObject } from '../../src/format/document.js'
+import { FACTS_SBOM_OVERLAYS, defineGraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
+import { FactsSBOMOverlays } from '../../src/overlay/overlay.js'
 import {
   FAILUREACCESS,
   GUAVA,
   MODULE_A,
-  microSBOMOf,
+  factsSBOMOf,
   newStore,
   reactor,
   reactorRecords,
 } from '../helpers/test-utils.js'
 import { declaredDocument } from '../helpers/test-declarations.js'
-import { validateMicroSBOM } from '../../src/format/validate.js'
+import { validateFactsSBOM } from '../../src/format/validate.js'
 import { GraphBudgetError, GraphTextError } from '../../src/graph/graph-errors.js'
 
-import type { MicroSBOMRule } from '../../src/format/validate.js'
+import type { FactsSBOMRule } from '../../src/format/validate.js'
 
 type Doc = { [member: string]: unknown }
 
@@ -30,16 +30,16 @@ function withRecord(
   return changed
 }
 
-async function rulesBroken(doc: unknown): Promise<MicroSBOMRule[]> {
+async function rulesBroken(doc: unknown): Promise<FactsSBOMRule[]> {
   return [
     ...new Set(
-      (await validateMicroSBOM(JSON.stringify(microSBOMOf(doc)), MICRO_SBOM_OVERLAYS)).map(({ rule }) => rule),
+      (await validateFactsSBOM(JSON.stringify(factsSBOMOf(doc)), FACTS_SBOM_OVERLAYS)).map(({ rule }) => rule),
     ),
   ]
 }
 
 function check(doc: unknown) {
-  return validateMicroSBOM(JSON.stringify(microSBOMOf(doc)), MICRO_SBOM_OVERLAYS)
+  return validateFactsSBOM(JSON.stringify(factsSBOMOf(doc)), FACTS_SBOM_OVERLAYS)
 }
 
 // A workspace whose members a and b depend on each other as modules.
@@ -56,7 +56,7 @@ function mutualRecords(source: string): unknown[] {
   ]
 }
 
-describe('validateMicroSBOM', () => {
+describe('validateFactsSBOM', () => {
   it('accepts the reactor of the spec', async () => {
     expect(await check(reactorRecords())).toEqual([])
   })
@@ -88,7 +88,7 @@ describe('validateMicroSBOM', () => {
   })
 
   it.for<{
-    rule: MicroSBOMRule
+    rule: FactsSBOMRule
     title: string
     broken: (doc: unknown[]) => unknown[]
   }>([
@@ -287,39 +287,39 @@ describe('validateMicroSBOM', () => {
   })
 
   it('refuses text with a lone surrogate, which UTF-8 cannot hold', async () => {
-    const text = JSON.stringify(microSBOMDoc(reactorRecords())).replace('"micro-sbom"', '"micro-sbom\ud800"')
-    const validated = validateMicroSBOM(text, MICRO_SBOM_OVERLAYS)
+    const text = JSON.stringify(factsSBOMDoc(reactorRecords())).replace('"facts-sbom"', '"facts-sbom\ud800"')
+    const validated = validateFactsSBOM(text, FACTS_SBOM_OVERLAYS)
     await expect(validated).rejects.toThrow(GraphTextError)
     await expect(validated).rejects.toThrow('Document text: has a lone surrogate')
   })
 
   it('validates a document from its bytes', async () => {
-    const bytes = new TextEncoder().encode(JSON.stringify(microSBOMDoc(reactorRecords())))
-    expect(await validateMicroSBOM(bytes, MICRO_SBOM_OVERLAYS)).toEqual([])
+    const bytes = new TextEncoder().encode(JSON.stringify(factsSBOMDoc(reactorRecords())))
+    expect(await validateFactsSBOM(bytes, FACTS_SBOM_OVERLAYS)).toEqual([])
   })
 
   it('refuses bytes that are not UTF-8', async () => {
-    const validated = validateMicroSBOM(Uint8Array.of(0x5b, 0x22, 0xed, 0xa0, 0x80, 0x22, 0x5d), MICRO_SBOM_OVERLAYS)
+    const validated = validateFactsSBOM(Uint8Array.of(0x5b, 0x22, 0xed, 0xa0, 0x80, 0x22, 0x5d), FACTS_SBOM_OVERLAYS)
     await expect(validated).rejects.toThrow(GraphTextError)
     await expect(validated).rejects.toThrow('Document text: is not UTF-8')
   })
 
   it('reports a document that is no object as W0', async () => {
-    for (const parsed of [JSON.parse('[]'), JSON.parse('null'), 'micro-sbom']) {
-      expect(await validateMicroSBOM(JSON.stringify(parsed), MICRO_SBOM_OVERLAYS)).toEqual([
+    for (const parsed of [JSON.parse('[]'), JSON.parse('null'), 'facts-sbom']) {
+      expect(await validateFactsSBOM(JSON.stringify(parsed), FACTS_SBOM_OVERLAYS)).toEqual([
         { rule: 'W0', detail: 'the document is no JSON object' },
       ])
       await expect(
-        MicroSBOMOverlays.load(JSON.stringify(parsed), (id: string) => id, MICRO_SBOM_OVERLAYS),
+        FactsSBOMOverlays.load(JSON.stringify(parsed), (id: string) => id, FACTS_SBOM_OVERLAYS),
       ).rejects.toMatchObject({ rule: 'W0' })
     }
   })
 
   it('reports no spec or another as W0, and no version or another as E5, alone', async () => {
-    const doc: Doc = { ...microSBOMDoc(reactorRecords()) }
+    const doc: Doc = { ...factsSBOMDoc(reactorRecords()) }
     const bare: object = Object.create(null)
     for (const [changed, rule] of [
-      [{ spec: 'micro-sbom-v1' }, 'W0'],
+      [{ spec: 'facts-sbom-v1' }, 'W0'],
       [{ spec: undefined }, 'W0'],
       [{ version: 2 }, 'E5'],
       [{ version: undefined }, 'E5'],
@@ -332,12 +332,12 @@ describe('validateMicroSBOM', () => {
           delete other[member]
         }
       }
-      expect(await validateMicroSBOM(JSON.stringify(other), MICRO_SBOM_OVERLAYS)).toMatchObject([{ rule }])
+      expect(await validateFactsSBOM(JSON.stringify(other), FACTS_SBOM_OVERLAYS)).toMatchObject([{ rule }])
     }
   })
 
   it('reports a block out of its place, one that is no list, or an empty one as W11, alone', async () => {
-    const doc = microSBOMDoc(reactorRecords())
+    const doc = factsSBOMDoc(reactorRecords())
     const { k: packages, ...rest } = doc
     for (const broken of [
       { ...rest, k: packages },
@@ -349,9 +349,9 @@ describe('validateMicroSBOM', () => {
         ),
       ),
     ]) {
-      expect(await validateMicroSBOM(JSON.stringify(broken), MICRO_SBOM_OVERLAYS)).toMatchObject([{ rule: 'W11' }])
+      expect(await validateFactsSBOM(JSON.stringify(broken), FACTS_SBOM_OVERLAYS)).toMatchObject([{ rule: 'W11' }])
     }
-    expect(await validateMicroSBOM(JSON.stringify({ ...doc, x: [] }), MICRO_SBOM_OVERLAYS)).toEqual([])
+    expect(await validateFactsSBOM(JSON.stringify({ ...doc, x: [] }), FACTS_SBOM_OVERLAYS)).toEqual([])
   })
 
   it('accepts a reference to a later record of its own kind', async () => {
@@ -370,8 +370,8 @@ describe('validateMicroSBOM', () => {
   })
 })
 
-function microSBOMDoc(list: readonly unknown[]): Doc {
-  const doc = microSBOMOf(list)
+function factsSBOMDoc(list: readonly unknown[]): Doc {
+  const doc = factsSBOMOf(list)
   if (!isObject(doc)) {
     throw new Error('No document')
   }
@@ -379,16 +379,16 @@ function microSBOMDoc(list: readonly unknown[]): Doc {
 }
 
 const KEYS = {
-  name: MICRO_SBOM_SPEC.overlays.keys.get('name') ?? '',
-  scope: MICRO_SBOM_SPEC.overlays.keys.get('scope') ?? '',
-  subjects: MICRO_SBOM_SPEC.overlays.keys.get('subjects') ?? '',
-  at: MICRO_SBOM_SPEC.overlays.keys.get('at') ?? '',
-  entries: MICRO_SBOM_SPEC.overlays.keys.get('entries') ?? '',
-  declaration: MICRO_SBOM_SPEC.overlays.keys.get('declaration') ?? '',
-  value: MICRO_SBOM_SPEC.chunks.keys.get('value') ?? '',
+  name: FACTS_SBOM_SPEC.overlays.keys.get('name') ?? '',
+  scope: FACTS_SBOM_SPEC.overlays.keys.get('scope') ?? '',
+  subjects: FACTS_SBOM_SPEC.overlays.keys.get('subjects') ?? '',
+  at: FACTS_SBOM_SPEC.overlays.keys.get('at') ?? '',
+  entries: FACTS_SBOM_SPEC.overlays.keys.get('entries') ?? '',
+  declaration: FACTS_SBOM_SPEC.overlays.keys.get('declaration') ?? '',
+  value: FACTS_SBOM_SPEC.chunks.keys.get('value') ?? '',
 }
-const OVERLAYS = MICRO_SBOM_SPEC.overlays.key
-const CHUNKS = MICRO_SBOM_SPEC.chunks.key
+const OVERLAYS = FACTS_SBOM_SPEC.overlays.key
+const CHUNKS = FACTS_SBOM_SPEC.chunks.key
 
 function blockOf(doc: Doc, key: string): Record<string, unknown>[] {
   const block = doc[key]
@@ -414,7 +414,7 @@ const FLAGGED = defineGraphOverlayRegistry({
 
 async function withOverlays(): Promise<Doc> {
   const { store } = reactor(newStore())
-  const overlays = new MicroSBOMOverlays(store, FLAGGED)
+  const overlays = new FactsSBOMOverlays(store, FLAGGED)
   const numbering = await store.numbering()
   const [producer = -1] = numbering.table('producer')
   const [workspace = -1] = numbering.table('workspace')
@@ -428,7 +428,7 @@ async function withOverlays(): Promise<Doc> {
   return documentOf(overlays)
 }
 
-async function documentOf<Values>(overlays: MicroSBOMOverlays<string, Values>): Promise<Doc> {
+async function documentOf<Values>(overlays: FactsSBOMOverlays<string, Values>): Promise<Doc> {
   const doc = await overlays.document()
   if (!isObject(doc)) {
     throw new Error('No document')
@@ -456,15 +456,15 @@ function withOverlay(doc: Doc, at: number, record: unknown): Doc {
   return withBlock(doc, OVERLAYS, withRecord(blockOf(doc, OVERLAYS), at, record))
 }
 
-describe('validateMicroSBOM on overlays', () => {
+describe('validateFactsSBOM on overlays', () => {
   it('accepts the overlays a store writes', async () => {
-    expect(await validateMicroSBOM(JSON.stringify(await withOverlays()), FLAGGED)).toEqual([])
+    expect(await validateFactsSBOM(JSON.stringify(await withOverlays()), FLAGGED)).toEqual([])
   })
 
   it('walks the subjects of overlay values within treeBudget', async () => {
     const text = JSON.stringify(await withOverlays())
     const within = async (treeBudget: number) =>
-      validateMicroSBOM(text, FLAGGED, { treeBudget }).then(
+      validateFactsSBOM(text, FLAGGED, { treeBudget }).then(
         () => true,
         (error: unknown) => {
           expect(error).toEqual(new GraphBudgetError('treeBudget', treeBudget))
@@ -478,7 +478,7 @@ describe('validateMicroSBOM on overlays', () => {
 
   it('skips overlays of names the registry lacks', async () => {
     const doc = await withOverlays()
-    expect(await validateMicroSBOM(JSON.stringify(doc), MICRO_SBOM_OVERLAYS)).toEqual([])
+    expect(await validateFactsSBOM(JSON.stringify(doc), FACTS_SBOM_OVERLAYS)).toEqual([])
   })
 
   it('reports a scope that is no subject path, or two over one subject, as O1', async () => {
@@ -487,7 +487,7 @@ describe('validateMicroSBOM on overlays', () => {
     const record = overlayAt(doc, at)
     const strayed = withOverlay(doc, at, { ...record, [KEYS.scope]: [1] })
     expect(
-      (await validateMicroSBOM(JSON.stringify(strayed), FLAGGED)).map(({ rule }) => rule),
+      (await validateFactsSBOM(JSON.stringify(strayed), FLAGGED)).map(({ rule }) => rule),
     ).toEqual(['O1'])
     const scope = record[KEYS.scope]
     const over = withBlock(doc, OVERLAYS, [
@@ -495,7 +495,7 @@ describe('validateMicroSBOM on overlays', () => {
       { ...record, [KEYS.scope]: Array.isArray(scope) ? scope.slice(0, 2) : [] },
     ])
     expect(
-      (await validateMicroSBOM(JSON.stringify(over), FLAGGED)).map(({ rule }) => rule),
+      (await validateFactsSBOM(JSON.stringify(over), FLAGGED)).map(({ rule }) => rule),
     ).toEqual(['O1'])
   })
 
@@ -508,7 +508,7 @@ describe('validateMicroSBOM on overlays', () => {
       [KEYS.subjects]: typeof subjects === 'number' ? subjects + 1 : 0,
     })
     expect(
-      (await validateMicroSBOM(JSON.stringify(miscounted), FLAGGED)).map(({ rule }) => rule),
+      (await validateFactsSBOM(JSON.stringify(miscounted), FLAGGED)).map(({ rule }) => rule),
     ).toEqual(['O2'])
   })
 
@@ -525,7 +525,7 @@ describe('validateMicroSBOM on overlays', () => {
       [KEYS.entries]: ['yes'],
     })
     expect(
-      (await validateMicroSBOM(JSON.stringify(refused), FLAGGED)).map(({ rule }) => rule),
+      (await validateFactsSBOM(JSON.stringify(refused), FLAGGED)).map(({ rule }) => rule),
     ).toEqual(['O3'])
   })
 })
@@ -548,7 +548,7 @@ const SHARED = defineGraphOverlayRegistry({
 
 async function withShared(ids: readonly string[] = ['EX-1', 'EX-2']): Promise<Doc> {
   const { store } = reactor(newStore())
-  const overlays = new MicroSBOMOverlays(store, SHARED)
+  const overlays = new FactsSBOMOverlays(store, SHARED)
   const numbering = await store.numbering()
   const [first = -1, ...rest] = numbering.table('package')
   for (const pkg of rest) {
@@ -560,8 +560,8 @@ async function withShared(ids: readonly string[] = ['EX-1', 'EX-2']): Promise<Do
   return documentOf(overlays)
 }
 
-async function sharedRules(doc: Doc): Promise<MicroSBOMRule[]> {
-  return (await validateMicroSBOM(JSON.stringify(declaredDocument(SHARED, doc)), SHARED)).map(
+async function sharedRules(doc: Doc): Promise<FactsSBOMRule[]> {
+  return (await validateFactsSBOM(JSON.stringify(declaredDocument(SHARED, doc)), SHARED)).map(
     ({ rule }) => rule,
   )
 }
@@ -576,7 +576,7 @@ function withChunks(doc: Doc, ...records: unknown[]): Doc {
   return { ...rest, [CHUNKS]: [...chunks, ...records], [OVERLAYS]: overlays }
 }
 
-describe('validateMicroSBOM on shared types', () => {
+describe('validateFactsSBOM on shared types', () => {
   it("accepts the item spaces a store writes, and items of a shared type no value holds", async () => {
     const doc = await withShared()
     expect(await sharedRules(doc)).toEqual([])
@@ -595,10 +595,10 @@ describe('validateMicroSBOM on shared types', () => {
 
   it('reads a declaration by its keys, never by a member spelled as a name', async () => {
     const doc = declaredDocument(SHARED, await withShared())
-    const DECLARATIONS = MICRO_SBOM_SPEC.declarations.key
-    const nameKey = MICRO_SBOM_SPEC.declarations.keys.get('name') ?? ''
+    const DECLARATIONS = FACTS_SBOM_SPEC.declarations.key
+    const nameKey = FACTS_SBOM_SPEC.declarations.keys.get('name') ?? ''
     const rules = async (records: Record<string, unknown>[]) =>
-      (await validateMicroSBOM(JSON.stringify({ ...doc, [DECLARATIONS]: records }), SHARED)).map(({ rule }) => rule)
+      (await validateFactsSBOM(JSON.stringify({ ...doc, [DECLARATIONS]: records }), SHARED)).map(({ rule }) => rule)
     const declarations = blockOf(doc, DECLARATIONS)
     expect(await rules(declarations.map(record => ({ ...record, name: 'example.other' })))).toEqual([])
     const [first = {}, ...rest] = declarations

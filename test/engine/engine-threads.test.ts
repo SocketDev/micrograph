@@ -3,8 +3,8 @@ import { fileURLToPath } from 'node:url'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
-import specJson from '../../src/format/micro-sbom-spec.json' with { type: 'json' }
+import { FACTS_SBOM_SPEC } from '../../src/format/document.js'
+import specJson from '../../src/format/facts-sbom-spec.json' with { type: 'json' }
 import { GraphQueryEngine, Q } from '../../src/query/graph-query.js'
 import { documentOf } from '../helpers/test-record-list.js'
 import { ENGINE, nodeScript } from '../helpers/test-process.js'
@@ -16,12 +16,12 @@ import type { GraphQueryResult } from '../../src/query/graph-query.js'
 const PACKAGE = fileURLToPath(new URL('../../package.json', import.meta.url))
 const INITIAL = NATIVE.engineThreads().threads
 // 2^100 paths to the deepest dependency: listing them fails `memory` past `SLOW_MEMORY`, after a fixed amount of work.
-const TEXT = documentText(documentOf(MICRO_SBOM_SPEC, dependencyLayers(100)))
+const TEXT = documentText(documentOf(FACTS_SBOM_SPEC, dependencyLayers(100)))
 const DEEPEST = Q.named('package', 'id', 'x@1').listers('subject', 'dependency')
 const SLOW = Q.paths('group', Q.nodes('dependencyGroup'), DEEPEST).shortest(100_000)
 const SLOW_MEMORY = 64e6
 
-function slow(engine = new GraphQueryEngine(MICRO_SBOM_SPEC, TEXT)): Promise<GraphQueryResult> {
+function slow(engine = new GraphQueryEngine(FACTS_SBOM_SPEC, TEXT)): Promise<GraphQueryResult> {
   return engine.run(engine.compile(SLOW), { budget: Infinity, memoryLimit: SLOW_MEMORY })
 }
 
@@ -103,7 +103,7 @@ describe('engine threads', () => {
   it('run two engines’ queries at once, and one engine’s in turn', async () => {
     NATIVE.setEngineThreads(2)
     expect(await mostRunning(Promise.all([slow(), slow()]))).toBe(2)
-    const engine = new GraphQueryEngine(MICRO_SBOM_SPEC, TEXT)
+    const engine = new GraphQueryEngine(FACTS_SBOM_SPEC, TEXT)
     expect(await mostRunning(Promise.all([slow(engine), slow(engine)]))).toBe(1)
     NATIVE.setEngineThreads(1)
     expect(await mostRunning(Promise.all([slow(), slow()]))).toBe(1)
@@ -111,7 +111,7 @@ describe('engine threads', () => {
 
   it('take effect at once for calls already waiting', async () => {
     NATIVE.setEngineThreads(1)
-    const engines = [0, 1, 2].map(() => new GraphQueryEngine(MICRO_SBOM_SPEC, TEXT))
+    const engines = [0, 1, 2].map(() => new GraphQueryEngine(FACTS_SBOM_SPEC, TEXT))
     const runs = Promise.all(engines.map(engine => slow(engine)))
     await until(() => NATIVE.engineThreads().queued === 2)
     NATIVE.setEngineThreads(3)
@@ -126,7 +126,7 @@ describe('engine threads', () => {
   })
 
   it('keep the time and memory limits', async () => {
-    const engine = new GraphQueryEngine(MICRO_SBOM_SPEC, TEXT)
+    const engine = new GraphQueryEngine(FACTS_SBOM_SPEC, TEXT)
     const plan = engine.compile(SLOW)
     expect(await engine.run(plan, { budget: Infinity, timeLimitMs: 1 })).toMatchObject({ ok: false, error: { kind: 'time' } })
     const memory = await engine.run(plan, { budget: Infinity, memoryLimit: 1e6 })
@@ -137,7 +137,7 @@ describe('engine threads', () => {
   it('refuse a call waiting for a thread once its engine closes', async () => {
     NATIVE.setEngineThreads(1)
     const running = slow()
-    const closed = new GraphQueryEngine(MICRO_SBOM_SPEC, TEXT)
+    const closed = new GraphQueryEngine(FACTS_SBOM_SPEC, TEXT)
     const waiting = closed.run(closed.compile(SLOW))
     await until(() => NATIVE.engineThreads().queued === 1)
     closed.close()
@@ -147,7 +147,7 @@ describe('engine threads', () => {
   })
 
   it('let the process exit with idle threads, and a worker end with its calls running or queued', { timeout: 30_000 }, async () => {
-    const engine = new GraphQueryEngine(MICRO_SBOM_SPEC, TEXT)
+    const engine = new GraphQueryEngine(FACTS_SBOM_SPEC, TEXT)
     const query = JSON.stringify(engine.compile(SLOW).node)
     const document = new TextDecoder().decode(TEXT)
     const { stderr, ...run } = await nodeScript(IDLE, ENGINE, JSON.stringify(specJson), document, query)

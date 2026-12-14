@@ -1,0 +1,31 @@
+{
+  "spec": "facts-sbom",
+  "version": 1,
+  "k": [
+    {"i":"alpha@1.0.0"},
+    {"i":"checker@4.0.0"}
+  ],
+  "d": [
+    {"p":0},
+    {"d":[0],"p":1}
+  ],
+  "g": [
+    {"d":[0],"n":"main"},
+    {"d":[1],"n":"test"}
+  ],
+  "m": [
+    {"d":[0,1],"k":"."}
+  ],
+  "w": [
+    {"m":[0],"r":0}
+  ],
+  "p": [
+    {"t":"example-tool","w":[0]}
+  ],
+  "e": [
+    {"n":"example.optional","s":"use","v":{"type":"true"}}
+  ],
+  "o": [
+    {"a":[2],"d":0,"e":[true],"n":"example.optional","s":[],"u":3}
+  ]
+}

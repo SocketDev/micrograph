@@ -39,7 +39,7 @@ function sourcePaths(): Record<string, string[]> {
   )
   return Object.fromEntries(
     Object.entries(exports).map(([subpath, entry]) => [
-      `@socketsecurity/micrograph${subpath.slice(1)}`,
+      `@socketsecurity/facts${subpath.slice(1)}`,
       [join(ROOT, entry.default.replace(/^\.\/dist\//, 'src/').replace(/\.js$/, '.ts'))],
     ]),
   )

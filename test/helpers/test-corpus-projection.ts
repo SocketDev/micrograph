@@ -1,5 +1,5 @@
-import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
-import { MICRO_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
+import { FactsSBOMOverlays } from '../../src/overlay/overlay.js'
+import { FACTS_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
 import { projectSBOMs } from '../../src/projection/sbom-projection.js'
 import { compareCodeUnits } from '../../src/util/canonical-json.js'
 import { identity } from './test-utils.js'
@@ -16,7 +16,7 @@ function byName(a: Named, b: Named): number {
 }
 
 async function projectionsOf(text: string): Promise<unknown[]> {
-  const overlays = await MicroSBOMOverlays.load(text, identity, MICRO_SBOM_OVERLAYS)
+  const overlays = await FactsSBOMOverlays.load(text, identity, FACTS_SBOM_OVERLAYS)
   const { store } = overlays
   const numbering = await store.numbering()
   const producers = numbering.table('producer')
@@ -48,11 +48,11 @@ async function projectionsOf(text: string): Promise<unknown[]> {
   return found
 }
 
-/** §7's projection of each workspace of every corpus micrograph, as `projectSBOMs` gives it. */
+/** §7's projection of each workspace of every corpus document, as `projectSBOMs` gives it. */
 export async function projectionCorpusFiles(files: readonly Generated[]): Promise<Generated[]> {
   const lines: string[] = []
   for (const { path, text } of files) {
-    const projected = path.startsWith('documents/') ? !path.startsWith('documents/atlas') : path.startsWith('format/micrographs/')
+    const projected = path.startsWith('documents/') ? !path.startsWith('documents/atlas') : path.startsWith('format/documents/')
     if (projected && path.endsWith('.json')) {
       lines.push(JSON.stringify({ document: path, from: 'snapshot', expected: await projectionsOf(text) }))
     }

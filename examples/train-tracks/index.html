@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>μgraph train tracks</title>
+<title>Socket Facts train tracks</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -29,7 +29,7 @@
   <div class="stage">
     <section class="panel trackpanel">
       <svg id="track" role="img" aria-label="Track layout with the trains running on it"></svg>
-      <p class="hint">Pick a train, then click a <b>switch</b> (◆) to throw it for that train alone: the page adds or drops a replacement in the micrograph. Shift-click a piece to start the train there.</p>
+      <p class="hint">Pick a train, then click a <b>switch</b> (◆) to throw it for that train alone: the page adds or drops a replacement in the document. Shift-click a piece to start the train there.</p>
       <div class="tip" id="tip" hidden></div>
     </section>
     <aside class="panel side">
@@ -49,10 +49,10 @@
   </section>
   <div class="files">
     <section class="panel">
-      <h3>micrograph.json <span id="docsize">editable</span></h3>
+      <h3>document <span id="docsize">editable</span></h3>
       <div class="editor">
         <pre class="gutter" id="gutter" aria-hidden="true"></pre>
-        <textarea id="doc" spellcheck="false" autocomplete="off" aria-label="Micrograph JSON"></textarea>
+        <textarea id="doc" spellcheck="false" autocomplete="off" aria-label="Document JSON"></textarea>
       </div>
       <ul class="problems" id="problems"></ul>
     </section>

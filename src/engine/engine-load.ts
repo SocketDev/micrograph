@@ -65,7 +65,7 @@ export function loadGraphQueryNative(path: string): GraphQueryNative {
   // Node's own require: bundlers replace theirs with one that cannot load a file named at run time.
   const loaded: unknown = process.getBuiltinModule('node:module').createRequire(absolute)(absolute)
   if (!isGraphQueryNative(loaded)) {
-    throw new Error(`${path} is no micro-sbom native build`)
+    throw new Error(`${path} is no facts-sbom native build`)
   }
   const version = loaded.version()
   if (version !== GRAPH_QUERY_NATIVE_VERSION) {

@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { engine } from '../../src/engine/engine.js'
-import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
-import { MICRO_SBOM_BUILT_INS } from '../../src/format/micro-sbom-built-ins.js'
+import { FACTS_SBOM_SPEC } from '../../src/format/document.js'
+import { FACTS_SBOM_BUILT_INS } from '../../src/format/facts-sbom-built-ins.js'
 import { GraphBudgetError, engineCall } from '../../src/graph/graph-errors.js'
 import { nativeOverlayRegistries } from '../../src/overlay/document-overlays.js'
-import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
+import { FactsSBOMOverlays } from '../../src/overlay/overlay.js'
 import { GraphQueryEngine, Q } from '../../src/query/graph-query.js'
-import { MicroSBOMStore } from '../../src/store/store.js'
+import { FactsSBOMStore } from '../../src/store/store.js'
 import { listedResult } from '../helpers/test-query.js'
 import { CORPUS_REGISTRIES, compactDocument, corpusFiles, readCorpus } from '../helpers/test-corpus.js'
 import { LoadingStore, collected, identity } from '../helpers/test-utils.js'
@@ -15,18 +15,18 @@ import { isObject } from '../../src/format/document.js'
 import type { GraphOverlayView } from '../../src/query/graph-query.js'
 import type { NativeHeld, NativeLoadOptions, NativeLoaded } from '../../src/query/graph-query-native.js'
 
-const registry = CORPUS_REGISTRIES['micro-sbom']
+const registry = CORPUS_REGISTRIES['facts-sbom']
 const documents = corpusFiles('documents', '.json')
   .map(file => file.replace(/\.json$/, ''))
   .filter(name => !name.startsWith('atlas'))
 
-const registries = () => nativeOverlayRegistries(MICRO_SBOM_SPEC, registry, MICRO_SBOM_BUILT_INS)
+const registries = () => nativeOverlayRegistries(FACTS_SBOM_SPEC, registry, FACTS_SBOM_BUILT_INS)
 
-function heldOn(store: MicroSBOMStore<string>): NativeHeld {
+function heldOn(store: FactsSBOMStore<string>): NativeHeld {
   return new (engine().NativeHeld)(store.native, ...registries())
 }
 
-function loadedOn(store: MicroSBOMStore<string>, text: string, options: NativeLoadOptions = {}): Promise<NativeLoaded> {
+function loadedOn(store: FactsSBOMStore<string>, text: string, options: NativeLoadOptions = {}): Promise<NativeLoaded> {
   return engine().loadOverlaysOf(
     store.native,
     store.size,
@@ -40,14 +40,14 @@ function textOf(name: string): string {
   return compactDocument(readCorpus(`documents/${name}.json`))
 }
 
-async function storeOf(text: string): Promise<MicroSBOMStore<string>> {
-  const { store } = await MicroSBOMStore.load(text, identity)
+async function storeOf(text: string): Promise<FactsSBOMStore<string>> {
+  const { store } = await FactsSBOMStore.load(text, identity)
   return store
 }
 
 async function bothOf(name: string) {
   const text = textOf(name)
-  const read = await MicroSBOMOverlays.load(text, identity, registry)
+  const read = await FactsSBOMOverlays.load(text, identity, registry)
   const loaded = await loadedOn(read.store, text)
   return { read, loaded }
 }
@@ -72,7 +72,7 @@ describe('NativeLoaded', () => {
     const { read, loaded } = await bothOf(name)
     for (const { key, subject, repeatable, at } of registered(loaded)) {
       expect(read.subjectOf(key), key).toBe(subject)
-      const width = MICRO_SBOM_SPEC.subjects.get(subject)?.levels.length ?? 0
+      const width = FACTS_SBOM_SPEC.subjects.get(subject)?.levels.length ?? 0
       const paths = split(await loaded.paths(at), width)
       expect(paths, key).toEqual(await collected(read.subjects(key)))
       expect(loaded.size(at), key).toBe(read.size(key))
@@ -250,7 +250,7 @@ describe('NativeLoaded', () => {
       if (overlay === null) {
         throw new Error(`No held overlay ${key}`)
       }
-      const width = MICRO_SBOM_SPEC.subjects.get(subject)?.levels.length ?? 0
+      const width = FACTS_SBOM_SPEC.subjects.get(subject)?.levels.length ?? 0
       const [first, ...rest] = split(await loaded.paths(at), width).map(path => Int32Array.from(path))
       if (first === undefined) {
         continue
@@ -267,19 +267,19 @@ describe('NativeLoaded', () => {
     }
   })
 
-  it('writes a macrograph beneath held values until the loaded ones close', async () => {
+  it('writes a readable form beneath held values until the loaded ones close', async () => {
     const text = textOf('spec-example')
     const store = await storeOf(text)
     const loaded = await loadedOn(store, text)
     const held = heldOn(store)
     const pairs = registered(loaded).flatMap(({ key, at }) => [held.overlay(key) ?? -1, at])
-    const macrograph = await engine().macrographOf(held, loaded, pairs, null)
+    const readable = await engine().readableOf(held, loaded, pairs, null)
     try {
-      expect(await macrograph.next(16)).not.toBeNull()
+      expect(await readable.next(16)).not.toBeNull()
       loaded.close()
-      await expect(macrograph.next(16)).rejects.toThrow(/closed/)
+      await expect(readable.next(16)).rejects.toThrow(/closed/)
     } finally {
-      macrograph.close()
+      readable.close()
     }
   })
 
@@ -297,7 +297,7 @@ describe('NativeLoaded', () => {
       if (fromOverlay === null || intoOverlay === null) {
         throw new Error(`No held overlay ${key}`)
       }
-      const width = MICRO_SBOM_SPEC.subjects.get(subject)?.levels.length ?? 0
+      const width = FACTS_SBOM_SPEC.subjects.get(subject)?.levels.length ?? 0
       const [first] = split(await loaded.paths(at), width).map(path => Int32Array.from(path))
       if (first === undefined) {
         continue
@@ -327,11 +327,11 @@ describe('NativeLoaded', () => {
     const other = await storeOf(text)
     const elsewhere = await other.nativeEngine(true, [], kinds)
     expect(() => elsewhere.overlayValuesOf(first.key, values)).toThrow('numbered apart from the engine')
-    const fromText = new (engine().NativeEngine)(MICRO_SBOM_SPEC.native, new TextEncoder().encode(text), true, [], kinds)
+    const fromText = new (engine().NativeEngine)(FACTS_SBOM_SPEC.native, new TextEncoder().encode(text), true, [], kinds)
     expect(() => fromText.overlayValuesOf(first.key, values)).not.toThrow()
     const empty = new (engine().NativeEngine)(
-      MICRO_SBOM_SPEC.native,
-      new TextEncoder().encode(JSON.stringify({ spec: 'micro-sbom', version: 1 })),
+      FACTS_SBOM_SPEC.native,
+      new TextEncoder().encode(JSON.stringify({ spec: 'facts-sbom', version: 1 })),
       true,
       [],
       kinds,

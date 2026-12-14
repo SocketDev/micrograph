@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import specJson from '../../src/format/micro-sbom-spec.json' with { type: 'json' }
+import specJson from '../../src/format/facts-sbom-spec.json' with { type: 'json' }
 import { GRAPH_QUERY_NATIVE_VERSION } from '../../src/query/graph-query-native.js'
 import { engine } from '../../src/engine/engine.js'
 import { ENGINE, nodeScript } from '../helpers/test-process.js'

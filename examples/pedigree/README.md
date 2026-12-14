@@ -31,7 +31,7 @@ The data is synthetic: `realm.ts` generates the lineage from a seed at startup, 
 - `spec.json` is a small spec: a `person` with an id, a set of `parents`, and `unresolved` and `incomplete` flags; a `chronicle` record names the heir.
 - Overlays give each person a `label`, `house`, `era` and `chronicle` line, and each parent link its `role`.
 - `extract.ts` keeps everyone reached from the heir. Every parent claim is kept as stated, including disagreements, and the report lists each one.
-- An unrecorded parent flags the child `incomplete`, or `unresolved` when a parent of that role is listed. The flags reach the queries as caveats (query language §7).
+- An unrecorded parent flags the child `incomplete`, or `unresolved` when a parent of that role is listed. The flags reach the queries as caveats (FactsQL §7).
 
 ## The queries
 
@@ -44,4 +44,4 @@ lines = paths(descent, named(person, id, $person), named(person, id, $ancestor))
 ```
 
 - `count` counts every line to each ancestor within the rings shown, however long the line.
-- `count` counts the lines to every ancestor in one pass over the centre's graph (query language §4.4).
+- `count` counts the lines to every ancestor in one pass over the centre's graph (FactsQL §4.4).

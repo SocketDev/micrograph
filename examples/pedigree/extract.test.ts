@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { validateGraph } from '@socketsecurity/micrograph/graph-validate'
+import { validateGraph } from '@socketsecurity/facts/graph-validate'
 
 import { PEDIGREE, extract } from './extract.ts'
 

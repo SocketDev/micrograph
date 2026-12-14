@@ -2,7 +2,7 @@ import { isObject } from '../../src/format/document.js'
 import { below as within, random } from './test-scenarios.js'
 
 /**
- * Random MicroSBOM records as a record list, a package first, whose module
+ * Random FactsSBOM records as a record list, a package first, whose module
  * dependencies name members their workspaces may not list (W3b).
  */
 export function randomWithinRecords(seed: number): Record<string, unknown>[] {

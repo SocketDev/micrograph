@@ -2,17 +2,17 @@ import { readFileSync } from 'node:fs'
 
 import { describe, expect, it } from 'vitest'
 
-import { MicroSBOMBuilder } from '@socketsecurity/micrograph/fact-builder'
-import { composeMicroSBOM, exportMicroSBOM, importMicroSBOM } from '@socketsecurity/micrograph/fact-document'
-import { MICRO_SBOM_DECLARATIONS, microSBOMBuilder } from '@socketsecurity/micrograph/micro-sbom-facts'
+import { FactsSBOMBuilder } from '@socketsecurity/facts/fact-builder'
+import { composeFactsSBOM, exportFactsSBOM, importFactsSBOM } from '@socketsecurity/facts/fact-document'
+import { FACTS_SBOM_DECLARATIONS, factsSBOMBuilder } from '@socketsecurity/facts/facts-sbom-facts'
 
 import { DECLARATIONS, Statements, builder } from '../helpers/example-facts.generated.js'
 
-import type { MicroSBOMProducer, MicroSBOMSubject } from '@socketsecurity/micrograph/fact-builder'
+import type { FactsSBOMProducer, FactsSBOMSubject } from '@socketsecurity/facts/fact-builder'
 
-type Builder = MicroSBOMBuilder<Statements>
+type Builder = FactsSBOMBuilder<Statements>
 
-function project(b: Builder, producer: MicroSBOMProducer, prefix: string): Promise<void> {
+function project(b: Builder, producer: FactsSBOMProducer, prefix: string): Promise<void> {
   const workspace = producer.workspace()
   const app = workspace.member('.').root()
   const lib = workspace.member('lib').memberPackage(`${prefix}lib@0.1.0`)
@@ -35,13 +35,13 @@ function defined(text: string): object {
   return document.f
 }
 
-async function written(b: MicroSBOMBuilder<unknown>): Promise<string> {
-  return exportMicroSBOM(await b.finish())
+async function written(b: FactsSBOMBuilder<unknown>): Promise<string> {
+  return exportFactsSBOM(await b.finish())
 }
 
 describe('the fact builder', () => {
   it('states what the README shows', async () => {
-    const b = microSBOMBuilder()
+    const b = factsSBOMBuilder()
     const producer = b.producer({ tool: 'example' })
     const workspace = producer.workspace()
     const app = workspace.member('.').root()
@@ -53,7 +53,7 @@ describe('the fact builder', () => {
     await workspace.commit()
     const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8')
     const shown = /writes:\n\n```json\n(.*?)\n```/s.exec(readme)?.[1]
-    const written: unknown = JSON.parse(await exportMicroSBOM(await b.finish()))
+    const written: unknown = JSON.parse(await exportFactsSBOM(await b.finish()))
     expect(JSON.stringify(written, null, 2)).toBe(shown)
   })
 
@@ -93,19 +93,19 @@ describe('the fact builder', () => {
     const b = builder()
     await project(b, b.producer({ tool: 'maven' }), '')
     const text = await written(b)
-    const read = await importMicroSBOM(text)
-    expect(await exportMicroSBOM(read)).toBe(text)
-    expect(await exportMicroSBOM(await composeMicroSBOM([read, await importMicroSBOM(new TextEncoder().encode(text))]))).toBe(text)
+    const read = await importFactsSBOM(text)
+    expect(await exportFactsSBOM(read)).toBe(text)
+    expect(await exportFactsSBOM(await composeFactsSBOM([read, await importFactsSBOM(new TextEncoder().encode(text))]))).toBe(text)
     const other = builder()
     await project(other, other.producer({ tool: 'gradle' }), '')
-    expect((await composeMicroSBOM([read, await other.finish()])).graphs).toBe(2)
+    expect((await composeFactsSBOM([read, await other.finish()])).graphs).toBe(2)
   })
 
   it('streams its text in pieces of the size asked, and stops when left', async () => {
     const b = builder()
     await project(b, b.producer({ tool: 'maven' }), '')
     const document = await b.finish()
-    const text = await exportMicroSBOM(document)
+    const text = await exportFactsSBOM(document)
     const pieces: Uint8Array[] = []
     for await (const piece of document.pieces(7)) {
       pieces.push(piece)
@@ -128,7 +128,7 @@ describe('the fact builder', () => {
   })
 
   it('resolves members apart as entries of their own', async () => {
-    const b = microSBOMBuilder()
+    const b = factsSBOMBuilder()
     const workspace = b.producer({ tool: 'example-tool' }).workspace()
     const app = workspace.member('app').root()
     const lib = workspace.member('lib')
@@ -143,7 +143,7 @@ describe('the fact builder', () => {
   })
 
   it('states modules, cycles and flags', async () => {
-    const b = microSBOMBuilder()
+    const b = factsSBOMBuilder()
     const workspace = b.producer({ tool: 'example-tool' }).workspace()
     const app = workspace.member('app').root()
     const lib = workspace.member('lib')
@@ -185,7 +185,7 @@ describe('the fact builder', () => {
   })
 
   it('refuses a statement with too few, too many or unwritable values', async () => {
-    const b = new MicroSBOMBuilder(MICRO_SBOM_DECLARATIONS, DECLARATIONS, (state) => state)
+    const b = new FactsSBOMBuilder(FACTS_SBOM_DECLARATIONS, DECLARATIONS, (state) => state)
     const producer = b.producer({ tool: 'example-tool' })
     const alpha = producer.package('alpha@1.0.0')
     expect(() => b.state('example.registry', alpha, [Symbol('a')])).toThrow('is no JSON value')
@@ -208,7 +208,7 @@ describe('the fact builder', () => {
       b.state.example.registry(producer.package(`p${at}@1.0.0`), file)
     }
     await workspace.commit()
-    const text = await exportMicroSBOM(await b.finish())
+    const text = await exportFactsSBOM(await b.finish())
     for (const file of files) {
       expect(text).toContain(JSON.stringify(file))
     }
@@ -226,15 +226,15 @@ describe('the fact builder', () => {
       }
       return b.finish()
     }
-    const plain = await exportMicroSBOM(await build(false))
-    expect(await exportMicroSBOM(await build(true))).toBe(plain)
-    expect(await exportMicroSBOM(await composeMicroSBOM([await build(true), await build(false)]))).toBe(plain)
+    const plain = await exportFactsSBOM(await build(false))
+    expect(await exportFactsSBOM(await build(true))).toBe(plain)
+    expect(await exportFactsSBOM(await composeFactsSBOM([await build(true), await build(false)]))).toBe(plain)
   })
 
   it('states terms of any declared signature, a value for each value column', async () => {
-    const b = new MicroSBOMBuilder(MICRO_SBOM_DECLARATIONS, { ...DECLARATIONS, 'example.either': { context: [['word', 'group']] } }, (state) => ({
+    const b = new FactsSBOMBuilder(FACTS_SBOM_DECLARATIONS, { ...DECLARATIONS, 'example.either': { context: [['word', 'group']] } }, (state) => ({
       typed: new Statements(state),
-      either: (subject: MicroSBOMSubject) => state('example.either', subject, []),
+      either: (subject: FactsSBOMSubject) => state('example.either', subject, []),
     }))
     const producer = b.producer({ tool: 'example-tool' })
     const workspace = producer.workspace()
@@ -304,17 +304,17 @@ describe('the fact builder', () => {
   })
 
   it('takes inline declarations, refusing one named like its own', async () => {
-    expect(() => new MicroSBOMBuilder(MICRO_SBOM_DECLARATIONS, { definedAt: { context: ['word'] } }, (state) => state)).toThrow(
-      'definedAt is declared by MicroSBOM',
+    expect(() => new FactsSBOMBuilder(FACTS_SBOM_DECLARATIONS, { definedAt: { context: ['word'] } }, (state) => state)).toThrow(
+      'definedAt is declared by FactsSBOM',
     )
-    const b = new MicroSBOMBuilder(MICRO_SBOM_DECLARATIONS, { 'example.inline': { context: ['word'], value: { type: 'string' } } }, (state) => state)
+    const b = new FactsSBOMBuilder(FACTS_SBOM_DECLARATIONS, { 'example.inline': { context: ['word'], value: { type: 'string' } } }, (state) => state)
     const producer = b.producer({ tool: 'example-tool' })
     b.state('example.inline', producer.package('alpha@1.0.0'), ['stated'])
     expect(await written(b)).toContain('"stated"')
   })
 
   it('opens no producer or workspace once finishing', async () => {
-    const b = microSBOMBuilder()
+    const b = factsSBOMBuilder()
     const producer = b.producer({ tool: 'example-tool' })
     const finished = b.finish()
     expect(() => b.producer({ tool: 'late' })).toThrow('The builder is finishing')
@@ -323,7 +323,7 @@ describe('the fact builder', () => {
   })
 
   it('declares none of its own predicates in the text', async () => {
-    const b = microSBOMBuilder()
+    const b = factsSBOMBuilder()
     const producer = b.producer({ tool: 'example-tool', generatedBy: { name: 'example-tool', version: '1.0.0' } })
     const workspace = producer.workspace()
     const app = workspace.member('app')
@@ -339,7 +339,7 @@ describe('the fact builder', () => {
   })
 
   it('finishes only once every workspace is committed', async () => {
-    const b = microSBOMBuilder()
+    const b = factsSBOMBuilder()
     b.producer({ tool: 'example-tool' }).workspace().member('app')
     await expect(b.finish()).rejects.toThrow('1 workspaces are not committed')
   })

@@ -169,7 +169,7 @@ function predicateHolds(pred: GraphValuePredicate, value: unknown, globs: (arg: 
 export type ReferenceDomain = { readonly reads?: string; readonly unreached: boolean }
 
 /**
- * The answer query language §4–§7 give `node` over a MicroSBOM document, by brute force; undefined where
+ * The answer FactsQL §4–§7 give `node` over a FactsSBOM document, by brute force; undefined where
  * the search would be too long.
  */
 export function referenceAnswer(
@@ -469,7 +469,7 @@ export function referenceAnswer(
       case 'at': {
         const input = subjectsOf(evaluate(at.input, scope))
         const wanted = new Set(nodesOf(evaluate(at.nodes, scope)))
-        // Each node kind is at one level of a MicroSBOM subject kind at most.
+        // Each node kind is at one level of a FactsSBOM subject kind at most.
         return { sort: 'subjects', kind: input.kind, paths: input.paths.filter(path => path.some(node => wanted.has(node))) }
       }
       case 'direct': {

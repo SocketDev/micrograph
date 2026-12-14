@@ -1,4 +1,4 @@
-import { Q, V } from '@socketsecurity/micrograph/graph-query'
+import { Q, V } from '@socketsecurity/facts/graph-query'
 
 import { STRESS_REGISTRY } from './stress-graph.js'
 
@@ -12,7 +12,7 @@ import type {
   GraphListing,
   NodesExpr,
   QueryExpr,
-} from '@socketsecurity/micrograph/graph-query'
+} from '@socketsecurity/facts/graph-query'
 
 const EXPLAINED_SUBJECTS: ReadonlySet<string> = new Set(['member', 'group', 'use', 'memberDependency'])
 

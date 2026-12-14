@@ -5,7 +5,7 @@ import { cycloneDXRun } from './cyclonedx-equivalence.js'
 import { cycloneDXComponentOverlay } from './cyclonedx-overlays.js'
 
 import type { SingleMemberDependencies, SingleMemberDocumentRoot } from '../lockfile/lockfile.js'
-import type { MicroSBOMOverlays } from '../overlay/overlay.js'
+import type { FactsSBOMOverlays } from '../overlay/overlay.js'
 import type { SBOMCompleteness } from '../projection/sbom-projection.js'
 import type { CycloneDXBom, CycloneDXDependency, CycloneDXEntries } from './cyclonedx-bom.js'
 import type { CycloneDXOverlayValues } from './cyclonedx-overlays.js'
@@ -25,7 +25,7 @@ export type CycloneDXReadOptions = {
  * producer's node.
  */
 export async function addCycloneDX<Values extends CycloneDXOverlayValues>(
-  overlays: MicroSBOMOverlays<string, Values>,
+  overlays: FactsSBOMOverlays<string, Values>,
   json: unknown,
   options: CycloneDXReadOptions = {},
 ): Promise<number> {
@@ -35,7 +35,7 @@ export async function addCycloneDX<Values extends CycloneDXOverlayValues>(
 
 /** The purl a component states, given its package's `id`, its bom-ref. */
 export function cycloneDXPurl<P, Values extends CycloneDXOverlayValues>(
-  overlays: MicroSBOMOverlays<P, Values>,
+  overlays: FactsSBOMOverlays<P, Values>,
   path: readonly number[],
   bomRef: string,
 ): string | undefined {
@@ -140,7 +140,7 @@ function entriesToState(
 }
 
 async function read<Values extends CycloneDXOverlayValues>(
-  overlays: MicroSBOMOverlays<string, Values>,
+  overlays: FactsSBOMOverlays<string, Values>,
   bom: CycloneDXBom,
   run: string,
   options: CycloneDXReadOptions,

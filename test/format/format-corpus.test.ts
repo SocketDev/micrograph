@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest'
 
 import { GraphRecordError, GraphTextError } from '../../src/graph/graph-errors.js'
 import { GraphOverlayError } from '../../src/overlay/overlay-forms.js'
-import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
+import { FactsSBOMOverlays } from '../../src/overlay/overlay.js'
 import { graphDocumentOverlays } from '../../src/overlay/document-overlays.js'
-import { MICRO_SBOM_BUILT_INS } from '../../src/format/micro-sbom-built-ins.js'
-import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
-import { MicroSBOMStore, microSBOMNodesOf } from '../../src/store/store.js'
+import { FACTS_SBOM_BUILT_INS } from '../../src/format/facts-sbom-built-ins.js'
+import { FACTS_SBOM_SPEC } from '../../src/format/document.js'
+import { FactsSBOMStore, factsSBOMNodesOf } from '../../src/store/store.js'
 import {
   CORPUS_REGISTRIES,
   compactDocument,
@@ -28,10 +28,10 @@ import { identity, rejection } from '../helpers/test-utils.js'
 import { storeAnswer, storeCaseOf } from '../helpers/test-corpus-store.js'
 import { corpusExtensionAnswer } from '../helpers/test-corpus-extension.js'
 import { valueCoreProblems } from '../helpers/test-corpus-core.js'
-import { importMicroSBOM } from '../../src/format/micro-sbom-import.js'
-import { validateMicroSBOM } from '../../src/format/validate.js'
+import { importFactsSBOM } from '../../src/format/facts-sbom-import.js'
+import { validateFactsSBOM } from '../../src/format/validate.js'
 
-import type { MicroSBOMNodeInput } from '../../src/format/micro-sbom.generated.js'
+import type { FactsSBOMNodeInput } from '../../src/format/facts-sbom.generated.js'
 
 function registryOf(value: unknown) {
   const name = text(value, 'registry')
@@ -49,7 +49,7 @@ function list(value: unknown, name: string): unknown[] {
   return found
 }
 
-function remapped(node: MicroSBOMNodeInput<string>, handle: (index: number) => number): MicroSBOMNodeInput<string> {
+function remapped(node: FactsSBOMNodeInput<string>, handle: (index: number) => number): FactsSBOMNodeInput<string> {
   const each = (indices: readonly number[] | undefined) => indices?.map(handle)
   switch (node.kind) {
     case 'producer':
@@ -88,8 +88,8 @@ function remapped(node: MicroSBOMNodeInput<string>, handle: (index: number) => n
 
 // Builder input in input order, each reference an earlier input's index: read as the nodes of a
 // document holding them in block order.
-async function inputNodes(inputs: readonly unknown[]): Promise<MicroSBOMNodeInput<string>[]> {
-  const rank = (at: number) => MICRO_SBOM_SPEC.kinds[MICRO_SBOM_SPEC.kindIndex.get(text(inputs[at], 'type')) ?? -1]?.block ?? -1
+async function inputNodes(inputs: readonly unknown[]): Promise<FactsSBOMNodeInput<string>[]> {
+  const rank = (at: number) => FACTS_SBOM_SPEC.kinds[FACTS_SBOM_SPEC.kindIndex.get(text(inputs[at], 'type')) ?? -1]?.block ?? -1
   const order = inputs.map((_, at) => at).sort((x, y) => rank(x) - rank(y) || x - y)
   const positionOf = new Map(order.map((at, position) => [at, position]))
   const moved = (value: unknown) => (typeof value === 'number' ? (positionOf.get(value) ?? value) : value)
@@ -99,7 +99,7 @@ async function inputNodes(inputs: readonly unknown[]): Promise<MicroSBOMNodeInpu
       ? Object.fromEntries(Object.entries(record).map(([name, value]) => [name, Array.isArray(value) ? value.map(moved) : moved(value)]))
       : record
   })
-  const nodes = await microSBOMNodesOf(JSON.stringify(laidOut(MICRO_SBOM_SPEC, records)))
+  const nodes = await factsSBOMNodesOf(JSON.stringify(laidOut(FACTS_SBOM_SPEC, records)))
   return inputs.map((_, at) => {
     const node = nodes[positionOf.get(at) ?? -1]
     if (!node) {
@@ -116,7 +116,7 @@ describe('the format corpus: validation', () => {
     if (lockfileForm !== undefined && typeof lockfileForm !== 'boolean') {
       throw new Error(`lockfileForm is no boolean in ${text(each, 'name')}`)
     }
-    const problems = await validateMicroSBOM(JSON.stringify(field(each, 'document')), registryOf(each), {
+    const problems = await validateFactsSBOM(JSON.stringify(field(each, 'document')), registryOf(each), {
       ...(lockfileForm === undefined ? {} : { lockfileForm }),
     })
     expect([...new Set(problems.map(problem => problem.rule))].sort()).toEqual(texts(field(each, 'expected')))
@@ -148,10 +148,10 @@ describe('the format corpus: loading and listing overlays', () => {
     return documents.get(name)
   }
   it.each(cases.map(each => [text(each, 'name'), each] as const))('%s', async (_, each) => {
-    const micrograph = field(each, 'micrograph')
+    const named = field(each, 'document')
     const document =
-      typeof micrograph === 'string'
-        ? compactDocument(readCorpus(`format/micrographs/${micrograph}.json`))
+      typeof named === 'string'
+        ? compactDocument(readCorpus(`format/documents/${named}.json`))
         : JSON.stringify(validateDocument(text(each, 'validate')))
     const registry = text(each, 'registry')
     if (!isCorpusRegistryName(registry)) {
@@ -168,10 +168,10 @@ describe('the format corpus: loading and listing overlays', () => {
     let listed: unknown
     try {
       listed = await graphDocumentOverlays(
-        MICRO_SBOM_SPEC,
+        FACTS_SBOM_SPEC,
         new TextEncoder().encode(document),
         CORPUS_REGISTRIES[registry],
-        MICRO_SBOM_BUILT_INS,
+        FACTS_SBOM_BUILT_INS,
       )
     } catch (error) {
       if (!(error instanceof GraphOverlayError || error instanceof GraphRecordError)) {
@@ -189,12 +189,12 @@ describe('the format corpus: document text', () => {
     const textRefused = field(field(each, 'expected'), 'refused')
     if (typeof textRefused === 'string') {
       const bytes = new TextEncoder().encode(text(each, 'text'))
-      const listed = graphDocumentOverlays(MICRO_SBOM_SPEC, bytes, registryOf(each), MICRO_SBOM_BUILT_INS)
+      const listed = graphDocumentOverlays(FACTS_SBOM_SPEC, bytes, registryOf(each), FACTS_SBOM_BUILT_INS)
       const error = await rejection(listed)
       expect(error).toBeInstanceOf(GraphTextError)
       expect(error).toHaveProperty('message', textRefused)
     }
-    const validated = validateMicroSBOM(text(each, 'text'), registryOf(each))
+    const validated = validateFactsSBOM(text(each, 'text'), registryOf(each))
     if (typeof textRefused === 'string') {
       const error = await rejection(validated)
       expect(error).toBeInstanceOf(GraphTextError)
@@ -212,15 +212,15 @@ describe('the format corpus: writing', () => {
     const registry = registryOf(each)
     const document = field(input, 'document')
     const handles: number[] = []
-    let overlays: MicroSBOMOverlays<string, Record<string, unknown>>
+    let overlays: FactsSBOMOverlays<string, Record<string, unknown>>
     if (typeof document === 'string') {
-      overlays = await MicroSBOMOverlays.load(document, identity, registry)
+      overlays = await FactsSBOMOverlays.load(document, identity, registry)
       const numbering = await overlays.store.numbering()
       for (let at = 0; at < overlays.store.size; at++) {
         handles.push(numbering.node(at))
       }
     } else {
-      overlays = new MicroSBOMOverlays(new MicroSBOMStore(identity), registry)
+      overlays = new FactsSBOMOverlays(new FactsSBOMStore(identity), registry)
     }
     const { store } = overlays
     const handle = (index: number) => {
@@ -236,38 +236,38 @@ describe('the format corpus: writing', () => {
     for (const value of list(input, 'values')) {
       overlays.set(text(value, 'overlay'), positions(field(value, 'subject')).map(handle), field(value, 'value'))
     }
-    const written = await exportedText(overlays, { encoding: 'micrograph' })
+    const written = await exportedText(overlays, { encoding: 'text' })
     expect(written).toBe(field(each, 'expected'))
-    expect(await validateMicroSBOM(written, registry)).toEqual([])
+    expect(await validateFactsSBOM(written, registry)).toEqual([])
   })
 })
 
-describe('the format corpus: micrograph and macrograph', () => {
+describe('the format corpus: text and readable form', () => {
   const cases = corpusLines('format/roundtrip.jsonl')
   it.each(cases.map(each => [text(each, 'name'), each] as const))('%s', async (_, each) => {
     const registry = registryOf(each)
-    const micrographOf = (field: string) => compactDocument(readCorpus(`format/micrographs/${text(each, field)}.json`))
-    const canonical = micrographOf('macrograph')
-    const macrograph = readCorpus(`format/macrographs/${text(each, 'macrograph')}.json`)
-    const loaded = await MicroSBOMOverlays.load(micrographOf('micrograph'), identity, registry)
-    expect(await exportedText(loaded, { encoding: 'micrograph' })).toBe(canonical)
-    expect(await exportedText(loaded, { encoding: 'macrograph' })).toBe(macrograph)
-    const imported = await importMicroSBOM(macrograph, identity, registry)
-    expect(await exportedText(imported, { encoding: 'micrograph' })).toBe(canonical)
+    const textOf = (field: string) => compactDocument(readCorpus(`format/documents/${text(each, field)}.json`))
+    const canonical = textOf('readable')
+    const readable = readCorpus(`format/readable/${text(each, 'readable')}.json`)
+    const loaded = await FactsSBOMOverlays.load(textOf('document'), identity, registry)
+    expect(await exportedText(loaded, { encoding: 'text' })).toBe(canonical)
+    expect(await exportedText(loaded, { encoding: 'readable' })).toBe(readable)
+    const imported = await importFactsSBOM(readable, identity, registry)
+    expect(await exportedText(imported, { encoding: 'text' })).toBe(canonical)
   })
 })
 
 describe('the corpus hosts', () => {
-  const registry = CORPUS_REGISTRIES['micro-sbom']
+  const registry = CORPUS_REGISTRIES['facts-sbom']
   const stating = corpusFiles('hosts', '.json')
     .map(file => file.replace(/\.json$/, ''))
     .map(name => [name, corpusHostOverlays(JSON.parse(readCorpus(`hosts/${name}.json`)))] as const)
     .filter(([, host]) => Object.keys(registry).some(overlay => host.has(overlay)))
-  it('include one serving the micro-sbom overlays', () => {
+  it('include one serving the facts-sbom overlays', () => {
     expect(stating).not.toEqual([])
   })
   it.each(stating)('serve what %s’s own overlay records state', async (name, host) => {
-    const loaded = await MicroSBOMOverlays.load(readCorpus(`documents/${name}.json`), identity, registry)
+    const loaded = await FactsSBOMOverlays.load(readCorpus(`documents/${name}.json`), identity, registry)
     const stated = (values: readonly (readonly [readonly number[], string])[]) =>
       values.map(pair => JSON.stringify(pair)).sort()
     for (const overlay of Object.keys(registry)) {

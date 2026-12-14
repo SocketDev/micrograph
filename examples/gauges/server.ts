@@ -8,7 +8,7 @@ import { BALLS, built } from '../galton/server.ts'
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import type { GraphQueryNode, GraphQueryResult } from '@socketsecurity/micrograph/graph-query'
+import type { GraphQueryNode, GraphQueryResult } from '@socketsecurity/facts/graph-query'
 import type { Charge, TileLimits } from '../demos/demo.ts'
 import type { Built } from '../galton/server.ts'
 

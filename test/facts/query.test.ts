@@ -1,16 +1,16 @@
 import { describe, expect, it } from 'vitest'
 
-import { MicroSBOMBuilder } from '@socketsecurity/micrograph/fact-builder'
-import { FactQueryError, factEngine } from '@socketsecurity/micrograph/fact-engine'
-import { FactParamQuery, cmp, eq, field, glob } from '@socketsecurity/micrograph/fact-query'
-import { MICRO_SBOM_DECLARATIONS, microSBOMBuilder, microSBOMQueries } from '@socketsecurity/micrograph/micro-sbom-facts'
+import { FactsSBOMBuilder } from '@socketsecurity/facts/fact-builder'
+import { FactQueryError, factEngine } from '@socketsecurity/facts/fact-engine'
+import { FactParamQuery, cmp, eq, field, glob } from '@socketsecurity/facts/fact-query'
+import { FACTS_SBOM_DECLARATIONS, factsSBOMBuilder, factsSBOMQueries } from '@socketsecurity/facts/facts-sbom-facts'
 
 import { DECLARATIONS, Scope, Statements, builder, queries } from '../helpers/example-facts.generated.js'
 import { FAILUREACCESS, example } from '../helpers/test-domain.js'
 
-import type { MicroSBOMSubject } from '@socketsecurity/micrograph/fact-builder'
-import type { MicroSBOMDocument } from '@socketsecurity/micrograph/fact-document'
-import type { FactResult } from '@socketsecurity/micrograph/fact-engine'
+import type { FactsSBOMSubject } from '@socketsecurity/facts/fact-builder'
+import type { FactsSBOMDocument } from '@socketsecurity/facts/fact-document'
+import type { FactResult } from '@socketsecurity/facts/fact-engine'
 import type {
   FactBinding,
   FactExpr,
@@ -21,7 +21,7 @@ import type {
   FactUnionMember,
   FactUnionTerm,
   FactVar,
-} from '@socketsecurity/micrograph/fact-query'
+} from '@socketsecurity/facts/fact-query'
 
 type Runnable = FactExpr<'rows' | 'answer', unknown, FactBinding>
 
@@ -31,8 +31,8 @@ const GUAVA = 'pkg:maven/com.google.guava/guava@33.0.0-jre?type=jar'
 const JIMFS = 'pkg:maven/com.google.jimfs/jimfs@1.3.0?type=jar'
 
 /** RS §10's Maven reactor, as docs/query-language.md §10 lists it. */
-async function reactor(): Promise<MicroSBOMDocument> {
-  const b = microSBOMBuilder()
+async function reactor(): Promise<FactsSBOMDocument> {
+  const b = factsSBOMBuilder()
   const workspace = b.producer({ tool: 'maven', source: 'pom.xml' }).workspace()
   const parent = workspace.member('org.example:parent').root()
   const a = workspace.member('org.example:a').memberPackage('pkg:maven/org.example/a@1.0')
@@ -83,7 +83,7 @@ function renamed(json: unknown, names = new Map<string, string>()): unknown {
   return json
 }
 
-const q = microSBOMQueries()
+const q = factsSBOMQueries()
 
 const packageNamed = (id: string) =>
   q.match(($) => {
@@ -422,7 +422,7 @@ describe('typed fact queries', () => {
   })
 
   it('read counts and totals past 2^53 as bigints', async () => {
-    const b = microSBOMBuilder()
+    const b = factsSBOMBuilder()
     const workspace = b.producer({ tool: 'maven' }).workspace()
     let below = workspace.dependency('pkg:x/end@1')
     for (let at = 0; at < 54; at += 1) {
@@ -440,7 +440,7 @@ describe('typed fact queries', () => {
   })
 
   it('write a workspace read flat in chains and places', async () => {
-    const b = microSBOMBuilder()
+    const b = factsSBOMBuilder()
     const workspace = b.producer({ tool: 'maven' }).workspace()
     const leaf = workspace.dependency('pkg:x/leaf@1')
     workspace.dependency('pkg:x/lone@1').dependsOn(leaf)
@@ -465,9 +465,9 @@ describe('typed fact queries', () => {
   })
 
   it("decode a union's terms by their sorts, wherever an answer writes them", async () => {
-    const b = new MicroSBOMBuilder(MICRO_SBOM_DECLARATIONS, DECLARATIONS, (state) => ({
+    const b = new FactsSBOMBuilder(FACTS_SBOM_DECLARATIONS, DECLARATIONS, (state) => ({
       typed: new Statements(state),
-      raw: (name: string, subject: MicroSBOMSubject) => state(name, subject, []),
+      raw: (name: string, subject: FactsSBOMSubject) => state(name, subject, []),
     }))
     const other = b.producer({ tool: 'other' }).workspace()
     other.member('lib').group('main')
@@ -479,7 +479,7 @@ describe('typed fact queries', () => {
     const app = workspace.member('app')
     const alpha = workspace.dependency('alpha@1.0.0')
     const main = app.group('main').direct(alpha)
-    const subjects: { readonly [S in FactUnionMember]: MicroSBOMSubject } = {
+    const subjects: { readonly [S in FactUnionMember]: FactsSBOMSubject } = {
       word: producer.terms('alpha@1.0.0'),
       dependency: producer.terms(app.dependency(alpha)),
       group: producer.terms(main),

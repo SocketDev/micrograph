@@ -20,7 +20,7 @@ const TARGET = fileURLToPath(new URL('../../target', import.meta.url))
 // Node 24's V8 can abort a process that runs WebAssembly (nodejs/node#66366,
 // nodejs/node#67556); type stripping uses it, so workers run compiled scripts.
 export default function setup(project: TestProject): () => void {
-  const out = mkdtempSync(join(tmpdir(), 'micrograph-isolation-'))
+  const out = mkdtempSync(join(tmpdir(), 'facts-isolation-'))
   const remove = () => rmSync(out, { recursive: true, force: true })
   try {
     writeFileSync(join(out, 'package.json'), '{"type":"module"}\n')

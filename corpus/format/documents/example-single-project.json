@@ -1,0 +1,30 @@
+{
+  "spec": "facts-sbom",
+  "version": 1,
+  "k": [
+    {"i":"alpha@1.0.0"},
+    {"i":"beta@2.0.0"},
+    {"i":"gamma@3.0.0"}
+  ],
+  "d": [
+    {"p":2},
+    {"d":[0],"p":0},
+    {"d":[0],"p":1}
+  ],
+  "g": [
+    {"d":[1,2],"n":"main"}
+  ],
+  "m": [
+    {"d":[0],"k":"."}
+  ],
+  "w": [
+    {"m":[0],"r":0}
+  ],
+  "p": [
+    {"s":"project.manifest","t":"example-tool","w":[0]}
+  ],
+  "o": [
+    {"e":[[0]],"n":"definedAt","s":[],"u":1},
+    {"e":["project.manifest"],"n":"definedAt//file","s":[],"u":1}
+  ]
+}

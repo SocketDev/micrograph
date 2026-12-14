@@ -1,28 +1,28 @@
 import {
-  MICRO_SBOM_KINDS,
-  MICRO_SBOM_SPEC,
+  FACTS_SBOM_KINDS,
+  FACTS_SBOM_SPEC,
 } from '../format/document.js'
 import { GraphBuilder, graphDocumentRecords } from '../graph/graph-builder.js'
 import { graphRecordReader } from '../graph/graph-records.js'
 import {
-  microSBOMNodeInputOf,
-  microSBOMNodeWithHost,
-} from '../format/micro-sbom.generated.js'
+  factsSBOMNodeInputOf,
+  factsSBOMNodeWithHost,
+} from '../format/facts-sbom.generated.js'
 
-import type { MicroSBOM, MicroSBOMKind } from '../format/document.js'
+import type { FactsSBOM, FactsSBOMKind } from '../format/document.js'
 import type {
   GraphBuilderBatch,
   GraphBuilderNumbering,
   GraphBuilderSpec,
   GraphRewriteOptions,
 } from '../graph/graph-builder.js'
-import type { MicroSBOMNodeInput } from '../format/micro-sbom.generated.js'
+import type { FactsSBOMNodeInput } from '../format/facts-sbom.generated.js'
 
-export type { MicroSBOMNodeInput } from '../format/micro-sbom.generated.js'
+export type { FactsSBOMNodeInput } from '../format/facts-sbom.generated.js'
 
-type StoredInput = MicroSBOMNodeInput<string>
+type StoredInput = FactsSBOMNodeInput<string>
 
-const SPEC = MICRO_SBOM_SPEC
+const SPEC = FACTS_SBOM_SPEC
 
 const RECORD_RULES = [
   'E3',
@@ -43,77 +43,77 @@ const RECORD_RULES = [
   'W14',
 ] as const
 
-export type MicroSBOMRecordRule = (typeof RECORD_RULES)[number]
+export type FactsSBOMRecordRule = (typeof RECORD_RULES)[number]
 
-export class MicroSBOMRecordError extends Error {
+export class FactsSBOMRecordError extends Error {
   constructor(
-    readonly rule: MicroSBOMRecordRule,
+    readonly rule: FactsSBOMRecordRule,
     message: string,
   ) {
     super(message)
   }
 }
 
-export function microSBOMRecordError(rule: string, message: string): MicroSBOMRecordError {
+export function factsSBOMRecordError(rule: string, message: string): FactsSBOMRecordError {
   const known = RECORD_RULES.find(name => name === rule)
   if (known === undefined) {
     throw new Error(`The spec names a rule ${rule} the types do not`)
   }
-  return new MicroSBOMRecordError(known, message)
+  return new FactsSBOMRecordError(known, message)
 }
 
-const MICRO_SBOM_BUILDER: GraphBuilderSpec<MicroSBOMKind, StoredInput> = {
+const FACTS_SBOM_BUILDER: GraphBuilderSpec<FactsSBOMKind, StoredInput> = {
   spec: SPEC,
-  kinds: MICRO_SBOM_KINDS,
-  inputOf: microSBOMNodeInputOf,
-  refuse: microSBOMRecordError,
+  kinds: FACTS_SBOM_KINDS,
+  inputOf: factsSBOMNodeInputOf,
+  refuse: factsSBOMRecordError,
 }
 
-export type MicroSBOMNumbering = GraphBuilderNumbering<MicroSBOMKind>
+export type FactsSBOMNumbering = GraphBuilderNumbering<FactsSBOMKind>
 
-export type MicroSBOMBatch<P> = GraphBuilderBatch<
-  MicroSBOMKind,
-  MicroSBOMNodeInput<P>,
+export type FactsSBOMBatch<P> = GraphBuilderBatch<
+  FactsSBOMKind,
+  FactsSBOMNodeInput<P>,
   StoredInput
 >
 
-/** The builder, over MicroSBOM's spec. */
-export class MicroSBOMStore<P> extends GraphBuilder<
-  MicroSBOMKind,
-  MicroSBOMNodeInput<P>,
+/** The builder, over FactsSBOM's spec. */
+export class FactsSBOMStore<P> extends GraphBuilder<
+  FactsSBOMKind,
+  FactsSBOMNodeInput<P>,
   StoredInput
 > {
   constructor(readonly idOf: (id: P) => string) {
-    super(MICRO_SBOM_BUILDER, node => microSBOMNodeWithHost(node, id => idOf(id)))
+    super(FACTS_SBOM_BUILDER, node => factsSBOMNodeWithHost(node, id => idOf(id)))
   }
 
   /** Takes a document's JSON text. The numbering is `doc`'s own (§3). The bytes must not change until it settles. */
   static async load<P>(
     doc: Uint8Array | string,
     idOf: (id: P) => string,
-  ): Promise<{ store: MicroSBOMStore<P>; numbering: MicroSBOMNumbering }> {
-    const store = new MicroSBOMStore(idOf)
+  ): Promise<{ store: FactsSBOMStore<P>; numbering: FactsSBOMNumbering }> {
+    const store = new FactsSBOMStore(idOf)
     const numbering = await store.loadWritten(doc)
     return { store, numbering }
   }
 
-  read<Q>(node: number, parse: (id: string) => Q): MicroSBOMNodeInput<Q> {
-    return microSBOMNodeWithHost(this.readStored(node), parse)
+  read<Q>(node: number, parse: (id: string) => Q): FactsSBOMNodeInput<Q> {
+    return factsSBOMNodeWithHost(this.readStored(node), parse)
   }
 
-  async document(): Promise<MicroSBOM> {
-    const doc: MicroSBOM = JSON.parse(await this.text())
+  async document(): Promise<FactsSBOM> {
+    const doc: FactsSBOM = JSON.parse(await this.text())
     return doc
   }
 }
 
 /** Refuses stores holding what the spec does not know (E8), unless `dropUnknown`; the result lists what it dropped. */
-export async function composeMicroSBOMs<P>(
+export async function composeFactsSBOMs<P>(
   idOf: (id: P) => string,
-  stores: readonly MicroSBOMStore<P>[],
+  stores: readonly FactsSBOMStore<P>[],
   options: GraphRewriteOptions = {},
-): Promise<MicroSBOMStore<P>> {
-  const composed = new MicroSBOMStore(idOf)
+): Promise<FactsSBOMStore<P>> {
+  const composed = new FactsSBOMStore(idOf)
   for (const store of stores) {
     await composed.addStore(store, options)
   }
@@ -121,6 +121,6 @@ export async function composeMicroSBOMs<P>(
 }
 
 /** A document's nodes in order, reading only the members §3 names. */
-export async function microSBOMNodesOf(doc: Uint8Array | string): Promise<StoredInput[]> {
-  return graphDocumentRecords(SPEC, doc, microSBOMRecordError, record => microSBOMNodeInputOf(graphRecordReader(record)))
+export async function factsSBOMNodesOf(doc: Uint8Array | string): Promise<StoredInput[]> {
+  return graphDocumentRecords(SPEC, doc, factsSBOMRecordError, record => factsSBOMNodeInputOf(graphRecordReader(record)))
 }

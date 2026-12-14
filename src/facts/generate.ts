@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 
-import { MICRO_SBOM_DECLARATIONS, MicroSBOMScope, MicroSBOMStatements } from './micro-sbom-facts.generated.js'
+import { FACTS_SBOM_DECLARATIONS, FactsSBOMScope, FactsSBOMStatements } from './facts-sbom-facts.generated.js'
 import { FactScope } from './query.js'
 import { engine } from '../engine/engine.js'
 import { GraphRecordError, engineError } from '../graph/graph-errors.js'
@@ -25,7 +25,7 @@ type Predicate = {
 type Refs = 'writer' | 'spec'
 
 /** What a generated module names: the file it is generated from. */
-export type MicroSBOMModuleOptions = { readonly source: string }
+export type FactsSBOMModuleOptions = { readonly source: string }
 
 const MEMBERS: readonly Member[] = ['word', 'dependency', 'group', 'workspace']
 
@@ -263,7 +263,7 @@ function commentable(text: string): boolean {
   return !/\*\/|[\n\r\u2028\u2029]/.test(text)
 }
 
-function sourceOf(options: MicroSBOMModuleOptions): string {
+function sourceOf(options: FactsSBOMModuleOptions): string {
   return commentable(options.source) ? options.source : fail(`The source ${JSON.stringify(options.source)} holds a line break or */`)
 }
 
@@ -462,24 +462,24 @@ function json(declarations: { readonly [name: string]: Json }): string {
 
 // What the builder would declare, so a module the writer refuses is never written.
 function declaredByWriter(declarations: { readonly [name: string]: Json }): void {
-  const builtIn = Object.keys(declarations).find((name) => Object.hasOwn(MICRO_SBOM_DECLARATIONS, name))
+  const builtIn = Object.keys(declarations).find((name) => Object.hasOwn(FACTS_SBOM_DECLARATIONS, name))
   if (builtIn !== undefined) {
-    fail(`${builtIn} is declared by MicroSBOM`)
+    fail(`${builtIn} is declared by FactsSBOM`)
   }
   try {
-    new (engine().NativeFactWriter)(JSON.stringify(Object.entries({ ...MICRO_SBOM_DECLARATIONS, ...declarations })))
+    new (engine().NativeFactWriter)(JSON.stringify(Object.entries({ ...FACTS_SBOM_DECLARATIONS, ...declarations })))
   } catch (error) {
     throw engineError(error, (rule, message) => new GraphRecordError(rule, message))
   }
 }
 
 /** A client's module of `declarations`, a JSON object in the writer's form: their typed constant, query scope and statements, and its queries and builder. */
-export function generateMicroSBOMModule(declarations: unknown, options: MicroSBOMModuleOptions): string {
+export function generateFactsSBOMModule(declarations: unknown, options: FactsSBOMModuleOptions): string {
   const read = readDeclarations(declarations)
-  const scope = new MicroSBOMScope(false)
-  const statements = new MicroSBOMStatements(() => {})
-  refuseTaken(read.predicates, (first) => first in scope, 'a scope member or MicroSBOM predicate')
-  refuseTaken(read.predicates, (first) => first in statements, 'a statement member or MicroSBOM predicate')
+  const scope = new FactsSBOMScope(false)
+  const statements = new FactsSBOMStatements(() => {})
+  refuseTaken(read.predicates, (first) => first in scope, 'a scope member or FactsSBOM predicate')
+  refuseTaken(read.predicates, (first) => first in statements, 'a statement member or FactsSBOM predicate')
   const root = tree(read.predicates)
   declaredByWriter(read.declarations)
   const closing = read.predicates.filter(closes)
@@ -488,15 +488,15 @@ export function generateMicroSBOMModule(declarations: unknown, options: MicroSBO
       ? ''
       : `  override get closure() {\n    return {\n      ...super.closure,\n${nested(tree(closing), '      ', closureLeaf)}\n    }\n  }\n\n`
   return `// Generated from ${sourceOf(options)}; regenerate it rather than edit it.
-import { MicroSBOMBuilder } from '@socketsecurity/micrograph/fact-builder'
+import { FactsSBOMBuilder } from '@socketsecurity/facts/fact-builder'
 import {
-  MICRO_SBOM_DECLARATIONS,
-  MicroSBOMScope,
-  MicroSBOMStatements,
-  microSBOMQueriesOf,
-} from '@socketsecurity/micrograph/micro-sbom-facts'
+  FACTS_SBOM_DECLARATIONS,
+  FactsSBOMScope,
+  FactsSBOMStatements,
+  factsSBOMQueriesOf,
+} from '@socketsecurity/facts/facts-sbom-facts'
 
-import type { MicroSBOMDeclarations, MicroSBOMSubjectFor } from '@socketsecurity/micrograph/fact-builder'
+import type { FactsSBOMDeclarations, FactsSBOMSubjectFor } from '@socketsecurity/facts/fact-builder'
 import type {
   FactBoundSort,
 ${closing.length === 0 ? '' : '  FactClosureOptions,\n'}  FactDeclared,
@@ -507,34 +507,34 @@ ${closing.length === 0 ? '' : '  FactClosureOptions,\n'}  FactDeclared,
   FactValueSlot,
   FactVar,
   FactWordSlot,
-} from '@socketsecurity/micrograph/fact-query'
-import type { MicroSBOMQueries } from '@socketsecurity/micrograph/micro-sbom-facts'
+} from '@socketsecurity/facts/fact-query'
+import type { FactsSBOMQueries } from '@socketsecurity/facts/facts-sbom-facts'
 
-export const DECLARATIONS = ${json(read.declarations)} as const satisfies MicroSBOMDeclarations
+export const DECLARATIONS = ${json(read.declarations)} as const satisfies FactsSBOMDeclarations
 
-/** A \`match\`'s patterns over MicroSBOM's predicates and these. */
-export class Scope extends MicroSBOMScope {
+/** A \`match\`'s patterns over FactsSBOM's predicates and these. */
+export class Scope extends FactsSBOMScope {
 ${closures}${body(root, scopeLeaf('DECLARATIONS'))}
 }
 
-/** Statements of MicroSBOM's predicates and these. */
-export class Statements extends MicroSBOMStatements {
-${body(root, statementLeaf('DECLARATIONS', 'MicroSBOMSubjectFor'))}
+/** Statements of FactsSBOM's predicates and these. */
+export class Statements extends FactsSBOMStatements {
+${body(root, statementLeaf('DECLARATIONS', 'FactsSBOMSubjectFor'))}
 }
 
-export function queries(): MicroSBOMQueries<Scope> {
-  return microSBOMQueriesOf((recording) => new Scope(recording))
+export function queries(): FactsSBOMQueries<Scope> {
+  return factsSBOMQueriesOf((recording) => new Scope(recording))
 }
 
-export function builder(): MicroSBOMBuilder<Statements> {
-  return new MicroSBOMBuilder(MICRO_SBOM_DECLARATIONS, DECLARATIONS, (state) => new Statements(state))
+export function builder(): FactsSBOMBuilder<Statements> {
+  return new FactsSBOMBuilder(FACTS_SBOM_DECLARATIONS, DECLARATIONS, (state) => new Statements(state))
 }
 `.replaceAll(/\n\n\n+/g, '\n\n').replaceAll('{\n\n}', '{}')
 }
 
 /** Throws naming `path` where it is not the module `declarations` generate. */
-export function checkMicroSBOMModule(declarations: unknown, path: string, options: MicroSBOMModuleOptions): void {
-  if (readFileSync(path, 'utf8') !== generateMicroSBOMModule(declarations, options)) {
+export function checkFactsSBOMModule(declarations: unknown, path: string, options: FactsSBOMModuleOptions): void {
+  if (readFileSync(path, 'utf8') !== generateFactsSBOMModule(declarations, options)) {
     throw new Error(`${path} is not the module ${options.source} generates; regenerate it`)
   }
 }
@@ -616,8 +616,8 @@ function specPredicates(spec: ReadonlyMap<string, unknown>, registries: readonly
   return { predicates, declarations: Object.fromEntries(declarations) }
 }
 
-/** This repository's MicroSBOM module, of the spec engine's `spec` and the format's built-in `registries`. */
-export function generateMicroSBOMSpecModule(specification: unknown, registries: readonly unknown[], options: MicroSBOMModuleOptions): string {
+/** This repository's FactsSBOM module, of the spec engine's `spec` and the format's built-in `registries`. */
+export function generateFactsSBOMSpecModule(specification: unknown, registries: readonly unknown[], options: FactsSBOMModuleOptions): string {
   const spec = members(specification, 'The spec')
   const read = specPredicates(spec, registries)
   refuseTaken(read.predicates, (first) => first in FactScope.prototype || first === 'walk' || first === 'closure', 'a scope member')
@@ -630,7 +630,7 @@ export function generateMicroSBOMSpecModule(specification: unknown, registries: 
   const domain = members(spec.get('domain'), 'The spec domain')
   const sources = byName(text(domain.get('sources'), 'domain.sources'))
   const sourceVariables = sources.columns.map((column) =>
-    'sort' in column ? `FactVar<${sortType(column.sort)}>` : `FactVar<FactValue<FactDeclared<typeof MICRO_SBOM_DECLARATIONS, ${quoted(sources.name)}, ${column.value}>>>`,
+    'sort' in column ? `FactVar<${sortType(column.sort)}>` : `FactVar<FactValue<FactDeclared<typeof FACTS_SBOM_DECLARATIONS, ${quoted(sources.name)}, ${column.value}>>>`,
   )
   const sortNames = list(spec.get('sorts'), 'The spec sorts').map((sort, at) => quoted(text(members(sort, `sorts.${at}`).get('name'), `sorts.${at}.name`)))
   const walkMembers = walks.map(
@@ -640,10 +640,10 @@ export function generateMicroSBOMSpecModule(specification: unknown, registries: 
   )
   const stating = read.predicates.filter((predicate) => predicate.stated && predicate.columns.some((column) => 'value' in column))
   return `// Generated from ${sourceOf(options)}; regenerate it rather than edit it.
-import { MicroSBOMBuilder } from './builder.js'
+import { FactsSBOMBuilder } from './builder.js'
 import { FactQueries, FactScope } from './query.js'
 
-import type { MicroSBOMDeclarations, MicroSBOMHandleFor, MicroSBOMState, MicroSBOMSubject } from './builder.js'
+import type { FactsSBOMDeclarations, FactsSBOMHandleFor, FactsSBOMState, FactsSBOMSubject } from './builder.js'
 import type {
   FactBoundSort,
   FactClosureOptions,
@@ -657,19 +657,19 @@ import type {
   FactWordSlot,
 } from './query.js'
 
-/** The value columns of MicroSBOM's stated predicates, in the writer's form. */
-export const MICRO_SBOM_DECLARATIONS = ${json(read.declarations)} as const satisfies MicroSBOMDeclarations
+/** The value columns of FactsSBOM's stated predicates, in the writer's form. */
+export const FACTS_SBOM_DECLARATIONS = ${json(read.declarations)} as const satisfies FactsSBOMDeclarations
 
-/** MicroSBOM's sorts, walks and domain, as its queries read them. */
-export type MicroSBOMShape = {
+/** FactsSBOM's sorts, walks and domain, as its queries read them. */
+export type FactsSBOMShape = {
   readonly sorts: ${sortNames.join(' | ')}
   readonly walks: { ${walks.map(({ walk, from }) => `readonly ${key(walk)}: ${from}`).join('; ')} }
   readonly walk: ${quoted(text(domain.get('walk'), 'domain.walk'))}
   readonly sources: readonly [${sourceVariables.join(', ')}]
 }
 
-/** A \`match\`'s patterns over MicroSBOM's predicates, walks and closures. */
-export class MicroSBOMScope extends FactScope {
+/** A \`match\`'s patterns over FactsSBOM's predicates, walks and closures. */
+export class FactsSBOMScope extends FactScope {
   readonly walk = {
 ${walkMembers.join('\n')}
   }
@@ -680,37 +680,37 @@ ${nested(tree(read.predicates.filter(closes)), '      ', closureLeaf)}
     }
   }
 
-${body(tree(read.predicates), scopeLeaf('MICRO_SBOM_DECLARATIONS'))}
+${body(tree(read.predicates), scopeLeaf('FACTS_SBOM_DECLARATIONS'))}
 }
 
-/** Statements of MicroSBOM's stated predicates with values, each of its own subject. */
-export class MicroSBOMStatements {
-  readonly #state: MicroSBOMState
+/** Statements of FactsSBOM's stated predicates with values, each of its own subject. */
+export class FactsSBOMStatements {
+  readonly #state: FactsSBOMState
 
-  constructor(state: MicroSBOMState) {
+  constructor(state: FactsSBOMState) {
     this.#state = state
   }
 
-  protected stated(name: string, subject: MicroSBOMSubject, values: readonly unknown[]): void {
+  protected stated(name: string, subject: FactsSBOMSubject, values: readonly unknown[]): void {
     this.#state(name, subject, values)
   }
 
-${body(tree(stating), statementLeaf('MICRO_SBOM_DECLARATIONS', 'MicroSBOMHandleFor'))}
+${body(tree(stating), statementLeaf('FACTS_SBOM_DECLARATIONS', 'FactsSBOMHandleFor'))}
 }
 
-export type MicroSBOMQueries<Scope extends MicroSBOMScope = MicroSBOMScope> = FactQueries<MicroSBOMShape, Scope>
+export type FactsSBOMQueries<Scope extends FactsSBOMScope = FactsSBOMScope> = FactQueries<FactsSBOMShape, Scope>
 
 /** Queries whose patterns \`scope\` makes. */
-export function microSBOMQueriesOf<Scope extends MicroSBOMScope>(scope: (recording: boolean) => Scope): MicroSBOMQueries<Scope> {
-  return new FactQueries<MicroSBOMShape, Scope>(scope, ($) => $.${key(sources.name)}(), [${sources.columns.map((column) => quoted(`?${column.role}`)).join(', ')}])
+export function factsSBOMQueriesOf<Scope extends FactsSBOMScope>(scope: (recording: boolean) => Scope): FactsSBOMQueries<Scope> {
+  return new FactQueries<FactsSBOMShape, Scope>(scope, ($) => $.${key(sources.name)}(), [${sources.columns.map((column) => quoted(`?${column.role}`)).join(', ')}])
 }
 
-export function microSBOMQueries(): MicroSBOMQueries {
-  return microSBOMQueriesOf((recording) => new MicroSBOMScope(recording))
+export function factsSBOMQueries(): FactsSBOMQueries {
+  return factsSBOMQueriesOf((recording) => new FactsSBOMScope(recording))
 }
 
-export function microSBOMBuilder(): MicroSBOMBuilder<MicroSBOMStatements> {
-  return new MicroSBOMBuilder(MICRO_SBOM_DECLARATIONS, {}, (state) => new MicroSBOMStatements(state))
+export function factsSBOMBuilder(): FactsSBOMBuilder<FactsSBOMStatements> {
+  return new FactsSBOMBuilder(FACTS_SBOM_DECLARATIONS, {}, (state) => new FactsSBOMStatements(state))
 }
 `
 }

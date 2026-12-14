@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
-import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
+import { FACTS_SBOM_SPEC } from '../../src/format/document.js'
 import { Q } from '../../src/query/graph-query.js'
 import { ATLAS, atlas } from '../helpers/test-atlas-docs.js'
-import { FAILUREACCESS, dependenciesOf, microSBOMSpecWithout } from '../helpers/test-domain.js'
+import { FAILUREACCESS, dependenciesOf, factsSBOMSpecWithout } from '../helpers/test-domain.js'
 import { referencePaths } from '../helpers/test-paths-reference.js'
 import { queryEngine, refusal, subjectPaths, valueOf } from '../helpers/test-query.js'
 import { randomModules } from '../helpers/test-utils.js'
@@ -14,7 +14,7 @@ import type { GraphIntroduced } from '../../src/query/graph-query.js'
 
 describe('introducedBy', () => {
   it('gives §10 the direct dependencies that bring a package in', async () => {
-    const engine = queryEngine(MICRO_SBOM_SPEC, JSON.parse(RECORD_EXAMPLE))
+    const engine = queryEngine(FACTS_SBOM_SPEC, JSON.parse(RECORD_EXAMPLE))
     const packages = Q.nodes('package', 'id', FAILUREACCESS)
     const found = await valueOf(engine, Q.introducedBy('use', packages), 'subjects')
     expect(await subjectPaths(found.value)).toEqual([
@@ -27,15 +27,15 @@ describe('introducedBy', () => {
     const doc = JSON.parse(RECORD_EXAMPLE)
     const packages = Q.nodes('package', 'id', FAILUREACCESS)
     const paths = Q.paths('group', Q.nodes('dependencyGroup'), packages.listers('subject', 'dependency'))
-    const warm = queryEngine(MICRO_SBOM_SPEC, doc)
+    const warm = queryEngine(FACTS_SBOM_SPEC, doc)
     await valueOf(warm, Q.introducedBy('use', packages), 'subjects')
-    const fresh = queryEngine(MICRO_SBOM_SPEC, doc)
+    const fresh = queryEngine(FACTS_SBOM_SPEC, doc)
     expect((await valueOf(warm, paths.count(), 'count')).value).toEqual((await valueOf(fresh, paths.count(), 'count')).value)
     expect((await valueOf(warm, paths.graph(), 'graph')).value).toEqual((await valueOf(fresh, paths.graph(), 'graph')).value)
   })
 
   it('refuses a spec with no domain and packages of another kind', async () => {
-    const engine = queryEngine(MICRO_SBOM_SPEC, JSON.parse(RECORD_EXAMPLE))
+    const engine = queryEngine(FACTS_SBOM_SPEC, JSON.parse(RECORD_EXAMPLE))
     expect(refusal(() => engine.compile(Q.introducedBy('use', Q.nodes('package'))))).toBeUndefined()
     expect(refusal(() => queryEngine(ATLAS, atlas()).compile(Q.introducedBy('leg', Q.nodes('place'))))).toBe('spec')
     expect(refusal(() => engine.compile(Q.introducedBy('use', Q.nodes('member'))))).toBe('sort')
@@ -44,8 +44,8 @@ describe('introducedBy', () => {
 
   it('refuses a domain that binds no uses, which why and dependents do not read', async () => {
     const doc = JSON.parse(RECORD_EXAMPLE)
-    const bare = queryEngine(microSBOMSpecWithout('uses'), doc)
-    const full = queryEngine(MICRO_SBOM_SPEC, doc)
+    const bare = queryEngine(factsSBOMSpecWithout('uses'), doc)
+    const full = queryEngine(FACTS_SBOM_SPEC, doc)
     expect(refusal(() => bare.compile(Q.introducedBy('use', Q.nodes('package'))))).toBe('spec')
     const packages = Q.nodes('package', 'id', FAILUREACCESS)
     const why = Q.why(packages, 3, { total: true })
@@ -60,7 +60,7 @@ describe('introducedBy, against brute force', () => {
 
   it.each(seeds)('finds the uses that bring a third of the packages in, modules %i', async seed => {
     const doc = withUnresolved(randomModules(seed))
-    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+    const engine = queryEngine(FACTS_SBOM_SPEC, doc)
     const walk = groupWalk(doc)
     const dependencies = [...dependenciesOf(doc)].filter(([pkg]) => pkg % 3 === seed % 3)
     const ids = dependencies.map(([pkg]) => String(fieldsAt(doc, pkg)['id']))
@@ -84,7 +84,7 @@ describe('introducedBy, against brute force', () => {
 describe('introducedBy by package', () => {
   it.each([1, 2, 3, 4, 5, 6])('answers each package as introducedBy of it alone, modules %i', async seed => {
     const doc = withUnresolved(randomModules(seed))
-    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+    const engine = queryEngine(FACTS_SBOM_SPEC, doc)
     const packages = [...dependenciesOf(doc)].map(([pkg]) => pkg).sort((a, b) => a - b)
     const found = await valueOf(engine, Q.introducedByPackage(Q.nodes('package')), 'introducedBy')
     const expected: GraphIntroduced[] = []

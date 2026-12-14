@@ -4,7 +4,7 @@ import { spdxRun } from './spdx-equivalence.js'
 import { SPDX_PACKAGE_VALUE_MEMBERS, spdxPackageOverlay } from './spdx-overlays.js'
 
 import type { SingleMemberDocumentRoot } from '../lockfile/lockfile.js'
-import type { MicroSBOMOverlays } from '../overlay/overlay.js'
+import type { FactsSBOMOverlays } from '../overlay/overlay.js'
 import type { SPDXDocument } from './spdx-document.js'
 import type { SPDXOverlayValues } from './spdx-overlays.js'
 
@@ -27,7 +27,7 @@ export function spdxDocumentRoot(namespace: string): SingleMemberDocumentRoot {
 }
 
 export async function addSPDX<Values extends SPDXOverlayValues>(
-  overlays: MicroSBOMOverlays<string, Values>,
+  overlays: FactsSBOMOverlays<string, Values>,
   json: unknown,
   options: SPDXReadOptions = {},
 ): Promise<number> {
@@ -36,7 +36,7 @@ export async function addSPDX<Values extends SPDXOverlayValues>(
 }
 
 async function read<Values extends SPDXOverlayValues>(
-  overlays: MicroSBOMOverlays<string, Values>,
+  overlays: FactsSBOMOverlays<string, Values>,
   doc: SPDXDocument,
   run: string,
   options: SPDXReadOptions,

@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  macrographText,
-  microSBOMMacrograph,
-} from '@socketsecurity/micrograph/macrograph'
-import { MICRO_SBOM_SPEC } from '@socketsecurity/micrograph/document'
-import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
-import { exportMicroSBOM } from '@socketsecurity/micrograph/micro-sbom-export'
-import { importMicroSBOM } from '@socketsecurity/micrograph/micro-sbom-import'
-import { validateMicroSBOM } from '@socketsecurity/micrograph/validate'
+  readableText,
+  factsSBOMReadable,
+} from '@socketsecurity/facts/readable'
+import { FACTS_SBOM_SPEC } from '@socketsecurity/facts/document'
+import { FactsSBOMOverlays } from '@socketsecurity/facts/overlay'
+import { exportFactsSBOM } from '@socketsecurity/facts/facts-sbom-export'
+import { importFactsSBOM } from '@socketsecurity/facts/facts-sbom-import'
+import { validateFactsSBOM } from '@socketsecurity/facts/validate'
 
 import { build as composition } from './composition/build.js'
 import { build as cycle } from './cycle/build.js'
@@ -19,8 +19,8 @@ import { build as singleProject } from './single-project/build.js'
 import { build as workspaceModules } from './workspace-modules/build.js'
 
 // One record per line, so a record's index is its line number less its block's first.
-async function micrographText<P, Values>(
-  overlays: MicroSBOMOverlays<P, Values>,
+async function textOf<P, Values>(
+  overlays: FactsSBOMOverlays<P, Values>,
 ): Promise<string> {
   const doc = await overlays.document()
   const blocks: string[] = []
@@ -31,8 +31,8 @@ async function micrographText<P, Values>(
     }
   }
   const header = [
-    `  "spec": ${JSON.stringify(MICRO_SBOM_SPEC.name)}`,
-    `  "version": ${MICRO_SBOM_SPEC.version}`,
+    `  "spec": ${JSON.stringify(FACTS_SBOM_SPEC.name)}`,
+    `  "version": ${FACTS_SBOM_SPEC.version}`,
   ]
   return `{\n${[...header, ...blocks].join(',\n')}\n}\n`
 }
@@ -40,32 +40,32 @@ async function micrographText<P, Values>(
 // `pnpm run examples` rewrites the files.
 async function matches<Values>(
   name: string,
-  overlays: MicroSBOMOverlays<string, Values>,
+  overlays: FactsSBOMOverlays<string, Values>,
 ): Promise<void> {
-  const micrograph = await micrographText(overlays)
-  const macrograph = macrographText(await microSBOMMacrograph(overlays))
-  await expect(micrograph).toMatchFileSnapshot(`./${name}/micrograph.json`)
-  await expect(macrograph).toMatchFileSnapshot(`./${name}/macrograph.json`)
+  const text = await textOf(overlays)
+  const readable = readableText(await factsSBOMReadable(overlays))
+  await expect(text).toMatchFileSnapshot(`./${name}/document.json`)
+  await expect(readable).toMatchFileSnapshot(`./${name}/readable.json`)
   const streamed: string[] = []
-  const chunks = exportMicroSBOM(overlays, { encoding: 'macrograph', size: 5 })
+  const chunks = exportFactsSBOM(overlays, { encoding: 'readable', size: 5 })
   for await (const chunk of chunks) {
     streamed.push(chunk)
   }
-  expect(streamed.join('')).toBe(macrograph)
-  expect(await validateMicroSBOM(micrograph, overlays.registry)).toEqual([])
-  const loaded = await MicroSBOMOverlays.load(
-    micrograph,
+  expect(streamed.join('')).toBe(readable)
+  expect(await validateFactsSBOM(text, overlays.registry)).toEqual([])
+  const loaded = await FactsSBOMOverlays.load(
+    text,
     (id: string) => id,
     overlays.registry,
   )
-  expect(macrographText(await microSBOMMacrograph(loaded))).toBe(macrograph)
-  const imported = await importMicroSBOM(macrograph, (id: string) => id, overlays.registry)
-  expect(await micrographText(imported)).toBe(micrograph)
+  expect(readableText(await factsSBOMReadable(loaded))).toBe(readable)
+  const imported = await importFactsSBOM(readable, (id: string) => id, overlays.registry)
+  expect(await textOf(imported)).toBe(text)
 }
 
 function example<Values>(
   name: string,
-  build: () => Promise<MicroSBOMOverlays<string, Values>>,
+  build: () => Promise<FactsSBOMOverlays<string, Values>>,
 ): void {
   it(name, async () => {
     await matches(name, await build())

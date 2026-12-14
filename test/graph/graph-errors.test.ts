@@ -25,7 +25,7 @@ describe('engine errors', () => {
   })
 
   it('keeps an error the engine did not throw', () => {
-    const missing = thrownBy(() => loadGraphQueryNative('/no/such/micrograph-native.node'))
+    const missing = thrownBy(() => loadGraphQueryNative('/no/such/facts-native.node'))
     expect(missing).toMatchObject({ code: 'MODULE_NOT_FOUND' })
     expect(engineError(missing, refuse)).toBe(missing)
     const host = new Error('record:W1\nfrom the host')

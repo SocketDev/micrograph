@@ -7,7 +7,7 @@ import type {
   GraphQueryPlan,
   GraphQueryResult,
   GraphQueryStats,
-} from '@socketsecurity/micrograph/graph-query'
+} from '@socketsecurity/facts/graph-query'
 
 export type TileLimits = { readonly budget: number; readonly timeLimitMs: number; readonly memoryLimit: number }
 

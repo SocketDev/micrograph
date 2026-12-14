@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 import { GRAPH_MAX_DEPTH } from '../../src/util/i-json.js'
-import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
+import { FACTS_SBOM_SPEC, isObject } from '../../src/format/document.js'
 import { loadGraphQueryNative } from '../../src/engine/engine-load.js'
 import { GRAPH_QUERY_NATIVE_VERSION } from '../../src/query/graph-query-native.js'
 import { GRAPH_QUERY_RULES, Q, V } from '../../src/query/graph-query.js'
@@ -33,7 +33,7 @@ it('names the rules its query errors break', () => {
 
 it('refuses a module that is not the native build', () => {
   expect(() => loadGraphQueryNative(fileURLToPath(new URL('../../package.json', import.meta.url)))).toThrow(
-    'is no micro-sbom native build',
+    'is no facts-sbom native build',
   )
 })
 
@@ -88,11 +88,11 @@ describe('runs within limits', () => {
   it.each([3, 8, 12])('stop at each limit and answer alike past every one, seed %i', async seed => {
     const doc = randomModules(seed, 3)
     for (const query of queries) {
-      const fresh = queryEngine(MICRO_SBOM_SPEC, doc)
+      const fresh = queryEngine(FACTS_SBOM_SPEC, doc)
       const full = await fresh.run(fresh.compile(query))
       const expected = await listedResult(full)
       const run = async (options: { budget?: number; memoryLimit?: number }) => {
-        const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+        const engine = queryEngine(FACTS_SBOM_SPEC, doc)
         return engine.run(engine.compile(query), options)
       }
       const name = JSON.stringify(query.node)
@@ -122,7 +122,7 @@ describe('runs within limits', () => {
     for (const cacheLimit of [undefined, 0]) {
       for (const query of queries) {
         const name = JSON.stringify(query.node)
-        const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+        const engine = queryEngine(FACTS_SBOM_SPEC, doc)
         if (cacheLimit !== undefined) {
           engine.setCacheLimit(cacheLimit)
         }
@@ -451,7 +451,7 @@ describe('runs over a host', () => {
   })
 })
 
-describe('A MicroSBOM opened natively', () => {
+describe('A FactsSBOM opened natively', () => {
   it.each<[{ readonly type: string; readonly [member: string]: unknown }, string]>([
     [{ type: 'dependency', package: 0, member: 3 }, 'names exactly one of member and package'],
     [{ type: 'dependency', package: 0, incomplete: true }, 'is incomplete only when unresolved too'],
@@ -470,7 +470,7 @@ describe('A MicroSBOM opened natively', () => {
       { type: 'producer', tool: 't', workspaces: [4] },
     ]
     doc[record.type === 'dependency' ? 1 : 2] = record
-    expect(() => queryEngine(MICRO_SBOM_SPEC, doc)).toThrow(
+    expect(() => queryEngine(FACTS_SBOM_SPEC, doc)).toThrow(
       expect.objectContaining({ rule: 'W2', message: `W2: ${record.type} 0 ${failure}` }),
     )
   })

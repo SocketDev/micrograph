@@ -1,21 +1,21 @@
-import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
-import { exportMicroSBOM } from '../../src/format/micro-sbom-export.js'
+import { FACTS_SBOM_SPEC, isObject } from '../../src/format/document.js'
+import { exportFactsSBOM } from '../../src/format/facts-sbom-export.js'
 import {
-  MicroSBOMOverlays,
-  composeMicroSBOMOverlays,
+  FactsSBOMOverlays,
+  composeFactsSBOMOverlays,
 } from '../../src/overlay/overlay.js'
-import { MICRO_SBOM_OVERLAY_DECLARATIONS, defineGraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
+import { FACTS_SBOM_OVERLAY_DECLARATIONS, defineGraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
 import {
   forEachGraphSubject,
   storeSubjectGraph,
 } from '../../src/overlay/subject-index.js'
 import { randomDocuments } from './test-export-reference.js'
 import { below, random } from './test-scenarios.js'
-import { identity, microSBOMOf } from './test-utils.js'
+import { identity, factsSBOMOf } from './test-utils.js'
 import { withUnresolved } from './test-walk-reference.js'
 
-import type { MicroSBOMExportOptions } from '../../src/format/micro-sbom-export.js'
-import type { GraphOverlayValues, MicroSBOMSubjectKind } from '../../src/overlay/overlay-registry.js'
+import type { FactsSBOMExportOptions } from '../../src/format/facts-sbom-export.js'
+import type { GraphOverlayValues, FactsSBOMSubjectKind } from '../../src/overlay/overlay-registry.js'
 import type { Random } from './test-scenarios.js'
 import type { JsonValue } from '../../src/util/canonical-json.js'
 
@@ -30,10 +30,10 @@ const KINDS = [
   'memberDependency',
   'package',
   'producerPackage',
-] as const satisfies readonly MicroSBOMSubjectKind[]
+] as const satisfies readonly FactsSBOMSubjectKind[]
 
 export const GENERATED_REGISTRY = defineGraphOverlayRegistry({
-  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
+  ...FACTS_SBOM_OVERLAY_DECLARATIONS,
   'test.note': { shared: true, value: { type: 'json' } },
   'test.producer': { subject: 'producer', repeatable: false, value: { type: 'json' } },
   'test.workspace': { subject: 'workspace', repeatable: false, value: { type: 'json' } },
@@ -81,14 +81,14 @@ function note(next: Random): Note {
 export async function withValues(
   doc: unknown,
   seed: number,
-): Promise<MicroSBOMOverlays<string, GeneratedValues>> {
-  const overlays = await MicroSBOMOverlays.load(JSON.stringify(microSBOMOf(doc)), identity, GENERATED_REGISTRY)
+): Promise<FactsSBOMOverlays<string, GeneratedValues>> {
+  const overlays = await FactsSBOMOverlays.load(JSON.stringify(factsSBOMOf(doc)), identity, GENERATED_REGISTRY)
   const { store } = overlays
   const numbering = await store.numbering()
   const graph = storeSubjectGraph(store, numbering)
   const next = random(seed)
   for (const kind of KINDS) {
-    await forEachGraphSubject(MICRO_SBOM_SPEC, graph, kind, path => {
+    await forEachGraphSubject(FACTS_SBOM_SPEC, graph, kind, path => {
       if (below(next, 3)) {
         return
       }
@@ -97,7 +97,7 @@ export async function withValues(
     })
   }
   // Lists long enough to chunk, of shared values and of plain ones.
-  await forEachGraphSubject(MICRO_SBOM_SPEC, graph, 'producerPackage', path => {
+  await forEachGraphSubject(FACTS_SBOM_SPEC, graph, 'producerPackage', path => {
     if (below(next, 2)) {
       return
     }
@@ -136,13 +136,13 @@ export function generatedDocuments(count: number): Promise<unknown[][]> {
 export async function twoProducers(
   doc: readonly unknown[],
   seed: number,
-): Promise<MicroSBOMOverlays<string, GeneratedValues>> {
+): Promise<FactsSBOMOverlays<string, GeneratedValues>> {
   const other = doc.map(record =>
     isObject(record) && record['type'] === 'producer'
       ? { ...record, tool: 'other' }
       : record,
   )
-  return composeMicroSBOMOverlays(
+  return composeFactsSBOMOverlays(
     GENERATED_REGISTRY,
     identity,
     [await withValues(doc, seed), await withValues(other, seed + 1)],
@@ -150,11 +150,11 @@ export async function twoProducers(
 }
 
 export async function exportedText<P, Values>(
-  overlays: MicroSBOMOverlays<P, Values>,
-  options: MicroSBOMExportOptions,
+  overlays: FactsSBOMOverlays<P, Values>,
+  options: FactsSBOMExportOptions,
 ): Promise<string> {
   const chunks: string[] = []
-  for await (const chunk of exportMicroSBOM(overlays, options)) {
+  for await (const chunk of exportFactsSBOM(overlays, options)) {
     chunks.push(chunk)
   }
   return chunks.join('')

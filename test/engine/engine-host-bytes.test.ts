@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { engine } from '../../src/engine/engine.js'
-import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
-import { MICRO_SBOM_BUILT_INS } from '../../src/format/micro-sbom-built-ins.js'
+import { FACTS_SBOM_SPEC } from '../../src/format/document.js'
+import { FACTS_SBOM_BUILT_INS } from '../../src/format/facts-sbom-built-ins.js'
 import { nativeOverlayRegistries } from '../../src/overlay/document-overlays.js'
 import { graphDeclarationRecords } from '../../src/overlay/overlay-declarations.js'
 import { Q } from '../../src/query/graph-query.js'
@@ -10,11 +10,11 @@ import { lockfileDeclaredOf } from '../helpers/test-lockfile.js'
 import { documentText } from '../helpers/test-query.js'
 import { identity } from '../helpers/test-utils.js'
 
-import { MicroSBOMStore } from '../../src/store/store.js'
+import { FactsSBOMStore } from '../../src/store/store.js'
 
 const native = engine()
-const spec = MICRO_SBOM_SPEC.native
-const registries = () => nativeOverlayRegistries(MICRO_SBOM_SPEC, CORPUS_REGISTRIES['micro-sbom'], MICRO_SBOM_BUILT_INS)
+const spec = FACTS_SBOM_SPEC.native
+const registries = () => nativeOverlayRegistries(FACTS_SBOM_SPEC, CORPUS_REGISTRIES['facts-sbom'], FACTS_SBOM_BUILT_INS)
 const text = compactDocument(readCorpus('documents/spec-example.json'))
 
 // Leading whitespace keeps the engine reading long after the call returns.
@@ -44,9 +44,9 @@ async function queuedBehindLongCall<T>(read: () => Promise<T>, overwrite: () => 
   }
 }
 
-let store: MicroSBOMStore<string>
+let store: FactsSBOMStore<string>
 beforeAll(async () => {
-  ;({ store } = await MicroSBOMStore.load(padded().bytes, identity))
+  ;({ store } = await FactsSBOMStore.load(padded().bytes, identity))
 })
 
 const reads: [string, (bytes: Uint8Array) => Promise<unknown>][] = [
@@ -88,7 +88,7 @@ describe('a host buffer', () => {
   })
 
   it('is read by overlayValues as given, though the host detaches and overwrites it', async () => {
-    const declarations = graphDeclarationRecords(MICRO_SBOM_SPEC, [
+    const declarations = graphDeclarationRecords(FACTS_SBOM_SPEC, [
       ['x', { subject: 'package', repeatable: false, value: { type: 'natural' } }],
     ])
     const counts = JSON.stringify(Q.countBy(Q.subjects('package'), 'x').node)

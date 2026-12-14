@@ -1,13 +1,13 @@
 // Generated from test/helpers/example-facts.json; regenerate it rather than edit it.
-import { MicroSBOMBuilder } from '@socketsecurity/micrograph/fact-builder'
+import { FactsSBOMBuilder } from '@socketsecurity/facts/fact-builder'
 import {
-  MICRO_SBOM_DECLARATIONS,
-  MicroSBOMScope,
-  MicroSBOMStatements,
-  microSBOMQueriesOf,
-} from '@socketsecurity/micrograph/micro-sbom-facts'
+  FACTS_SBOM_DECLARATIONS,
+  FactsSBOMScope,
+  FactsSBOMStatements,
+  factsSBOMQueriesOf,
+} from '@socketsecurity/facts/facts-sbom-facts'
 
-import type { MicroSBOMDeclarations, MicroSBOMSubjectFor } from '@socketsecurity/micrograph/fact-builder'
+import type { FactsSBOMDeclarations, FactsSBOMSubjectFor } from '@socketsecurity/facts/fact-builder'
 import type {
   FactBoundSort,
   FactClosureOptions,
@@ -19,8 +19,8 @@ import type {
   FactValueSlot,
   FactVar,
   FactWordSlot,
-} from '@socketsecurity/micrograph/fact-query'
-import type { MicroSBOMQueries } from '@socketsecurity/micrograph/micro-sbom-facts'
+} from '@socketsecurity/facts/fact-query'
+import type { FactsSBOMQueries } from '@socketsecurity/facts/facts-sbom-facts'
 
 export const DECLARATIONS = {
   "example.scope": {"context":["workspace","word","group","dependency"],"value":{"type":"enum","values":["runtime","test"]}},
@@ -45,10 +45,10 @@ export const DECLARATIONS = {
   "example.count": {"context":["word"],"value":{"type":"natural"}},
   "advisory": {"value":{"type":"object","properties":{"id":{"type":"string"},"severity":{"type":"enum","values":["high","low"]}},"required":["id"]}},
   "example.advisory": {"context":["word"],"value":{"type":"ref","name":"advisory","value":{"type":"object","properties":{"id":{"type":"string"},"severity":{"type":"enum","values":["high","low"]}},"required":["id"]}}},
-} as const satisfies MicroSBOMDeclarations
+} as const satisfies FactsSBOMDeclarations
 
-/** A `match`'s patterns over MicroSBOM's predicates and these. */
-export class Scope extends MicroSBOMScope {
+/** A `match`'s patterns over FactsSBOM's predicates and these. */
+export class Scope extends FactsSBOMScope {
   override get closure() {
     return {
       ...super.closure,
@@ -130,39 +130,39 @@ export class Scope extends MicroSBOMScope {
   }
 }
 
-/** Statements of MicroSBOM's predicates and these. */
-export class Statements extends MicroSBOMStatements {
+/** Statements of FactsSBOM's predicates and these. */
+export class Statements extends FactsSBOMStatements {
   readonly example = {
-    scope: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.scope']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.scope', 0>): void => this.stated('example.scope', subject, [value]),
-    registry: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.registry']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.registry', 0>): void => this.stated('example.registry', subject, [value]),
-    hidden: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.hidden']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.hidden', 0>): void => this.stated('example.hidden', subject, [value]),
-    pair: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.pair']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.pair', 0>, value2: FactDeclaredValue<typeof DECLARATIONS, 'example.pair', 1>): void => this.stated('example.pair', subject, [value, value2]),
-    node: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.node']['context']>): void => this.stated('example.node', subject, []),
-    uses: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.uses']['context']>): void => this.stated('example.uses', subject, []),
+    scope: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.scope']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.scope', 0>): void => this.stated('example.scope', subject, [value]),
+    registry: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.registry']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.registry', 0>): void => this.stated('example.registry', subject, [value]),
+    hidden: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.hidden']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.hidden', 0>): void => this.stated('example.hidden', subject, [value]),
+    pair: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.pair']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.pair', 0>, value2: FactDeclaredValue<typeof DECLARATIONS, 'example.pair', 1>): void => this.stated('example.pair', subject, [value, value2]),
+    node: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.node']['context']>): void => this.stated('example.node', subject, []),
+    uses: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.uses']['context']>): void => this.stated('example.uses', subject, []),
     unions: {
-      wordOrDependency: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.unions.wordOrDependency']['context']>): void => this.stated('example.unions.wordOrDependency', subject, []),
-      wordOrGroup: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.unions.wordOrGroup']['context']>): void => this.stated('example.unions.wordOrGroup', subject, []),
-      dependencyOrGroup: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.unions.dependencyOrGroup']['context']>): void => this.stated('example.unions.dependencyOrGroup', subject, []),
-      wordOrDependencyOrGroup: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.unions.wordOrDependencyOrGroup']['context']>): void => this.stated('example.unions.wordOrDependencyOrGroup', subject, []),
-      wordOrWorkspace: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.unions.wordOrWorkspace']['context']>): void => this.stated('example.unions.wordOrWorkspace', subject, []),
-      dependencyOrWorkspace: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.unions.dependencyOrWorkspace']['context']>): void => this.stated('example.unions.dependencyOrWorkspace', subject, []),
-      wordOrDependencyOrWorkspace: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.unions.wordOrDependencyOrWorkspace']['context']>): void => this.stated('example.unions.wordOrDependencyOrWorkspace', subject, []),
-      groupOrWorkspace: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.unions.groupOrWorkspace']['context']>): void => this.stated('example.unions.groupOrWorkspace', subject, []),
-      wordOrGroupOrWorkspace: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.unions.wordOrGroupOrWorkspace']['context']>): void => this.stated('example.unions.wordOrGroupOrWorkspace', subject, []),
-      dependencyOrGroupOrWorkspace: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.unions.dependencyOrGroupOrWorkspace']['context']>): void => this.stated('example.unions.dependencyOrGroupOrWorkspace', subject, []),
-      wordOrDependencyOrGroupOrWorkspace: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.unions.wordOrDependencyOrGroupOrWorkspace']['context']>): void => this.stated('example.unions.wordOrDependencyOrGroupOrWorkspace', subject, []),
+      wordOrDependency: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.unions.wordOrDependency']['context']>): void => this.stated('example.unions.wordOrDependency', subject, []),
+      wordOrGroup: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.unions.wordOrGroup']['context']>): void => this.stated('example.unions.wordOrGroup', subject, []),
+      dependencyOrGroup: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.unions.dependencyOrGroup']['context']>): void => this.stated('example.unions.dependencyOrGroup', subject, []),
+      wordOrDependencyOrGroup: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.unions.wordOrDependencyOrGroup']['context']>): void => this.stated('example.unions.wordOrDependencyOrGroup', subject, []),
+      wordOrWorkspace: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.unions.wordOrWorkspace']['context']>): void => this.stated('example.unions.wordOrWorkspace', subject, []),
+      dependencyOrWorkspace: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.unions.dependencyOrWorkspace']['context']>): void => this.stated('example.unions.dependencyOrWorkspace', subject, []),
+      wordOrDependencyOrWorkspace: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.unions.wordOrDependencyOrWorkspace']['context']>): void => this.stated('example.unions.wordOrDependencyOrWorkspace', subject, []),
+      groupOrWorkspace: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.unions.groupOrWorkspace']['context']>): void => this.stated('example.unions.groupOrWorkspace', subject, []),
+      wordOrGroupOrWorkspace: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.unions.wordOrGroupOrWorkspace']['context']>): void => this.stated('example.unions.wordOrGroupOrWorkspace', subject, []),
+      dependencyOrGroupOrWorkspace: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.unions.dependencyOrGroupOrWorkspace']['context']>): void => this.stated('example.unions.dependencyOrGroupOrWorkspace', subject, []),
+      wordOrDependencyOrGroupOrWorkspace: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.unions.wordOrDependencyOrGroupOrWorkspace']['context']>): void => this.stated('example.unions.wordOrDependencyOrGroupOrWorkspace', subject, []),
     },
-    link: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.link']['context']>): void => this.stated('example.link', subject, []),
-    tier: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.tier']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.tier', 0>): void => this.stated('example.tier', subject, [value]),
-    count: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.count']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.count', 0>): void => this.stated('example.count', subject, [value]),
-    advisory: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.advisory']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.advisory', 0>): void => this.stated('example.advisory', subject, [value]),
+    link: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.link']['context']>): void => this.stated('example.link', subject, []),
+    tier: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.tier']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.tier', 0>): void => this.stated('example.tier', subject, [value]),
+    count: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.count']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.count', 0>): void => this.stated('example.count', subject, [value]),
+    advisory: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.advisory']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.advisory', 0>): void => this.stated('example.advisory', subject, [value]),
   }
 }
 
-export function queries(): MicroSBOMQueries<Scope> {
-  return microSBOMQueriesOf((recording) => new Scope(recording))
+export function queries(): FactsSBOMQueries<Scope> {
+  return factsSBOMQueriesOf((recording) => new Scope(recording))
 }
 
-export function builder(): MicroSBOMBuilder<Statements> {
-  return new MicroSBOMBuilder(MICRO_SBOM_DECLARATIONS, DECLARATIONS, (state) => new Statements(state))
+export function builder(): FactsSBOMBuilder<Statements> {
+  return new FactsSBOMBuilder(FACTS_SBOM_DECLARATIONS, DECLARATIONS, (state) => new Statements(state))
 }

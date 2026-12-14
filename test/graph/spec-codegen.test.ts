@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
+import { FACTS_SBOM_SPEC } from '../../src/format/document.js'
 import { compileGraphSpec, compileOverlaySet } from '../../src/graph/graph-spec.js'
-import microSBOMOverlays from '../../src/overlay/micro-sbom-overlays.json' with { type: 'json' }
+import factsSBOMOverlays from '../../src/overlay/facts-sbom-overlays.json' with { type: 'json' }
 import socketOverlays from '../../src/socket/socket-overlays.json' with { type: 'json' }
 import cycloneDXOverlays from '../../src/cyclonedx/cyclonedx-overlays.json' with { type: 'json' }
 import spdxOverlays from '../../src/spdx/spdx-overlays.json' with { type: 'json' }
@@ -10,33 +10,33 @@ import { graphTypesSource, overlayTypesSource } from '../../src/graph/spec-codeg
 import atlasJson from '../helpers/test-atlas-spec.json' with { type: 'json' }
 import atlasOverlays from '../helpers/test-atlas-overlays.json' with { type: 'json' }
 
-const SUBJECTS = [...MICRO_SBOM_SPEC.subjects.keys()]
+const SUBJECTS = [...FACTS_SBOM_SPEC.subjects.keys()]
 
 // `pnpm run generate` rewrites the files.
 describe('the generated files', () => {
   it('have the graph spec’s types', async () => {
     await expect(
-      graphTypesSource(MICRO_SBOM_SPEC, 'micro-sbom-spec.json', {
-        prefix: 'MicroSBOM',
-        subjectKinds: 'MICRO_SBOM_SUBJECT_KINDS',
+      graphTypesSource(FACTS_SBOM_SPEC, 'facts-sbom-spec.json', {
+        prefix: 'FactsSBOM',
+        subjectKinds: 'FACTS_SBOM_SUBJECT_KINDS',
         folder: 'format',
       }),
-    ).toMatchFileSnapshot('../../src/format/micro-sbom.generated.ts')
+    ).toMatchFileSnapshot('../../src/format/facts-sbom.generated.ts')
   })
 
-  it('have MicroSBOM’s overlays', async () => {
+  it('have FactsSBOM’s overlays', async () => {
     await expect(
       overlayTypesSource(
-        compileOverlaySet(microSBOMOverlays, SUBJECTS),
-        'micro-sbom-overlays.json',
+        compileOverlaySet(factsSBOMOverlays, SUBJECTS),
+        'facts-sbom-overlays.json',
         {
-          prefix: 'MicroSBOM',
-          values: 'MicroSBOMOverlayValues',
-          declarations: 'MICRO_SBOM_OVERLAY_DECLARATIONS',
+          prefix: 'FactsSBOM',
+          values: 'FactsSBOMOverlayValues',
+          declarations: 'FACTS_SBOM_OVERLAY_DECLARATIONS',
           folder: 'overlay',
         },
       ),
-    ).toMatchFileSnapshot('../../src/overlay/micro-sbom-overlays.generated.ts')
+    ).toMatchFileSnapshot('../../src/overlay/facts-sbom-overlays.generated.ts')
   })
 
   it('have the overlays several hosts exchange', async () => {

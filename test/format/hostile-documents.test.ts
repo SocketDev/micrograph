@@ -3,18 +3,18 @@ import { describe, expect, it } from 'vitest'
 import { GRAPH_MAX_DEPTH } from '../../src/util/i-json.js'
 import { GraphTextError } from '../../src/graph/graph-errors.js'
 import { GRAPH_MAX_VALUE_DEPTH } from '../../src/overlay/overlay-records.js'
-import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
+import { FACTS_SBOM_SPEC, isObject } from '../../src/format/document.js'
 import {
-  MICRO_SBOM_OVERLAYS,
-  MICRO_SBOM_OVERLAY_DECLARATIONS,
+  FACTS_SBOM_OVERLAYS,
+  FACTS_SBOM_OVERLAY_DECLARATIONS,
   defineGraphOverlayRegistry,
 } from '../../src/overlay/overlay-registry.js'
 import { declaredIn } from '../helpers/test-declarations.js'
 import { HOST } from '../helpers/test-host.js'
 import { isolated } from '../helpers/test-isolation.js'
 import { laidOut, writtenText } from '../helpers/test-record-list.js'
-import { microSBOMOf } from '../helpers/test-utils.js'
-import { validateMicroSBOM } from '../../src/format/validate.js'
+import { factsSBOMOf } from '../helpers/test-utils.js'
+import { validateFactsSBOM } from '../../src/format/validate.js'
 
 import type { Isolated, Limits } from '../helpers/test-isolation.js'
 import type { ScenarioName } from '../helpers/test-scenarios.js'
@@ -170,11 +170,11 @@ function inserted(doc: Doc, at: number, record: Record<string, unknown>): Doc {
 }
 
 function laid(doc: readonly unknown[]): Record<string, unknown> {
-  return laidOut(MICRO_SBOM_SPEC, doc)
+  return laidOut(FACTS_SBOM_SPEC, doc)
 }
 
 function written(doc: readonly unknown[]): string {
-  return writtenText(MICRO_SBOM_SPEC, doc)
+  return writtenText(FACTS_SBOM_SPEC, doc)
 }
 
 // A document of these members, as JSON text.
@@ -423,7 +423,7 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
       { type: 'workspace', root: 7, members: [7, 5] },
       { type: 'producer', tool: 'example', workspaces: [8, 9] },
     ]
-    const problems = await validateMicroSBOM(JSON.stringify(microSBOMOf(doc)), MICRO_SBOM_OVERLAYS)
+    const problems = await validateFactsSBOM(JSON.stringify(factsSBOMOf(doc)), FACTS_SBOM_OVERLAYS)
     expect(problems.map(({ rule, block, at }) => ({ rule, block, at }))).toEqual([
       { rule: 'W3b', block: 'workspace', at: 1 },
     ])
@@ -440,7 +440,7 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
 
   it('reports W13 past a space record it cannot read', async ({ expect }) => {
     const doc = [...copiedTree(), items('definedAt//nothing', ['x'])]
-    const problems = await validateMicroSBOM(JSON.stringify(microSBOMOf(doc)), MICRO_SBOM_OVERLAYS)
+    const problems = await validateFactsSBOM(JSON.stringify(factsSBOMOf(doc)), FACTS_SBOM_OVERLAYS)
     expect(problems.map(({ rule }) => rule)).toEqual(['O1', 'W13'])
   })
 
@@ -479,8 +479,8 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
   it.for([
     ['a document that is a list', textOf([])],
     ['a document of no spec', textOf({ version: 1 })],
-    ['a document of an unknown version', textOf({ spec: 'micro-sbom', version: 2 })],
-    ['a document of a version given as text', textOf({ spec: 'micro-sbom', version: '1' })],
+    ['a document of an unknown version', textOf({ spec: 'facts-sbom', version: 2 })],
+    ['a document of a version given as text', textOf({ spec: 'facts-sbom', version: '1' })],
   ] as const)('refuses %s', async ([, doc], { expect }) => {
     const outcome = await run('validate', doc)
     expect(outcome).toMatchObject(returned({ rules: [expect.any(String)] }))
@@ -515,7 +515,7 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
     })
     const text = written(withRecords(...located({ values: [[0]], column: '000' })))
     expect(await run('validate', doc)).toMatchObject(rules())
-    expect(await run('compose', doc)).toMatchObject(threw('MicroSBOMRecordError', 'E8'))
+    expect(await run('compose', doc)).toMatchObject(threw('FactsSBOMRecordError', 'E8'))
     expect(await run('composeDropping', doc)).toMatchObject(
       returned({
         rules: [],
@@ -538,7 +538,7 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
       expect(await run('validate', doc)).toMatchObject(rules('E3'))
       for (const scenario of ['load', 'loadOverlays'] as const) {
         expect(await run(scenario, doc)).toMatchObject(
-          threw('MicroSBOMRecordError', 'E3'),
+          threw('FactsSBOMRecordError', 'E3'),
         )
       }
     },
@@ -796,7 +796,7 @@ describe.concurrent('overlay forms and items', { timeout: 60_000 }, () => {
         { type: 'overlay', name, scope: 'x', subjects: -1 },
       )
       expect(await run('validate', doc)).toMatchObject(rules())
-      expect(await run('compose', doc)).toMatchObject(threw('MicroSBOMRecordError', 'E8'))
+      expect(await run('compose', doc)).toMatchObject(threw('FactsSBOMRecordError', 'E8'))
       expect(await run('composeDropping', doc)).toMatchObject(
         returned({ rules: [], text: written(base()), dropped: [{ part: 'overlay', name }] }),
       )
@@ -1069,7 +1069,7 @@ describe.concurrent('random documents', { timeout: 120_000 }, () => {
 })
 
 describe('registries', () => {
-  const location = MICRO_SBOM_OVERLAY_DECLARATIONS.definedAt
+  const location = FACTS_SBOM_OVERLAY_DECLARATIONS.definedAt
 
   it('refuses a reference to a name that is no shared type', () => {
     expect(() =>
@@ -1098,12 +1098,12 @@ describe('registries', () => {
         items(`${name}//file`, ['manifest']),
       ]),
     ])
-    expect(await validateMicroSBOM(JSON.stringify(microSBOMOf(doc)), registry)).toEqual([])
+    expect(await validateFactsSBOM(JSON.stringify(factsSBOMOf(doc)), registry)).toEqual([])
     const refused = declaredIn(registry, [
       ...base(),
       { ...definedAt({ at: [0], entries: [['x']] }), name: '__proto__' },
     ])
-    expect(await validateMicroSBOM(JSON.stringify(microSBOMOf(refused)), registry)).toMatchObject([
+    expect(await validateFactsSBOM(JSON.stringify(factsSBOMOf(refused)), registry)).toMatchObject([
       { rule: 'O3' },
     ])
   })
@@ -1144,16 +1144,16 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
     ['a document that is a list', textOf([]), 'W0'],
     ['a document of no spec', textOf({ ...laid(base()), spec: undefined }), 'W0'],
     ['a document of another spec', textOf({ ...laid(base()), spec: 'example' }), 'W0'],
-    ['a document of the unreleased versioned spec', textOf({ spec: 'micro-sbom-v1' }), 'W0'],
-    ['a document that names its spec as a format', textOf({ format: 'micro-sbom', version: 1 }), 'W0'],
-    ['an unknown version', textOf({ spec: 'micro-sbom', version: 2 }), 'E5'],
-    ['a version that is no integer', textOf({ spec: 'micro-sbom', version: 1.5 }), 'E5'],
-    ['a version given as text', textOf({ spec: 'micro-sbom', version: '1' }), 'E5'],
-    ['a document of no version', textOf({ spec: 'micro-sbom' }), 'E5'],
+    ['a document of the unreleased versioned spec', textOf({ spec: 'facts-sbom-v1' }), 'W0'],
+    ['a document that names its spec as a format', textOf({ format: 'facts-sbom', version: 1 }), 'W0'],
+    ['an unknown version', textOf({ spec: 'facts-sbom', version: 2 }), 'E5'],
+    ['a version that is no integer', textOf({ spec: 'facts-sbom', version: 1.5 }), 'E5'],
+    ['a version given as text', textOf({ spec: 'facts-sbom', version: '1' }), 'E5'],
+    ['a document of no version', textOf({ spec: 'facts-sbom' }), 'E5'],
     ['a chunk block after the overlay block', chunkAfterScoped(), 'W11'],
   ] as const)('refuses %s with its rule', async ([, doc, rule], { expect }) => {
     expect(await run('loadOverlays', doc)).toMatchObject(
-      threw('MicroSBOMRecordError', rule),
+      threw('FactsSBOMRecordError', rule),
     )
   })
 
@@ -1164,7 +1164,7 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
       returned({ size: 10 }),
     )
     expect(await run('addDocument', changed(3, 'dependsOn', []))).toMatchObject(
-      threw('MicroSBOMRecordError', 'W5'),
+      threw('FactsSBOMRecordError', 'W5'),
     )
   })
 
@@ -1172,7 +1172,7 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
     expect,
   }) => {
     expect(await run('addDocument', twoMains())).toMatchObject(
-      threw('MicroSBOMRecordError', 'W3d'),
+      threw('FactsSBOMRecordError', 'W3d'),
     )
   })
 
@@ -1187,7 +1187,7 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
   }) => {
     for (const scenario of ['compose', 'addDocument'] as const) {
       expect(await run(scenario, W3B)).toMatchObject(
-        threw('MicroSBOMRecordError', 'W3b'),
+        threw('FactsSBOMRecordError', 'W3b'),
       )
     }
   })

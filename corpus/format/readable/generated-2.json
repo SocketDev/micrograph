@@ -1,0 +1,2325 @@
+{
+  "spec": "facts-sbom",
+  "encoding": "readable",
+  "version": 1,
+  "declarations": [
+    { "name": "test.note", "shared": true, "value": { "type": "json" } },
+    { "name": "test.group", "subject": "group", "value": { "type": "json" } },
+    {
+      "name": "test.member",
+      "subject": "member",
+      "repeatable": true,
+      "value": { "type": "json" }
+    },
+    {
+      "name": "test.memberDependency",
+      "subject": "memberDependency",
+      "value": { "type": "json" }
+    },
+    {
+      "name": "test.producer",
+      "subject": "producer",
+      "value": { "type": "json" }
+    },
+    {
+      "name": "test.producerPackage",
+      "subject": "producerPackage",
+      "value": { "type": "json" }
+    },
+    {
+      "name": "test.use",
+      "subject": "use",
+      "repeatable": true,
+      "value": { "type": "json" }
+    },
+    {
+      "name": "test.workspace",
+      "subject": "workspace",
+      "value": { "type": "json" }
+    },
+    {
+      "name": "test.lists",
+      "subject": "producerPackage",
+      "value": {
+        "properties": {
+          "lines": { "items": { "type": "natural" }, "type": "list" },
+          "notes": { "items": { "ref": "test.note" }, "type": "list" }
+        },
+        "type": "object"
+      },
+      "uses": [0]
+    }
+  ],
+  "producers": [
+    {
+      "tool": "t",
+      "workspaces": [
+        {
+          "root": "m0",
+          "members": [
+            {
+              "key": "m0",
+              "dependencyGroups": [
+                {
+                  "name": "main",
+                  "direct": [3, 4],
+                  "replacements": [{ "from": 1, "to": 3 }],
+                  "overlays": { "test": { "group": { "id": "n0" } } },
+                  "uses": [
+                    {
+                      "dependency": 0,
+                      "overlays": { "test": { "use": [{ "id": "n0" }] } }
+                    },
+                    {
+                      "dependency": 3,
+                      "overlays": { "test": { "use": [{ "id": "n2" }] } }
+                    },
+                    {
+                      "dependency": 4,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 2,
+                              "9": [
+                                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                                { "a": [], "b": 1 }
+                              ],
+                              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "test",
+                  "direct": [2, 0],
+                  "replacements": [{ "from": 1, "to": 3 }]
+                },
+                {
+                  "name": "build",
+                  "direct": [2, 4],
+                  "replacements": [{ "from": 1, "to": 3 }],
+                  "overlays": {
+                    "test": {
+                      "group": {
+                        "10": 0,
+                        "9": ["xxxxxxxxxxxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  },
+                  "uses": [
+                    {
+                      "dependency": 4,
+                      "overlays": { "test": { "use": [{ "id": "n0" }] } }
+                    }
+                  ]
+                }
+              ],
+              "overlays": {
+                "test": {
+                  "member": [
+                    {
+                      "10": 0,
+                      "9": [
+                        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                        { "a": [], "b": 1 }
+                      ],
+                      "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                    }
+                  ]
+                }
+              },
+              "dependencies": [
+                {
+                  "dependency": 0,
+                  "overlays": { "test": { "memberDependency": { "id": "n1" } } }
+                },
+                {
+                  "dependency": 3,
+                  "overlays": { "declarations": [{ "file": "m0" }] }
+                },
+                {
+                  "dependency": 10,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                },
+                {
+                  "dependency": 15,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 0,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "key": "m1",
+              "dependencyGroups": [
+                {
+                  "name": "main",
+                  "direct": [5, 1],
+                  "replacements": [
+                    { "from": 2, "to": 6 },
+                    { "from": 4, "to": 5 }
+                  ],
+                  "uses": [
+                    {
+                      "dependency": 6,
+                      "overlays": { "test": { "use": [{ "id": "n0" }] } }
+                    }
+                  ]
+                },
+                {
+                  "name": "test",
+                  "direct": [6, 1],
+                  "replacements": [{ "from": 2, "to": 6 }]
+                },
+                {
+                  "name": "build",
+                  "direct": [7, 8, 1],
+                  "uses": [
+                    {
+                      "dependency": 1,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 1,
+                              "9": ["xxxxxxxxx", { "a": [], "b": 1 }],
+                              "text": "xxxxxxxxx"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              ],
+              "overlays": {
+                "test": {
+                  "member": [
+                    {
+                      "10": 1,
+                      "9": ["xxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
+                      "text": "xxxxxxxxxxxxxxxx"
+                    }
+                  ]
+                }
+              },
+              "dependencies": [
+                {
+                  "dependency": 17,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 0,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "key": "m2",
+              "dependencyGroups": [
+                {
+                  "name": "main",
+                  "direct": [13],
+                  "overlays": {
+                    "test": {
+                      "group": {
+                        "10": 0,
+                        "9": ["xxxxxxxxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  },
+                  "uses": [
+                    {
+                      "dependency": 9,
+                      "overlays": { "test": { "use": [{ "id": "n2" }] } }
+                    },
+                    {
+                      "dependency": 10,
+                      "overlays": { "test": { "use": [{ "id": "n1" }] } }
+                    },
+                    {
+                      "dependency": 11,
+                      "overlays": { "test": { "use": [{ "id": "n0" }] } }
+                    },
+                    {
+                      "dependency": 12,
+                      "overlays": { "test": { "use": [{ "id": "n2" }] } }
+                    }
+                  ]
+                },
+                {
+                  "name": "test",
+                  "direct": [14],
+                  "overlays": { "test": { "group": { "id": "n2" } } }
+                }
+              ],
+              "dependencies": [
+                {
+                  "dependency": 9,
+                  "overlays": {
+                    "declarations": [{ "file": "m2" }],
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 15,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                }
+              ]
+            }
+          ],
+          "dependencies": [
+            { "member": "m1" },
+            {
+              "package": {
+                "id": "p0@1",
+                "overlays": {
+                  "test": {
+                    "lists": {
+                      "lines": [
+                        867323806509,
+                        725134436273,
+                        392675008857,
+                        354217172833,
+                        344851885689,
+                        554035312961,
+                        590889600338,
+                        778549637645,
+                        826225318014,
+                        818084480939,
+                        701076797442,
+                        967376987449,
+                        817390059353,
+                        63055227510,
+                        79895767383,
+                        161575898062,
+                        520435149548,
+                        712457342073,
+                        389343046117,
+                        596954126143,
+                        297522573731,
+                        275815765839,
+                        612522544572,
+                        819441727828,
+                        561404395848,
+                        709666371578,
+                        369094675173,
+                        976833520457,
+                        545331492787,
+                        762563605094,
+                        216067302739,
+                        404587148455,
+                        885264146374,
+                        50650835270,
+                        674125819001,
+                        278460417874,
+                        194952307501,
+                        576600194443,
+                        165390457026,
+                        616800550604,
+                        398204133613,
+                        118976806988,
+                        464735631830,
+                        113062316784,
+                        178692646091,
+                        467646908247,
+                        637380754807,
+                        126899809809,
+                        725636348826,
+                        871398582588,
+                        667376075871,
+                        463714678073,
+                        394824623828,
+                        280147897312,
+                        370513174217,
+                        459601914975,
+                        179134199162,
+                        84250634536,
+                        272456333274,
+                        809061851818,
+                        299513185862,
+                        813360224012,
+                        357735198922,
+                        604733665706,
+                        453325504204,
+                        868237510090,
+                        797383419703,
+                        145610374165,
+                        719796358374,
+                        411729407962,
+                        759553839918,
+                        705984011758,
+                        191853440133,
+                        503940432332,
+                        74556077364,
+                        871541602304,
+                        942809574771,
+                        481841448927,
+                        964438400231,
+                        229837043909,
+                        835207233903,
+                        984142102533,
+                        378810462309,
+                        668358981609,
+                        711946978233,
+                        609373233746,
+                        567232192493,
+                        967895176028,
+                        100736344698,
+                        461758447811,
+                        241332341218,
+                        659837402170,
+                        736991354031,
+                        607921511866,
+                        9756996296,
+                        111504014581,
+                        901911473367,
+                        880934242624,
+                        923162248218,
+                        611629254184,
+                        535545055754,
+                        410380186745,
+                        161464251112,
+                        337902075843,
+                        620783618651,
+                        521415107883,
+                        575065666576,
+                        24436902720,
+                        114293560618,
+                        628690696321,
+                        981450184481,
+                        873148547019,
+                        365051253000,
+                        445756054250,
+                        835649969987,
+                        427713348064,
+                        428368491586,
+                        826468566665,
+                        36741270218,
+                        349541413132,
+                        157610337017,
+                        613347846316,
+                        762011854676,
+                        71242512436,
+                        30741709051,
+                        918467320501,
+                        156962199602,
+                        291196742560,
+                        104488799581,
+                        660283477045,
+                        846808100119,
+                        395097131375,
+                        205550366546,
+                        697429144522,
+                        408730496652,
+                        71693209931,
+                        904281665105,
+                        921099625527,
+                        539062883704,
+                        824312327196,
+                        938011589227,
+                        846930148778,
+                        405234851641,
+                        865339403739,
+                        223699351074,
+                        918365683872,
+                        773297296836,
+                        617064963793,
+                        237167572136,
+                        267335143871,
+                        522594398586,
+                        841207015793,
+                        288052252959,
+                        922487679170,
+                        945184605428,
+                        273091649170,
+                        516355833737,
+                        406549109378,
+                        444370624376,
+                        89768464909,
+                        907102189492,
+                        439911533147,
+                        536347654182,
+                        202366102952,
+                        551692904904,
+                        630898402305,
+                        980721229687,
+                        655550308059,
+                        551803612615,
+                        268454484874,
+                        272616398287,
+                        477637020172,
+                        321205899352,
+                        468613568693,
+                        331020793411,
+                        400526006007,
+                        817306391894,
+                        368437693221,
+                        73217386147,
+                        941783638205,
+                        169572767335,
+                        118592234561,
+                        414084180956,
+                        662653476931,
+                        292413561837,
+                        93507358571,
+                        555825884686,
+                        499967136885,
+                        350679431576,
+                        153593150898,
+                        455619105836,
+                        370433789677,
+                        927387208910,
+                        600198978791,
+                        963608116842,
+                        835668558953,
+                        861162938643,
+                        272634152788,
+                        998667215462,
+                        500371298519,
+                        862753883469,
+                        158022651448,
+                        77608156949,
+                        184771385509,
+                        837984584970,
+                        385779702570,
+                        631756391609,
+                        914157054154,
+                        648037663893,
+                        559857834596,
+                        377797947730,
+                        917798064881,
+                        437039121286,
+                        517064941581,
+                        736565037164,
+                        778395792003,
+                        471889790380,
+                        789598455652,
+                        573504311032,
+                        357806617161,
+                        835828834446,
+                        958506045630,
+                        837783047929,
+                        795645946171,
+                        623649652814,
+                        597422685939,
+                        332160338060,
+                        172866113949,
+                        415298774838,
+                        85405810736,
+                        579911830136,
+                        819092985941,
+                        664266143925,
+                        136304585961,
+                        535019903909,
+                        210514381993,
+                        81163846887,
+                        958254892611,
+                        610221232287,
+                        131886005634,
+                        315105460584,
+                        111301560653,
+                        323200309881,
+                        658502102131,
+                        663718031719,
+                        40862139314,
+                        223128461511,
+                        51118391565,
+                        54200597805,
+                        935705453390,
+                        751353534869,
+                        62051946297,
+                        173071494093,
+                        812192249344,
+                        106321391649,
+                        7987938821,
+                        816627260996,
+                        814247946022,
+                        723419444635,
+                        807928693713,
+                        194573669694,
+                        669171235524,
+                        133477501105,
+                        276366011705,
+                        866596847074,
+                        399484095629,
+                        405757657019,
+                        516462484607,
+                        328586434945,
+                        898498389404,
+                        687444431474,
+                        710443001706,
+                        633170181419,
+                        802632004721,
+                        378941206028,
+                        132254865253,
+                        648361726431,
+                        349324430571,
+                        574490982340,
+                        589787814998,
+                        584000436123,
+                        194785788888,
+                        281609981087,
+                        898161584278,
+                        306975446408,
+                        904102861881,
+                        266400041291,
+                        715565778315,
+                        993966731475,
+                        787178992992
+                      ],
+                      "notes": [
+                        {
+                          "10": 2,
+                          "9": ["xxxxxxxxxxx", { "a": [], "b": 1 }],
+                          "text": "xxxxxxxxxxx"
+                        },
+                        { "id": "n1" },
+                        {
+                          "10": 1,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        {
+                          "10": 2,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        {
+                          "10": 1,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        {
+                          "10": 1,
+                          "9": ["xxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
+                          "text": "xxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n1" },
+                        {
+                          "10": 1,
+                          "9": ["xxxxxxxxxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n0" },
+                        {
+                          "10": 2,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        {
+                          "10": 0,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n1" }
+                      ]
+                    }
+                  }
+                }
+              },
+              "dependsOn": [1]
+            },
+            {
+              "member": "m2",
+              "unresolved": true,
+              "incomplete": true,
+              "dependsOn": [0, 1]
+            },
+            {
+              "package": { "id": "p0@1" },
+              "unresolved": true,
+              "dependsOn": [0, 2]
+            },
+            {
+              "package": {
+                "id": "p2@1",
+                "overlays": {
+                  "test": {
+                    "lists": {
+                      "lines": [
+                        464500354602,
+                        496980208903,
+                        727307276800,
+                        847324975766,
+                        642560754669,
+                        509718881221,
+                        933780723949,
+                        519576940452,
+                        502884814050,
+                        40560650173,
+                        721960780909,
+                        250775635475,
+                        284392433241,
+                        165860025677,
+                        908238796284,
+                        921143379295,
+                        647297951858,
+                        996435153298,
+                        660514048067,
+                        682771614985,
+                        309215721907,
+                        725576433818,
+                        876949398079,
+                        71491684997,
+                        932685740292,
+                        254052795469,
+                        226224082987,
+                        467321417760,
+                        307099150959,
+                        437109137186,
+                        839010491035,
+                        701625494984,
+                        619290967006,
+                        116132666124,
+                        540819258196,
+                        149015598464,
+                        833070046734,
+                        684448263840,
+                        286332086659,
+                        984780897852,
+                        293484122958,
+                        54059072863,
+                        187226332258,
+                        321432732045,
+                        623777963686,
+                        194954219972,
+                        32833146629,
+                        998623278923,
+                        664182536536,
+                        401389284990,
+                        352722650161,
+                        697726469486,
+                        913714484311,
+                        218673833645,
+                        626138127176,
+                        631476713111,
+                        307961743324,
+                        79521689563,
+                        798812669701,
+                        433210209012,
+                        111793221672,
+                        672373650595,
+                        540555467596,
+                        640481761191,
+                        491477574221,
+                        52350182551,
+                        198055342771,
+                        101438829908,
+                        308659046888,
+                        224375440273,
+                        683232967043,
+                        81284721381,
+                        133192585315,
+                        871198625769,
+                        602380893426,
+                        881785937119,
+                        646492938976,
+                        229853098280,
+                        33649552147,
+                        704084522090,
+                        405633114743,
+                        151985961711,
+                        872797671472,
+                        420984210446,
+                        862221738789,
+                        345756009686,
+                        980692064156,
+                        768904811004,
+                        281955075217,
+                        373204981675,
+                        590063451556,
+                        178042188985,
+                        670395965920,
+                        491946383379,
+                        59911880409,
+                        640556487254,
+                        651962308445,
+                        609014670597,
+                        375193063868,
+                        411027067340,
+                        170703449752,
+                        845153828384,
+                        322372659575,
+                        925350309815,
+                        3086251905,
+                        355657210806,
+                        839190096128,
+                        59804823249,
+                        455637585371,
+                        866111926967,
+                        317860987735,
+                        788026622263,
+                        57806061580,
+                        845475547481,
+                        638309002853,
+                        161951791495,
+                        10004723677,
+                        45850967988,
+                        430582500761,
+                        390167570440,
+                        287108559859,
+                        318556839833,
+                        240834415191,
+                        184143342543,
+                        350379718933,
+                        814755626022,
+                        953236414818,
+                        662664326606,
+                        425061796093,
+                        545815370976,
+                        580727114109,
+                        437940079020,
+                        704426100244,
+                        520431321114,
+                        559550115372,
+                        38365187821,
+                        304972377140,
+                        456546741537,
+                        71187959983,
+                        6960282102,
+                        643214310985,
+                        757861952297,
+                        75851535191,
+                        95258674351,
+                        198155253892,
+                        100212951423,
+                        897553802235,
+                        780438750982,
+                        195953167276,
+                        730240955948,
+                        560830927453,
+                        343979003839,
+                        693681436358
+                      ],
+                      "notes": [
+                        { "id": "n1" },
+                        { "id": "n0" },
+                        { "id": "n2" },
+                        {
+                          "10": 1,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n2" },
+                        { "id": "n0" },
+                        { "id": "n0" },
+                        { "id": "n2" },
+                        { "id": "n2" },
+                        { "id": "n1" },
+                        { "id": "n0" },
+                        { "id": "n2" },
+                        { "id": "n2" },
+                        {
+                          "10": 0,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n0" },
+                        { "id": "n0" },
+                        {
+                          "10": 1,
+                          "9": ["xxxxxxxxxx", { "a": [], "b": 1 }],
+                          "text": "xxxxxxxxxx"
+                        },
+                        { "id": "n1" },
+                        {
+                          "10": 1,
+                          "9": ["xxxxxx", { "a": [], "b": 1 }],
+                          "text": "xxxxxx"
+                        },
+                        {
+                          "10": 1,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n1" },
+                        {
+                          "10": 2,
+                          "9": ["xxxxxxxx", { "a": [], "b": 1 }],
+                          "text": "xxxxxxxx"
+                        },
+                        { "id": "n1" },
+                        {
+                          "10": 1,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        {
+                          "10": 1,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        {
+                          "10": 1,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        {
+                          "10": 1,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        {
+                          "10": 1,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        {
+                          "10": 0,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n2" },
+                        {
+                          "10": 0,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              "unresolved": true
+            },
+            {
+              "package": { "id": "p2@1" },
+              "unresolved": true,
+              "dependsOn": [2, 4]
+            },
+            {
+              "member": "m2",
+              "unresolved": true,
+              "incomplete": true,
+              "dependsOn": [1, 2]
+            },
+            {
+              "member": "m2",
+              "unresolved": true,
+              "incomplete": true,
+              "dependsOn": [1, 7]
+            },
+            { "member": "m2" },
+            {
+              "package": { "id": "p2@1" },
+              "unresolved": true,
+              "incomplete": true
+            },
+            {
+              "package": {
+                "id": "p1@1",
+                "overlays": {
+                  "test": {
+                    "lists": {
+                      "lines": [
+                        381822288967,
+                        848214569268,
+                        201165186474,
+                        571763979736,
+                        271156562725,
+                        657599877333,
+                        441486973548,
+                        819088501390,
+                        248451332096,
+                        602801910834,
+                        63265467062,
+                        978990209987,
+                        136340006021,
+                        177092340542,
+                        545460216235,
+                        532321464736,
+                        653498519677,
+                        549821014050,
+                        443310980685,
+                        579011711059,
+                        135894573759,
+                        711371679557,
+                        165390675887,
+                        678615496028,
+                        837277275044,
+                        827435613144,
+                        733521441696,
+                        990652327658,
+                        695924742380,
+                        539849137421,
+                        545520459767,
+                        946477021090,
+                        454533032141,
+                        423594206338,
+                        355248089879,
+                        71170745184,
+                        661076814867,
+                        336737577337,
+                        629365792730,
+                        211007947800,
+                        72453131666,
+                        927404734306,
+                        604203775757,
+                        35668723983,
+                        281752440379,
+                        905236237915,
+                        618676924379,
+                        63479956937,
+                        986636689864,
+                        41002659825,
+                        221528366906,
+                        726059067063,
+                        395310096209,
+                        536956163821,
+                        809894757578,
+                        502781523158,
+                        468282174086,
+                        990595582174,
+                        42343662586,
+                        571168482536,
+                        695652018534,
+                        220344164408,
+                        862314420286,
+                        865621856879,
+                        817769512301,
+                        556511366739,
+                        678920538397,
+                        320299434242,
+                        100186435505,
+                        823647923069,
+                        527703710133,
+                        794955661520,
+                        150260862894,
+                        986738093197
+                      ],
+                      "notes": [
+                        {
+                          "10": 1,
+                          "9": ["xx", { "a": [], "b": 1 }],
+                          "text": "xx"
+                        },
+                        {
+                          "10": 2,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n2" },
+                        {
+                          "10": 1,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n2" },
+                        {
+                          "10": 1,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        {
+                          "10": 1,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n0" },
+                        {
+                          "10": 1,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        }
+                      ]
+                    },
+                    "producerPackage": {
+                      "10": 2,
+                      "9": [
+                        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                        { "a": [], "b": 1 }
+                      ],
+                      "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                    }
+                  }
+                }
+              },
+              "dependsOn": [9]
+            },
+            { "package": { "id": "p2@1" }, "dependsOn": [11] },
+            {
+              "package": { "id": "p1@1" },
+              "unresolved": true,
+              "dependsOn": [9, 11]
+            },
+            { "member": "m0", "unresolved": true, "dependsOn": [10, 12] },
+            {
+              "package": { "id": "p1@1" },
+              "unresolved": true,
+              "incomplete": true
+            },
+            { "member": "m0", "dependsOn": [10] },
+            {
+              "package": { "id": "p1@1" },
+              "unresolved": true,
+              "dependsOn": [12]
+            },
+            {
+              "package": { "id": "p1@1" },
+              "unresolved": true,
+              "dependsOn": [16, 17]
+            }
+          ],
+          "unreached": [15, 16, 17],
+          "overlays": { "test": { "workspace": { "id": "n0" } } }
+        },
+        {
+          "root": "m0",
+          "members": [
+            {
+              "key": "m0",
+              "dependencyGroups": [
+                {
+                  "name": "main",
+                  "unresolved": true,
+                  "direct": [11, 1],
+                  "replacements": [{ "from": 0, "to": 11 }],
+                  "overlays": {
+                    "test": {
+                      "group": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  },
+                  "uses": [
+                    {
+                      "dependency": 10,
+                      "overlays": { "test": { "use": [{ "id": "n0" }] } }
+                    }
+                  ]
+                },
+                {
+                  "name": "test",
+                  "direct": [10, 9],
+                  "replacements": [{ "from": 0, "to": 11 }],
+                  "overlays": {
+                    "test": {
+                      "group": {
+                        "10": 1,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "name": "build",
+                  "unresolved": true,
+                  "incomplete": true,
+                  "direct": [10, 1],
+                  "replacements": [{ "from": 0, "to": 11 }],
+                  "overlays": {
+                    "test": {
+                      "group": {
+                        "10": 0,
+                        "9": ["xxxxxxx", { "a": [], "b": 1 }],
+                        "text": "xxxxxxx"
+                      }
+                    }
+                  },
+                  "uses": [
+                    {
+                      "dependency": 9,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 1,
+                              "9": [
+                                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                                { "a": [], "b": 1 }
+                              ],
+                              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              ],
+              "dependencies": [
+                {
+                  "dependency": 1,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": ["xxxxxxxxxxxxxx", { "a": [], "b": 1 }],
+                        "text": "xxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 5,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 9,
+                  "overlays": { "test": { "memberDependency": { "id": "n1" } } }
+                },
+                {
+                  "dependency": 10,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                },
+                {
+                  "dependency": 11,
+                  "overlays": { "declarations": [{ "file": "m0" }] }
+                },
+                {
+                  "dependency": 17,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                }
+              ]
+            },
+            {
+              "key": "m1",
+              "dependencyGroups": [
+                {
+                  "name": "main",
+                  "unresolved": true,
+                  "direct": [12, 0],
+                  "replacements": [
+                    { "from": 1, "to": 12 },
+                    { "from": 10, "to": 13 }
+                  ],
+                  "uses": [
+                    {
+                      "dependency": 0,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 0,
+                              "9": [
+                                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                                { "a": [], "b": 1 }
+                              ],
+                              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "test",
+                  "direct": [13, 0],
+                  "replacements": [{ "from": 10, "to": 13 }],
+                  "overlays": {
+                    "test": {
+                      "group": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                { "name": "build", "unresolved": true, "direct": [14, 15, 0] }
+              ],
+              "dependencies": [
+                {
+                  "dependency": 0,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                },
+                {
+                  "dependency": 8,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 15,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 0,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "key": "m2",
+              "dependencyGroups": [
+                {
+                  "name": "main",
+                  "direct": [16],
+                  "uses": [
+                    {
+                      "dependency": 4,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 0,
+                              "9": [
+                                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                                { "a": [], "b": 1 }
+                              ],
+                              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "dependency": 5,
+                      "overlays": { "test": { "use": [{ "id": "n0" }] } }
+                    },
+                    {
+                      "dependency": 16,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 0,
+                              "9": [
+                                "xxxxxxxxxxxxxxxxxxxxxx",
+                                { "a": [], "b": 1 }
+                              ],
+                              "text": "xxxxxxxxxxxxxxxxxxxxxx"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "test",
+                  "direct": [6],
+                  "uses": [
+                    {
+                      "dependency": 6,
+                      "overlays": { "test": { "use": [{ "id": "n1" }] } }
+                    }
+                  ]
+                }
+              ],
+              "overlays": {
+                "test": {
+                  "member": [
+                    { "10": 1, "9": ["xx", { "a": [], "b": 1 }], "text": "xx" }
+                  ]
+                }
+              },
+              "dependencies": [
+                {
+                  "dependency": 2,
+                  "overlays": { "declarations": [{ "file": "m2" }] }
+                },
+                {
+                  "dependency": 3,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 5,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 8,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 16,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": ["xxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
+                        "text": "xxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          ],
+          "dependencies": [
+            { "package": { "id": "p0@1" }, "dependsOn": [0] },
+            { "package": { "id": "p2@1" }, "unresolved": true },
+            {
+              "package": { "id": "p2@1" },
+              "unresolved": true,
+              "incomplete": true
+            },
+            { "package": { "id": "p1@1" }, "dependsOn": [2] },
+            { "package": { "id": "p2@1" }, "dependsOn": [4] },
+            {
+              "package": { "id": "p1@1" },
+              "unresolved": true,
+              "dependsOn": [2, 4]
+            },
+            {
+              "package": { "id": "p1@1" },
+              "unresolved": true,
+              "incomplete": true
+            },
+            {
+              "package": { "id": "p1@1" },
+              "unresolved": true,
+              "dependsOn": [5]
+            },
+            {
+              "package": { "id": "p1@1" },
+              "unresolved": true,
+              "dependsOn": [7, 8]
+            },
+            { "member": "m1" },
+            {
+              "member": "m2",
+              "unresolved": true,
+              "incomplete": true,
+              "dependsOn": [0, 9]
+            },
+            {
+              "package": { "id": "p0@1" },
+              "unresolved": true,
+              "dependsOn": [9, 10]
+            },
+            {
+              "package": { "id": "p2@1" },
+              "unresolved": true,
+              "dependsOn": [1, 10]
+            },
+            {
+              "member": "m2",
+              "unresolved": true,
+              "incomplete": true,
+              "dependsOn": [0, 10]
+            },
+            {
+              "member": "m2",
+              "unresolved": true,
+              "incomplete": true,
+              "dependsOn": [0, 14]
+            },
+            { "member": "m2" },
+            { "member": "m0", "unresolved": true, "dependsOn": [3, 5] },
+            { "member": "m0", "dependsOn": [3] }
+          ],
+          "unreached": [7, 8, 17],
+          "overlays": {
+            "test": {
+              "workspace": {
+                "10": 0,
+                "9": ["xxxxxxxxxxxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
+                "text": "xxxxxxxxxxxxxxxxxxxxxxxxx"
+              }
+            }
+          }
+        }
+      ],
+      "overlays": { "test": { "producer": { "id": "n1" } } }
+    },
+    {
+      "tool": "u",
+      "workspaces": [
+        {
+          "root": "m0",
+          "members": [
+            {
+              "key": "m0",
+              "dependencyGroups": [
+                {
+                  "name": "main",
+                  "unresolved": true,
+                  "direct": [11, 1],
+                  "replacements": [{ "from": 0, "to": 11 }],
+                  "uses": [
+                    {
+                      "dependency": 1,
+                      "overlays": { "test": { "use": [{ "id": "n2" }] } }
+                    },
+                    {
+                      "dependency": 10,
+                      "overlays": { "test": { "use": [{ "id": "n2" }] } }
+                    },
+                    {
+                      "dependency": 11,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 2,
+                              "9": [
+                                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                                { "a": [], "b": 1 }
+                              ],
+                              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "test",
+                  "direct": [10, 9],
+                  "replacements": [{ "from": 0, "to": 11 }],
+                  "uses": [
+                    {
+                      "dependency": 9,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 2,
+                              "9": ["xxxxxxxx", { "a": [], "b": 1 }],
+                              "text": "xxxxxxxx"
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "dependency": 10,
+                      "overlays": { "test": { "use": [{ "id": "n1" }] } }
+                    }
+                  ]
+                },
+                {
+                  "name": "build",
+                  "unresolved": true,
+                  "incomplete": true,
+                  "direct": [10, 1],
+                  "replacements": [{ "from": 0, "to": 11 }],
+                  "overlays": { "test": { "group": { "id": "n0" } } },
+                  "uses": [
+                    {
+                      "dependency": 1,
+                      "overlays": { "test": { "use": [{ "id": "n0" }] } }
+                    },
+                    {
+                      "dependency": 11,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 0,
+                              "9": [
+                                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                                { "a": [], "b": 1 }
+                              ],
+                              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              ],
+              "dependencies": [
+                {
+                  "dependency": 1,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                },
+                {
+                  "dependency": 2,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                },
+                {
+                  "dependency": 9,
+                  "overlays": { "test": { "memberDependency": { "id": "n1" } } }
+                },
+                {
+                  "dependency": 10,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                },
+                {
+                  "dependency": 11,
+                  "overlays": { "declarations": [{ "file": "m0" }] }
+                }
+              ]
+            },
+            {
+              "key": "m1",
+              "dependencyGroups": [
+                {
+                  "name": "main",
+                  "unresolved": true,
+                  "direct": [12, 0],
+                  "replacements": [
+                    { "from": 1, "to": 12 },
+                    { "from": 10, "to": 13 }
+                  ],
+                  "overlays": { "test": { "group": { "id": "n1" } } },
+                  "uses": [
+                    {
+                      "dependency": 0,
+                      "overlays": { "test": { "use": [{ "id": "n0" }] } }
+                    },
+                    {
+                      "dependency": 12,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 0,
+                              "9": [
+                                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                                { "a": [], "b": 1 }
+                              ],
+                              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "test",
+                  "direct": [13, 0],
+                  "replacements": [{ "from": 10, "to": 13 }],
+                  "uses": [
+                    {
+                      "dependency": 13,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 1,
+                              "9": [
+                                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                                { "a": [], "b": 1 }
+                              ],
+                              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "build",
+                  "unresolved": true,
+                  "direct": [14, 15, 0],
+                  "uses": [
+                    {
+                      "dependency": 14,
+                      "overlays": { "test": { "use": [{ "id": "n0" }] } }
+                    }
+                  ]
+                }
+              ],
+              "dependencies": [
+                {
+                  "dependency": 14,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "key": "m2",
+              "dependencyGroups": [
+                {
+                  "name": "main",
+                  "direct": [16],
+                  "overlays": { "test": { "group": { "id": "n1" } } },
+                  "uses": [
+                    {
+                      "dependency": 2,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 0,
+                              "9": [
+                                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                                { "a": [], "b": 1 }
+                              ],
+                              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "dependency": 3,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 2,
+                              "9": ["xxxxx", { "a": [], "b": 1 }],
+                              "text": "xxxxx"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "test",
+                  "direct": [6],
+                  "uses": [
+                    {
+                      "dependency": 6,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 2,
+                              "9": [
+                                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                                { "a": [], "b": 1 }
+                              ],
+                              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              ],
+              "dependencies": [
+                {
+                  "dependency": 2,
+                  "overlays": { "declarations": [{ "file": "m2" }] }
+                },
+                {
+                  "dependency": 5,
+                  "overlays": { "test": { "memberDependency": { "id": "n1" } } }
+                },
+                {
+                  "dependency": 6,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                }
+              ]
+            }
+          ],
+          "dependencies": [
+            {
+              "package": {
+                "id": "p0@1",
+                "overlays": {
+                  "test": {
+                    "lists": {
+                      "lines": [
+                        535967021249,
+                        508486561710,
+                        944120889762,
+                        355093374848,
+                        452279550721,
+                        277200827375,
+                        768776256823,
+                        597431362373,
+                        635712752817,
+                        498337303753,
+                        807514016982,
+                        790691076545,
+                        232530132168,
+                        786710069980,
+                        48226011916,
+                        745835443725,
+                        781713285716,
+                        448567472398,
+                        780740655027,
+                        584709635470,
+                        811681475490,
+                        63098751474,
+                        27035848936,
+                        909218718763,
+                        601964539382,
+                        961292342748,
+                        850803701439,
+                        239453608402,
+                        366779752308,
+                        332560152048,
+                        8845837786,
+                        871136069530,
+                        498384110629,
+                        163615291239,
+                        530364056350,
+                        592884141,
+                        704683217685,
+                        505055424990,
+                        992293257033,
+                        352247873321,
+                        157358859665,
+                        603463420877,
+                        93013462843,
+                        948184794979,
+                        839528430718,
+                        212771697435,
+                        175826396094,
+                        24459599051,
+                        494376891292,
+                        685635610716,
+                        655719098635,
+                        160968718351,
+                        326429933309,
+                        604386616498,
+                        735508971149,
+                        236685904208,
+                        539263176033,
+                        954439506633,
+                        176359844394,
+                        594349009217,
+                        445967561798,
+                        823278712341,
+                        332923376001,
+                        379053797340,
+                        847294508712,
+                        903438979294,
+                        925692337332,
+                        527588289696,
+                        496195759857,
+                        968560853274,
+                        63604725059,
+                        552179713035,
+                        795633895555,
+                        803365250350,
+                        198530883528,
+                        609036860289,
+                        530577402096,
+                        681343636708,
+                        842314317356,
+                        727750054793,
+                        27222336735,
+                        955105873290,
+                        96407685894,
+                        479435178451,
+                        669844130519,
+                        25212395237,
+                        23365649161,
+                        976219601463,
+                        907445012358,
+                        408036929322,
+                        669446494895,
+                        741070323856,
+                        944840233772,
+                        869567270157,
+                        644508061930,
+                        123179087415,
+                        326054010074,
+                        182079321239,
+                        396067735971,
+                        594106873497,
+                        984244683291,
+                        739080423256,
+                        936953835887,
+                        255072125000,
+                        270594531437,
+                        889646756229,
+                        902695247903,
+                        751759294653,
+                        593111383030,
+                        244302972685,
+                        208367273211,
+                        333778166910,
+                        270213251933,
+                        744456190383,
+                        253756031626,
+                        22567571606,
+                        588567172409,
+                        576689595822,
+                        427790069021,
+                        190100827021,
+                        629815480671,
+                        679680534638,
+                        812492864439,
+                        875493135768,
+                        670942952157,
+                        146942300954,
+                        362844228046,
+                        765638728393,
+                        756220636423,
+                        707636397797,
+                        273572797421,
+                        918027233332,
+                        644868948031,
+                        271125276340,
+                        233465243596,
+                        297136104898,
+                        624326757155,
+                        604648007079,
+                        365819930564,
+                        364796553272,
+                        635063978377,
+                        716646640328,
+                        2787133445,
+                        383673886070,
+                        897977139567,
+                        198839245596,
+                        38896271260,
+                        971376645611,
+                        899933414300,
+                        305143751669,
+                        671663702931,
+                        51765527343,
+                        690438566962,
+                        912649100180,
+                        790925560053,
+                        648301408626,
+                        666402403963,
+                        714176181238,
+                        892188304103,
+                        411227928707,
+                        413434391375,
+                        818813092075,
+                        647948113037,
+                        336998472688,
+                        59874231694,
+                        202526952140,
+                        409152486827,
+                        402812056941,
+                        567680605221,
+                        855975026497,
+                        176058189710,
+                        322336668614,
+                        36271934863,
+                        484170985175,
+                        833222268382,
+                        542325474554,
+                        203553769970,
+                        323763058986,
+                        757444082526,
+                        428410725435,
+                        122510195942,
+                        243574830470,
+                        24856201838,
+                        709134626435,
+                        361691423924,
+                        43282396160,
+                        750964021077,
+                        578952159965,
+                        6343580083,
+                        169441076694,
+                        745864123804,
+                        689830519957,
+                        353477654280,
+                        680811607278,
+                        998195183929,
+                        849312920356,
+                        187323540914,
+                        884943872690,
+                        484973940299,
+                        73791047092,
+                        815564804244,
+                        722825655713,
+                        576180871343,
+                        667907618219,
+                        452166302595,
+                        501928135985,
+                        215537991840,
+                        502640810562,
+                        448965456802,
+                        351749726105,
+                        529874963220,
+                        271802346920,
+                        216468389844,
+                        462940116412,
+                        220694120973,
+                        473652496933,
+                        316973374225,
+                        483517630491,
+                        766252212692,
+                        38330217823,
+                        230405104579,
+                        311887110350,
+                        102158849593,
+                        906990279443,
+                        941490281606,
+                        401606115978,
+                        906647518509,
+                        624958669766,
+                        888250838732,
+                        634130298858,
+                        316292493371,
+                        450908523052,
+                        249100944958,
+                        205406523076,
+                        3697784617,
+                        55862469831,
+                        394844357855,
+                        263573061442,
+                        16473878407,
+                        944133950164,
+                        575600414769,
+                        595656392863,
+                        710016963537,
+                        840278545394,
+                        257370668463,
+                        194732317933,
+                        863394828280,
+                        335060811601,
+                        70746482815,
+                        107957607135,
+                        484926285222,
+                        971420066896,
+                        764928160468,
+                        628589376574,
+                        203303713584,
+                        105336252832,
+                        915834790794,
+                        720113351941,
+                        989548681303,
+                        35712506156,
+                        447616635356,
+                        763812928926,
+                        424179553287,
+                        5689198384,
+                        841294198529,
+                        892670844914,
+                        970226112520,
+                        93329850351,
+                        725565563188,
+                        951609987765,
+                        810640073148,
+                        571697339648,
+                        524202045053,
+                        409720452036,
+                        845791585510,
+                        256920761428,
+                        956674035405,
+                        127284725429,
+                        406574601773,
+                        834546237718,
+                        697471911786,
+                        250188440782,
+                        674680694239,
+                        747235759394,
+                        320765078766,
+                        2119614975,
+                        906274470267,
+                        692420200211,
+                        103148823138,
+                        437710569240,
+                        981203663628,
+                        246998759452,
+                        560771528398,
+                        301786324009,
+                        655613347189,
+                        559508717851,
+                        800504880258,
+                        375421191332,
+                        474739775061,
+                        464466614648,
+                        382582619786,
+                        996139097027,
+                        638644270831,
+                        785742301493,
+                        506364972796,
+                        108516677748,
+                        414813840296,
+                        992777744308,
+                        334057893836,
+                        230350621975,
+                        395137085113,
+                        905136147979,
+                        952791935531,
+                        481627631699,
+                        653565914835,
+                        173124217893,
+                        891595879569,
+                        83980507450,
+                        691675436450,
+                        216420767828,
+                        341290314681,
+                        314290042500,
+                        783547783736,
+                        316905239364,
+                        679114441620,
+                        617609685752,
+                        517262124922,
+                        288458009483,
+                        968001550994,
+                        109399708453,
+                        835111923981,
+                        768919174559,
+                        180093202274,
+                        897071215091,
+                        288925170898,
+                        590298390714,
+                        889544080011,
+                        82115538883,
+                        116989881265
+                      ],
+                      "notes": [
+                        {
+                          "10": 0,
+                          "9": ["xxxxxxxxxxxxxx", { "a": [], "b": 1 }],
+                          "text": "xxxxxxxxxxxxxx"
+                        },
+                        {
+                          "10": 0,
+                          "9": ["xxxxxxxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
+                          "text": "xxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n2" },
+                        { "id": "n0" },
+                        { "id": "n2" },
+                        { "id": "n2" },
+                        { "id": "n2" },
+                        {
+                          "10": 0,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        {
+                          "10": 2,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n2" },
+                        { "id": "n0" },
+                        {
+                          "10": 2,
+                          "9": ["xxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
+                          "text": "xxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n1" },
+                        {
+                          "10": 1,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n2" },
+                        {
+                          "10": 1,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n2" },
+                        {
+                          "10": 0,
+                          "9": ["xxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
+                          "text": "xxxxxxxxxxxxxxxx"
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              "dependsOn": [0]
+            },
+            { "package": { "id": "p2@1" }, "unresolved": true },
+            {
+              "package": { "id": "p2@1" },
+              "unresolved": true,
+              "incomplete": true
+            },
+            { "package": { "id": "p1@1" }, "dependsOn": [2] },
+            { "package": { "id": "p2@1" }, "dependsOn": [4] },
+            {
+              "package": { "id": "p1@1" },
+              "unresolved": true,
+              "dependsOn": [2, 4]
+            },
+            {
+              "package": { "id": "p1@1" },
+              "unresolved": true,
+              "incomplete": true
+            },
+            {
+              "package": { "id": "p1@1" },
+              "unresolved": true,
+              "dependsOn": [5]
+            },
+            {
+              "package": { "id": "p1@1" },
+              "unresolved": true,
+              "dependsOn": [7, 8]
+            },
+            { "member": "m1" },
+            {
+              "member": "m2",
+              "unresolved": true,
+              "incomplete": true,
+              "dependsOn": [0, 9]
+            },
+            {
+              "package": { "id": "p0@1" },
+              "unresolved": true,
+              "dependsOn": [9, 10]
+            },
+            {
+              "package": { "id": "p2@1" },
+              "unresolved": true,
+              "dependsOn": [1, 10]
+            },
+            {
+              "member": "m2",
+              "unresolved": true,
+              "incomplete": true,
+              "dependsOn": [0, 10]
+            },
+            {
+              "member": "m2",
+              "unresolved": true,
+              "incomplete": true,
+              "dependsOn": [0, 14]
+            },
+            { "member": "m2" },
+            { "member": "m0", "unresolved": true, "dependsOn": [3, 5] },
+            { "member": "m0", "dependsOn": [3] }
+          ],
+          "unreached": [7, 8, 17]
+        }
+      ]
+    }
+  ]
+}

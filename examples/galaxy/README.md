@@ -21,7 +21,7 @@ Then open http://127.0.0.1:4953/. `--systems` picks the galaxy (default 1,000,00
 | `fleet` | `port` (a system), `rules` | one per faction at each port |
 | `galaxy` | `systems`, `fleets` | the root |
 
-The walk `flight` starts at a fleet's `port`, steps `lanes` and rewrites through its `rules` (query language §1, Reading), so factions at one port fly different routes.
+The walk `flight` starts at a fleet's `port`, steps `lanes` and rewrites through its `rules` (FactsQL §1, Reading), so factions at one port fly different routes.
 
 ## Queries
 
@@ -31,14 +31,14 @@ The walk `flight` starts at a fleet's `port`, steps `lanes` and rewrites through
 | a port, then a star | `count` and `shortest(k: 4)` of `paths(flight, listers(named(system, name, $port), fleet, port), named(system, name, $to))` |
 | a flight with no route | `intersect(named(system, name, $to), steps(flight, named(system, name, $port)))`: no lane leads there, or only this faction's blockades stop it |
 
-A route is a distinct lane sequence, port to destination. Edges count per list entry (query language §1, Reading): a lane diverted onto a system another lane already reaches is a route of its own, so the page says "lane routes".
+A route is a distinct lane sequence, port to destination. Edges count per list entry (FactsQL §1, Reading): a lane diverted onto a system another lane already reaches is a route of its own, so the page says "lane routes".
 
 Every click ends on screen: routes with their count, no route and why, refused with the limit hit, or an error.
 
 ## The readout
 
 - **First chunk, total:** time to the first streamed chunk and to the end, on the server.
-- **Engine, steps, held, built:** the run's stats (query language B2, B5, B6) against its limits.
+- **Engine, steps, held, built:** the run's stats (FactsQL B2, B5, B6) against its limits.
 - **Server RSS:** sampled while the answer streams, beside the systems lit.
 - **Galaxy:** generating, reading and building the engine.
 

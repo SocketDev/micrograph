@@ -1,14 +1,14 @@
 import { readFileSync } from 'node:fs'
 
-import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
-import { MICRO_SBOM_BUILT_INS } from '../../src/format/micro-sbom-built-ins.js'
+import { FACTS_SBOM_SPEC, isObject } from '../../src/format/document.js'
+import { FACTS_SBOM_BUILT_INS } from '../../src/format/facts-sbom-built-ins.js'
 import { graphKindNamed } from '../../src/graph/graph-builder.js'
 import { graphLayout } from '../../src/graph/graph-layout.js'
-import { validateMicroSBOM } from '../../src/format/validate.js'
+import { validateFactsSBOM } from '../../src/format/validate.js'
 import { graphKeyedRecord, readGraphDeclarations } from '../../src/overlay/overlay-declarations.js'
-import { GraphOverlayError, MicroSBOMOverlays, composeMicroSBOMOverlays } from '../../src/overlay/overlay.js'
+import { GraphOverlayError, FactsSBOMOverlays, composeFactsSBOMOverlays } from '../../src/overlay/overlay.js'
 import { graphDocumentOverlays } from '../../src/overlay/document-overlays.js'
-import { MICRO_SBOM_OVERLAYS, graphScopedSpec, graphSubjectValueType } from '../../src/overlay/overlay-registry.js'
+import { FACTS_SBOM_OVERLAYS, graphScopedSpec, graphSubjectValueType } from '../../src/overlay/overlay-registry.js'
 import { GraphBudgetError, GraphRecordError } from '../../src/graph/graph-errors.js'
 import { identity, rejection, subjectPositions } from './test-utils.js'
 import { canonicalJson, compareCodeUnits } from '../../src/util/canonical-json.js'
@@ -26,16 +26,16 @@ import { referenceDeclarations } from './test-declarations-reference.js'
 import { storeCases, storeLine } from './test-corpus-store.js'
 import { coreCases, coreLine } from './test-corpus-core.js'
 import { extensionCases, extensionLine } from './test-corpus-extension.js'
-import { MicroSBOMRecordError } from '../../src/store/store.js'
+import { FactsSBOMRecordError } from '../../src/store/store.js'
 import { GraphTextError } from '../../src/graph/graph-errors.js'
 import { graphCoreProblems } from '../../src/graph/graph-validate.js'
-import { RECORD_EXAMPLE, RECORD_EXAMPLE_AFFECTS, RECORD_EXAMPLE_MACROGRAPH } from './test-record-example.js'
+import { RECORD_EXAMPLE, RECORD_EXAMPLE_AFFECTS, RECORD_EXAMPLE_READABLE } from './test-record-example.js'
 
 import type { CorpusFrom, CorpusRegistryName } from './test-corpus.js'
 import type { GraphArity, GraphRecordBlock } from '../../src/graph/graph-spec.js'
 import type { ReferenceRecord } from './test-chunks-reference.js'
 import type { GraphDocumentOverlays } from '../../src/overlay/document-overlays.js'
-import type { MicroSBOMOverlayValues } from '../../src/overlay/micro-sbom-overlays.generated.js'
+import type { FactsSBOMOverlayValues } from '../../src/overlay/facts-sbom-overlays.generated.js'
 import type { GraphDeclarationMembers, GraphDeclared, GraphOverlayOwners } from '../../src/overlay/overlay-declarations.js'
 
 export type Generated = { readonly path: string; readonly text: string }
@@ -89,7 +89,7 @@ function flatCore(count: number): { nodes: BuilderNode[]; subjects: Record<strin
   }
 }
 
-// A micrograph's text as its writer writes it: the node blocks of `graph`, a record list, then the
+// A document's text as its writer writes it: the node blocks of `graph`, a record list, then the
 // declaration, chunk and overlay blocks, each record canonical JSON; scoped records by declaration,
 // then name (RS §8's writing).
 function writtenText(
@@ -106,22 +106,22 @@ function writtenText(
     })
     .sort((a, b) => a.declaration - b.declaration || compareCodeUnits(a.name, b.name))
   const blocks: [string, readonly string[]][] = [
-    ...Object.entries(laidOut(MICRO_SBOM_SPEC, graph)).flatMap(([key, value]): [string, string[]][] =>
+    ...Object.entries(laidOut(FACTS_SBOM_SPEC, graph)).flatMap(([key, value]): [string, string[]][] =>
       Array.isArray(value) ? [[key, value.map(record => canonicalJson(record))]] : [],
     ),
-    [MICRO_SBOM_SPEC.declarations.key, declarations],
-    [MICRO_SBOM_SPEC.chunks.key, chunks],
-    [MICRO_SBOM_SPEC.overlays.key, named.map(({ text }) => text)],
+    [FACTS_SBOM_SPEC.declarations.key, declarations],
+    [FACTS_SBOM_SPEC.chunks.key, chunks],
+    [FACTS_SBOM_SPEC.overlays.key, named.map(({ text }) => text)],
   ]
   const members = blocks.flatMap(([key, records]) => (records.length ? [`${JSON.stringify(key)}:[${records.join(',')}]`] : []))
-  return `{"spec":${JSON.stringify(MICRO_SBOM_SPEC.name)},"version":${MICRO_SBOM_SPEC.version}${members.map(member => `,${member}`).join('')}}`
+  return `{"spec":${JSON.stringify(FACTS_SBOM_SPEC.name)},"version":${FACTS_SBOM_SPEC.version}${members.map(member => `,${member}`).join('')}}`
 }
 
 const OVERLAY_KEYS = {
-  name: MICRO_SBOM_SPEC.overlays.keys.get('name') ?? 'name',
-  declaration: MICRO_SBOM_SPEC.overlays.keys.get('declaration') ?? 'declaration',
-  entries: MICRO_SBOM_SPEC.overlays.keys.get('entries') ?? 'entries',
-  scope: MICRO_SBOM_SPEC.overlays.keys.get('scope') ?? 'scope',
+  name: FACTS_SBOM_SPEC.overlays.keys.get('name') ?? 'name',
+  declaration: FACTS_SBOM_SPEC.overlays.keys.get('declaration') ?? 'declaration',
+  entries: FACTS_SBOM_SPEC.overlays.keys.get('entries') ?? 'entries',
+  scope: FACTS_SBOM_SPEC.overlays.keys.get('scope') ?? 'scope',
 }
 
 // `records`' scopes are list positions in `graph`, a record list.
@@ -131,7 +131,7 @@ function writtenDocument(
   records: readonly (ReferenceRecord | undefined)[],
   others: readonly string[] = [],
 ): string {
-  const list = new RecordList(MICRO_SBOM_SPEC, graph)
+  const list = new RecordList(FACTS_SBOM_SPEC, graph)
   const writer = new ReferenceWriter()
   const names: string[] = []
   for (const record of records) {
@@ -151,7 +151,7 @@ function writtenDocument(
 // RS §10's node records as a record list, and its scoped records as written.
 function exampleParts(): { graph: unknown[]; scoped: string[] } {
   const doc: unknown = JSON.parse(RECORD_EXAMPLE)
-  const scoped = field(doc, MICRO_SBOM_SPEC.overlays.key)
+  const scoped = field(doc, FACTS_SBOM_SPEC.overlays.key)
   return { graph: exampleDoc(), scoped: Array.isArray(scoped) ? scoped.map(record => canonicalJson(record)) : [] }
 }
 
@@ -414,7 +414,7 @@ function advisoriesCase(): WriteCase {
 function writeCases(): WriteCase[] {
   const { nodes, values } = exampleInput()
   return [
-    { name: 'spec-example', from: 'docs', registry: 'micro-sbom', nodes, values, expected: compactDocument(RECORD_EXAMPLE) },
+    { name: 'spec-example', from: 'docs', registry: 'facts-sbom', nodes, values, expected: compactDocument(RECORD_EXAMPLE) },
     sharedTypeCase(),
     ...formCases(),
     advisoriesCase(),
@@ -450,7 +450,7 @@ function editedList(edit: Readonly<Record<number, (record: Record<string, unknow
 }
 
 function edited(edit: Readonly<Record<number, (record: Record<string, unknown>) => unknown>>): Doc {
-  return laidOut(MICRO_SBOM_SPEC, editedList(edit))
+  return laidOut(FACTS_SBOM_SPEC, editedList(edit))
 }
 
 function rewritten(doc: Doc, entries: (members: [string, unknown][]) => [string, unknown][]): Doc {
@@ -462,8 +462,8 @@ function validateCases(): ValidateCase[] {
     const { [name]: _, ...rest } = record
     return rest
   }
-  const valid = laidOut(MICRO_SBOM_SPEC, exampleDoc())
-  const key = (kind: string) => MICRO_SBOM_SPEC.kinds[MICRO_SBOM_SPEC.kindIndex.get(kind) ?? -1]?.blockKey ?? kind
+  const valid = laidOut(FACTS_SBOM_SPEC, exampleDoc())
+  const key = (kind: string) => FACTS_SBOM_SPEC.kinds[FACTS_SBOM_SPEC.kindIndex.get(kind) ?? -1]?.blockKey ?? kind
   const [packages, dependencies, replacements] = [key('package'), key('dependency'), key('replacement')]
   const block = (name: string): unknown[] => {
     const found = valid[name]
@@ -473,11 +473,11 @@ function validateCases(): ValidateCase[] {
     ...valid,
     [name]: block(name).map((record, each) => (each === at && isObject(record) ? { ...record, ...fields } : record)),
   })
-  const list = new RecordList(MICRO_SBOM_SPEC, exampleDoc())
+  const list = new RecordList(FACTS_SBOM_SPEC, exampleDoc())
   const placed = (rule: string, kind: string, at: number): ProblemPlace => ({ rule, block: kind, at })
   const on = (rule: string, position: number): ProblemPlace => {
     const { block: key, at } = list.place(position)
-    const kind = MICRO_SBOM_SPEC.kinds.find(each => each.blockKey === key)
+    const kind = FACTS_SBOM_SPEC.kinds.find(each => each.blockKey === key)
     return { rule, block: kind?.name ?? key, at }
   }
   const places = new Map<string, readonly ProblemPlace[]>([
@@ -621,7 +621,7 @@ function named(block: GraphRecordBlock, record: unknown): Record<string, unknown
 }
 
 function lastChunkWith(doc: Doc, members: Readonly<Record<string, unknown>>): Doc {
-  const { chunks } = MICRO_SBOM_SPEC
+  const { chunks } = FACTS_SBOM_SPEC
   const records = blockOf(doc, chunks)
   const last = records.at(-1)
   return { ...doc, [chunks.key]: [...records.slice(0, -1), isObject(last) ? { ...last, ...members } : last] }
@@ -644,7 +644,7 @@ function editedOverlays(
   edits: Readonly<Record<string, Edit>>,
   { chunks = [], scoped = [] }: { chunks?: readonly Record<string, unknown>[]; scoped?: readonly Record<string, unknown>[] } = {},
 ): Doc {
-  const { overlays, chunks: chunkBlock } = MICRO_SBOM_SPEC
+  const { overlays, chunks: chunkBlock } = FACTS_SBOM_SPEC
   const records = blockOf(doc, overlays).map(record => named(overlays, record))
   const ownerOf = (record: Record<string, unknown>) => String(record['name']).split('/')[0]
   const declarations = new Map(
@@ -677,7 +677,7 @@ function editedOverlays(
 
 // `doc` with the chunks of `listed`'s values in reverse order among themselves, renumbered.
 function chunksReversed(doc: Doc, listed: string): Doc {
-  const { chunks, overlays } = MICRO_SBOM_SPEC
+  const { chunks, overlays } = FACTS_SBOM_SPEC
   const records = blockOf(doc, chunks).map(record => named(chunks, record))
   const spot = `${listed}/value/`
   const positions = records.flatMap((record, at) => (String(record['name']).startsWith(spot) ? [at] : []))
@@ -702,24 +702,24 @@ function chunksReversed(doc: Doc, listed: string): Doc {
 
 // The index the first of chunks added to `doc` takes.
 function chunkCount(doc: Doc): number {
-  return blockOf(doc, MICRO_SBOM_SPEC.chunks).length
+  return blockOf(doc, FACTS_SBOM_SPEC.chunks).length
 }
 
 const set = (fields: Record<string, unknown>) => (record: Record<string, unknown>) => ({ ...record, ...fields })
 
 function undeclared(doc: Doc): unknown[] {
-  const { overlays } = MICRO_SBOM_SPEC
+  const { overlays } = FACTS_SBOM_SPEC
   return blockOf(doc, overlays).filter(record => named(overlays, record)['declaration'] === undefined)
 }
 
 // A scoped record giving every package of the example the one value `entry`.
 function packageRecord(name: string, declaration: number, entry: unknown): Record<string, unknown> {
-  return graphKeyedRecord(MICRO_SBOM_SPEC.overlays, { at: [0], declaration, entries: [entry], name, scope: [], subjects: 5 })
+  return graphKeyedRecord(FACTS_SBOM_SPEC.overlays, { at: [0], declaration, entries: [entry], name, scope: [], subjects: 5 })
 }
 
 // Two types named T, one used through A, each by its own overlay.
 function typesOfOneName(doc: Doc): Doc {
-  const { declarations, overlays } = MICRO_SBOM_SPEC
+  const { declarations, overlays } = FACTS_SBOM_SPEC
   return {
     ...doc,
     [declarations.key]: [
@@ -736,7 +736,7 @@ function typesOfOneName(doc: Doc): Doc {
 // Declared overlays named as a built-in and as each other, so §3a keys them by declaration indices
 // that differ from the order their records are read in; declaration 4 repeats 2 (W8).
 function namesClash(doc: Doc): Doc {
-  const { declarations, overlays } = MICRO_SBOM_SPEC
+  const { declarations, overlays } = FACTS_SBOM_SPEC
   const label = { name: 'example.label', subject: 'package', value: { type: 'string' } }
   return {
     ...doc,
@@ -762,7 +762,7 @@ function declaring(
   edit: (records: Record<string, unknown>[]) => Record<string, unknown>[],
   scoped: readonly Record<string, unknown>[] = [],
 ): Doc {
-  const { declarations, overlays } = MICRO_SBOM_SPEC
+  const { declarations, overlays } = FACTS_SBOM_SPEC
   const records = edit(blockOf(doc, declarations).map(record => named(declarations, record)))
   return {
     ...doc,
@@ -865,7 +865,7 @@ function declarationCases(valid: Doc): ValidateCase[] {
 
 // The example's overlay declared before the shared type it uses.
 function usingLater(doc: Doc): Doc {
-  const { declarations, overlays } = MICRO_SBOM_SPEC
+  const { declarations, overlays } = FACTS_SBOM_SPEC
   const [type, overlay] = blockOf(doc, declarations).map(record => named(declarations, record))
   if (!type || !overlay) {
     throw new Error('The example declares no overlay and type')
@@ -882,7 +882,7 @@ function usingLater(doc: Doc): Doc {
 // A shared map type with two entries, the second with no value: held by the type's
 // second item, held by no value, or by no item.
 function unheldMapEntry(doc: Doc, heldByItem: boolean): Doc {
-  const { declarations, overlays } = MICRO_SBOM_SPEC
+  const { declarations, overlays } = FACTS_SBOM_SPEC
   const items = heldByItem ? [[0], [1]] : [[0]]
   const records: Record<string, unknown>[] = [
     { declaration: 0, entries: items, name: 'example.env', scope: [], subjects: items.length },
@@ -902,7 +902,7 @@ function unheldMapEntry(doc: Doc, heldByItem: boolean): Doc {
 
 // A map of json values whose second entry has no value: the json type refuses it too.
 function jsonMapEntryNoValue(doc: Doc): Doc {
-  const { declarations, overlays } = MICRO_SBOM_SPEC
+  const { declarations, overlays } = FACTS_SBOM_SPEC
   const records: Record<string, unknown>[] = [
     { at: [0], declaration: 0, entries: [[0, 1]], name: 'example.vars', scope: [], subjects: 5 },
     { declaration: 0, entries: ['a', 'b'], name: 'example.vars//key', scope: [], subjects: 2 },
@@ -918,7 +918,7 @@ function jsonMapEntryNoValue(doc: Doc): Doc {
 // A single-valued overlay of a union with a union alternative, its value 1 at `example.pick/a/x`; `stray`
 // adds a record at the inner union's own spot, which holds none.
 function nestedUnion(doc: Doc, stray: boolean): Doc {
-  const { declarations, overlays } = MICRO_SBOM_SPEC
+  const { declarations, overlays } = FACTS_SBOM_SPEC
   const inner = { alternatives: { x: { type: 'natural' }, y: { type: 'string' } }, type: 'union' }
   const records: Record<string, unknown>[] = [
     { at: [0], declaration: 0, entries: [0], name: 'example.pick', scope: [], subjects: 5 },
@@ -942,7 +942,7 @@ function overlayCases(): ValidateCase[] {
   const many = words('alias-', 400)
   const chunked = exampleWith(at(2, [flaw({ aliases: many })]))
   const sharedChunks = exampleWith(at(2, [flaw({ aliases: many }), flaw({ id: 'EX-2', aliases: many })]))
-  const chunkNames = blockOf(chunked, MICRO_SBOM_SPEC.chunks).map(record => named(MICRO_SBOM_SPEC.chunks, record)['name'])
+  const chunkNames = blockOf(chunked, FACTS_SBOM_SPEC.chunks).map(record => named(FACTS_SBOM_SPEC.chunks, record)['name'])
   if (!chunkNames.includes('example.advisory/aliases/value/chunk')) {
     throw new Error('The chunk cases need aliases the reference writes in chunks')
   }
@@ -971,13 +971,13 @@ function overlayCases(): ValidateCase[] {
   }
   const sizes = exampleWith([], [], [undefined, 7, 'large', 12, undefined])
   const sizesClaimed = exampleWith([], [], [undefined, new ReferenceClaims([7, 'large']), 7, undefined, undefined])
-  const { declarations, chunks } = MICRO_SBOM_SPEC
-  const affects = blockOf(valid, MICRO_SBOM_SPEC.overlays)
-    .map(record => named(MICRO_SBOM_SPEC.overlays, record))
+  const { declarations, chunks } = FACTS_SBOM_SPEC
+  const affects = blockOf(valid, FACTS_SBOM_SPEC.overlays)
+    .map(record => named(FACTS_SBOM_SPEC.overlays, record))
     .find(record => record['name'] === 'example.affects')
   const appended = (doc: Doc, record: Record<string, unknown>): Doc => ({
     ...doc,
-    [MICRO_SBOM_SPEC.overlays.key]: [...blockOf(doc, MICRO_SBOM_SPEC.overlays), graphKeyedRecord(MICRO_SBOM_SPEC.overlays, record)],
+    [FACTS_SBOM_SPEC.overlays.key]: [...blockOf(doc, FACTS_SBOM_SPEC.overlays), graphKeyedRecord(FACTS_SBOM_SPEC.overlays, record)],
   })
   // A second advisory, which no value of the document's declared overlays holds.
   const unheldSecond = {
@@ -1144,7 +1144,7 @@ function validateLine({ name, document, expected, lockfileForm, registry, proble
   return JSON.stringify({
     name,
     from: 'construction',
-    registry: registry ?? 'micro-sbom',
+    registry: registry ?? 'facts-sbom',
     ...(lockfileForm === undefined ? {} : { options: { lockfileForm } }),
     document,
     expected: [...expected].sort(),
@@ -1163,9 +1163,9 @@ type TextCase = {
 
 // RS §10's text with members after its version, and the first package's id, as written here.
 async function textCases(): Promise<TextCase[]> {
-  const valid = laidOut(MICRO_SBOM_SPEC, exampleDoc())
+  const valid = laidOut(FACTS_SBOM_SPEC, exampleDoc())
   const doc = JSON.stringify(valid)
-  const version = `"version":${MICRO_SBOM_SPEC.version}`
+  const version = `"version":${FACTS_SBOM_SPEC.version}`
   const id = '"pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar"'
   if (!doc.includes(version) || !doc.includes(id)) {
     throw new Error('The text cases need RS §10 as written')
@@ -1177,7 +1177,7 @@ async function textCases(): Promise<TextCase[]> {
   // The document object is at depth 1.
   const nested = (depth: number) => `,"n":${'['.repeat(depth - 1)}1${']'.repeat(depth - 1)}`
   const deep = `nests deeper than ${GRAPH_MAX_DEPTH}`
-  const { declarations, overlays } = MICRO_SBOM_SPEC
+  const { declarations, overlays } = FACTS_SBOM_SPEC
   const flag = graphKeyedRecord(declarations, { name: 'example.flag', subject: 'producer', value: { type: 'true' } })
   const flagged = graphKeyedRecord(overlays, { declaration: 0, entries: [true], name: 'example.flag', scope: [], subjects: 1 })
   const withFlag = (order: (members: [string, unknown][]) => [string, unknown][]) =>
@@ -1190,7 +1190,7 @@ async function textCases(): Promise<TextCase[]> {
     const at = rest.findIndex(([each]) => each === after)
     return found ? [...rest.slice(0, at + 1), found, ...rest.slice(at + 1)] : members
   }
-  const producers = MICRO_SBOM_SPEC.kinds[MICRO_SBOM_SPEC.kindIndex.get('producer') ?? -1]?.blockKey ?? 'producer'
+  const producers = FACTS_SBOM_SPEC.kinds[FACTS_SBOM_SPEC.kindIndex.get('producer') ?? -1]?.blockKey ?? 'producer'
   return [
     { name: 'blocks/declaration', text: withFlag(moved(declarations.key, producers)), expected: accepted },
     {
@@ -1238,7 +1238,7 @@ async function textCases(): Promise<TextCase[]> {
     },
     {
       name: 'duplicate-name/escaped',
-      text: text(`,"\\u0076ersion":${MICRO_SBOM_SPEC.version}`),
+      text: text(`,"\\u0076ersion":${FACTS_SBOM_SPEC.version}`),
       expected: refused('duplicate member "version"'),
     },
     await noJson('no-json/empty', ''),
@@ -1250,7 +1250,7 @@ async function textCases(): Promise<TextCase[]> {
 
 // The message is the engine's parser's, so it is taken from the engine.
 async function noJson(name: string, text: string): Promise<TextCase> {
-  const read = graphCoreProblems(MICRO_SBOM_SPEC, new TextEncoder().encode(text))
+  const read = graphCoreProblems(FACTS_SBOM_SPEC, new TextEncoder().encode(text))
   const error = await rejection(read)
   if (!(error instanceof GraphTextError) || !error.message.startsWith('Document text: is no JSON: ')) {
     throw new Error(`The text case ${name} is refused otherwise than as no JSON`)
@@ -1261,27 +1261,27 @@ async function noJson(name: string, text: string): Promise<TextCase> {
 type RoundTrip = {
   readonly name: string
   readonly from: CorpusFrom
-  readonly micrograph: string
-  readonly macrograph: string
+  readonly document: string
+  readonly readable: string
   readonly registry: CorpusRegistryName
 }
 
 // `doc` with dependencies `at` and `at + 1` swapped and every edge to them renumbered: not in
 // §6's order.
 function dependenciesSwapped(doc: Doc, at: number): Doc {
-  const { overlays } = MICRO_SBOM_SPEC
+  const { overlays } = FACTS_SBOM_SPEC
   if (blockOf(doc, overlays).some(record => numbers(named(overlays, record)['scope']).length > 3)) {
     throw new Error('An overlay record scopes a dependency')
   }
   const moved = (index: number) => (index === at ? at + 1 : index === at + 1 ? at : index)
-  const dependency = graphKindNamed(MICRO_SBOM_SPEC, 'dependency')
+  const dependency = graphKindNamed(FACTS_SBOM_SPEC, 'dependency')
   const renumberedValue = (value: unknown, arity: GraphArity) => {
     const single = arity === 'one' || arity === 'optional'
     const list = numbers(single ? [value] : value).map(moved)
     return single ? list[0] : arity === 'set' ? list.sort((x, y) => x - y) : list
   }
   const renumbered: Doc = { ...doc }
-  for (const kind of MICRO_SBOM_SPEC.kinds) {
+  for (const kind of FACTS_SBOM_SPEC.kinds) {
     const slots = new Map(
       kind.forms.flatMap(form => form.slots).filter(slot => slot.targetKind === dependency.index).map(slot => [slot.key, slot.arity] as const),
     )
@@ -1304,9 +1304,9 @@ function dependenciesSwapped(doc: Doc, at: number): Doc {
 // `doc`'s two producers swapped, where only the `producer` overlay's entries are on them: out of
 // §6's order.
 function producersSwapped(doc: Doc): Doc {
-  const producers = graphKindNamed(MICRO_SBOM_SPEC, 'producer')
+  const producers = graphKindNamed(FACTS_SBOM_SPEC, 'producer')
   const [first, second, ...more] = recordsOf(doc, producers.blockKey)
-  const { overlays } = MICRO_SBOM_SPEC
+  const { overlays } = FACTS_SBOM_SPEC
   const records = blockOf(doc, overlays).map(record => named(overlays, record))
   const entriesOnly = (record: Record<string, unknown>) =>
     record['name'] === 'producer' ? Array.isArray(record['entries']) && record['at'] === undefined : String(record['name']).startsWith('producer/')
@@ -1327,39 +1327,39 @@ const EXAMPLES = ['single-project', 'workspace-modules', 'dependency-groups', 'r
 async function roundTrips(): Promise<{ cases: RoundTrip[]; files: Generated[] }> {
   const files: Generated[] = []
   const cases: RoundTrip[] = []
-  const add = async (name: string, from: CorpusFrom, registry: CorpusRegistryName, micrograph: string, macrograph: string | { of: string }) => {
-    const problems = await validateMicroSBOM(compactDocument(micrograph), CORPUS_REGISTRIES[registry])
+  const add = async (name: string, from: CorpusFrom, registry: CorpusRegistryName, document: string, readable: string | { of: string }) => {
+    const problems = await validateFactsSBOM(compactDocument(document), CORPUS_REGISTRIES[registry])
     if (problems.length) {
       throw new Error(`Round trip ${name} breaks ${problems.map(problem => problem.rule).join(', ')}`)
     }
-    files.push({ path: `format/micrographs/${name}.json`, text: micrograph })
-    if (typeof macrograph === 'string') {
-      files.push({ path: `format/macrographs/${name}.json`, text: macrograph })
+    files.push({ path: `format/documents/${name}.json`, text: document })
+    if (typeof readable === 'string') {
+      files.push({ path: `format/readable/${name}.json`, text: readable })
     }
-    cases.push({ name, from, registry, micrograph: name, macrograph: typeof macrograph === 'string' ? name : macrograph.of })
+    cases.push({ name, from, registry, document: name, readable: typeof readable === 'string' ? name : readable.of })
   }
-  await add('spec-example', 'docs', 'micro-sbom', documentLines(JSON.parse(RECORD_EXAMPLE)), RECORD_EXAMPLE_MACROGRAPH)
+  await add('spec-example', 'docs', 'facts-sbom', documentLines(JSON.parse(RECORD_EXAMPLE)), RECORD_EXAMPLE_READABLE)
   for (const name of EXAMPLES) {
     const read = (file: string) => readFileSync(new URL(`../../examples/${name}/${file}`, import.meta.url), 'utf8')
-    await add(`example-${name}`, 'snapshot', name === 'shared-type' || name === 'dependency-groups' ? 'example' : 'micro-sbom', read('micrograph.json'), read('macrograph.json'))
+    await add(`example-${name}`, 'snapshot', name === 'shared-type' || name === 'dependency-groups' ? 'example' : 'facts-sbom', read('document.json'), read('readable.json'))
   }
   for (const seed of [1, 2, 3, 4]) {
     const overlays = await withValues((await lockfileDocument(seed, 1 + (seed % 2), seed % 2 === 0)).written, seed)
-    const micrograph = await exportedText(overlays, { encoding: 'micrograph' })
-    const macrograph = await exportedText(overlays, { encoding: 'macrograph' })
-    await add(`generated-${seed}`, 'snapshot', 'test', documentLines(JSON.parse(micrograph)), macrograph)
+    const document = await exportedText(overlays, { encoding: 'text' })
+    const readable = await exportedText(overlays, { encoding: 'readable' })
+    await add(`generated-${seed}`, 'snapshot', 'test', documentLines(JSON.parse(document)), readable)
   }
   // One document with two runs' values: subjects valued differently keep both as claims.
   const { written } = await lockfileDocument(1, 2, false)
-  const composed = await composeMicroSBOMOverlays(GENERATED_REGISTRY, identity, [await withValues(written, 1), await withValues(written, 5)])
-  const micrograph = await exportedText(composed, { encoding: 'micrograph' })
-  await add('generated-claims', 'snapshot', 'test', documentLines(JSON.parse(micrograph)), await exportedText(composed, { encoding: 'macrograph' }))
+  const composed = await composeFactsSBOMOverlays(GENERATED_REGISTRY, identity, [await withValues(written, 1), await withValues(written, 5)])
+  const document = await exportedText(composed, { encoding: 'text' })
+  await add('generated-claims', 'snapshot', 'test', documentLines(JSON.parse(document)), await exportedText(composed, { encoding: 'readable' }))
   const located = await locationTexts()
-  await add('location-text', 'snapshot', 'micro-sbom', documentLines(JSON.parse(await exportedText(located, { encoding: 'micrograph' }))), await exportedText(located, { encoding: 'macrograph' }))
+  await add('location-text', 'snapshot', 'facts-sbom', documentLines(JSON.parse(await exportedText(located, { encoding: 'text' }))), await exportedText(located, { encoding: 'readable' }))
   // Out of §6's order: written as their canonical documents are, and imported as them.
   const reordered = async (name: string, of: string, reorder: (doc: Doc) => Doc) => {
     const trip = cases.find(each => each.name === of)
-    const file = files.find(({ path }) => path === `format/micrographs/${of}.json`)
+    const file = files.find(({ path }) => path === `format/documents/${of}.json`)
     if (!trip || !file) {
       throw new Error(`No round trip ${of}`)
     }
@@ -1375,14 +1375,14 @@ async function roundTrips(): Promise<{ cases: RoundTrip[]; files: Generated[] }>
   return { cases, files }
 }
 
-async function locationTexts(): Promise<MicroSBOMOverlays<string, MicroSBOMOverlayValues>> {
+async function locationTexts(): Promise<FactsSBOMOverlays<string, FactsSBOMOverlayValues>> {
   const doc = compactDocument(RECORD_EXAMPLE)
   const parts = await Promise.all(
     [
       ['1.0', '31.0.0-jre'],
       ['2.0', '32.0.0-jre'],
     ].map(async ([project, guava]) => {
-      const part = await MicroSBOMOverlays.load(doc, identity, MICRO_SBOM_OVERLAYS)
+      const part = await FactsSBOMOverlays.load(doc, identity, FACTS_SBOM_OVERLAYS)
       part.set('definedAt', [19, 18, 15], { file: 'a/pom.xml', text: `<project>\n  <version>${project}</version>\n</project>\n` })
       part.set('declarations', [19, 18, 15, 6], {
         end: 961,
@@ -1393,7 +1393,7 @@ async function locationTexts(): Promise<MicroSBOMOverlays<string, MicroSBOMOverl
       return part
     }),
   )
-  return composeMicroSBOMOverlays(MICRO_SBOM_OVERLAYS, identity, parts)
+  return composeFactsSBOMOverlays(FACTS_SBOM_OVERLAYS, identity, parts)
 }
 
 // App reads alpha, which brings in beta; lib reads the same alpha with a beta that brings in gamma,
@@ -1433,7 +1433,7 @@ function copiedTreeRecords(): Record<string, unknown>[] {
 // App reads alpha, which brings in beta; delta, which no group reads, is listed as unreached, and
 // app declares it where `declared`.
 async function unreachedDelta(declared: boolean): Promise<Doc> {
-  const doc = laidOut(MICRO_SBOM_SPEC, [
+  const doc = laidOut(FACTS_SBOM_SPEC, [
     { type: 'package', id: 'alpha@1' },
     { type: 'package', id: 'beta@1' },
     { type: 'package', id: 'delta@1' },
@@ -1448,15 +1448,15 @@ async function unreachedDelta(declared: boolean): Promise<Doc> {
   if (!declared) {
     return doc
   }
-  const overlays = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, CORPUS_REGISTRIES['micro-sbom'])
+  const overlays = await FactsSBOMOverlays.load(JSON.stringify(doc), identity, CORPUS_REGISTRIES['facts-sbom'])
   const numbering = await overlays.store.numbering()
   overlays.set('declarations', [9, 8, 7, 5].map(position => numbering.node(position)), { file: 'app/build.file' })
-  return JSON.parse(await exportedText(overlays, { encoding: 'micrograph' }))
+  return JSON.parse(await exportedText(overlays, { encoding: 'text' }))
 }
 
 async function lockfileFormCases(): Promise<ValidateCase[]> {
-  const copied = laidOut(MICRO_SBOM_SPEC, copiedTreeRecords())
-  const unreachedRead = laidOut(MICRO_SBOM_SPEC, lockfileRecords().map((record, at) => (at === 12 ? { ...record, unreached: [4] } : record)))
+  const copied = laidOut(FACTS_SBOM_SPEC, copiedTreeRecords())
+  const unreachedRead = laidOut(FACTS_SBOM_SPEC, lockfileRecords().map((record, at) => (at === 12 ? { ...record, unreached: [4] } : record)))
   return Promise.all(
     [
       { name: 'W13/copied-tree', document: copied, expected: ['W13'] },
@@ -1470,7 +1470,7 @@ async function lockfileFormCases(): Promise<ValidateCase[]> {
 
 // An overlay case's problems in full, so each runner checks their messages.
 async function withProblems(each: ValidateCase): Promise<ValidateCase> {
-  const problems = await validateMicroSBOM(JSON.stringify(each.document), CORPUS_REGISTRIES[each.registry ?? 'micro-sbom'], {
+  const problems = await validateFactsSBOM(JSON.stringify(each.document), CORPUS_REGISTRIES[each.registry ?? 'facts-sbom'], {
     lockfileForm: each.lockfileForm ?? true,
   })
   return {
@@ -1490,7 +1490,7 @@ type LoadAnswer =
 
 // Each overlay's name, or, for a declared one sharing its name with a built-in
 // or another declared one, its name, `#` and its declaration's index (§3a).
-function macrographKeys(
+function readableKeys(
   owners: GraphOverlayOwners,
   keys: readonly string[],
   index: (declared: GraphDeclared) => number,
@@ -1513,16 +1513,16 @@ function macrographKeys(
 
 // Each overlay's subjects by their positions in the document, each with its values' canonical JSON.
 export async function corpusLoadAnswer(doc: unknown, registry: CorpusRegistryName): Promise<LoadAnswer> {
-  let loaded: MicroSBOMOverlays<string, Record<string, unknown>>
+  let loaded: FactsSBOMOverlays<string, Record<string, unknown>>
   try {
-    loaded = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, CORPUS_REGISTRIES[registry])
+    loaded = await FactsSBOMOverlays.load(JSON.stringify(doc), identity, CORPUS_REGISTRIES[registry])
   } catch (error) {
-    if (error instanceof GraphOverlayError || error instanceof GraphBudgetError || error instanceof MicroSBOMRecordError) {
+    if (error instanceof GraphOverlayError || error instanceof GraphBudgetError || error instanceof FactsSBOMRecordError) {
       return { refused: error.message }
     }
     throw error
   }
-  const keys = macrographKeys(loaded.owners, loaded.keys, firstDeclaration(documentDeclarations(doc)))
+  const keys = readableKeys(loaded.owners, loaded.keys, firstDeclaration(documentDeclarations(doc)))
   const overlays = await Promise.all(
     [...keys]
       .sort(([, x], [, y]) => compareCodeUnits(x, y))
@@ -1537,11 +1537,11 @@ export async function corpusLoadAnswer(doc: unknown, registry: CorpusRegistryNam
 
 // A loaded document's declarations by their indices, those a reader skips (E3) left out.
 function documentDeclarations(doc: unknown): ReadonlyMap<number, GraphDeclared> {
-  const layout = graphLayout(MICRO_SBOM_SPEC, doc)
+  const layout = graphLayout(FACTS_SBOM_SPEC, doc)
   if ('rule' in layout) {
     throw new Error(`A loaded document breaks ${layout.rule}`)
   }
-  const block = MICRO_SBOM_SPEC.declarations
+  const block = FACTS_SBOM_SPEC.declarations
   const keys = new Set(block.keys.values())
   const records = new Map<number, GraphDeclarationMembers>()
   for (const [at, record] of layout.declarations.entries()) {
@@ -1556,7 +1556,7 @@ function documentDeclarations(doc: unknown): ReadonlyMap<number, GraphDeclared> 
       records.set(at, { known, unknown })
     }
   }
-  return readGraphDeclarations(records, MICRO_SBOM_SPEC.subjects, MICRO_SBOM_BUILT_INS).read
+  return readGraphDeclarations(records, FACTS_SBOM_SPEC.subjects, FACTS_SBOM_BUILT_INS).read
 }
 
 // A declaration's index in a document's declarations: the first of those equal to it.
@@ -1576,9 +1576,9 @@ function firstDeclaration(declarations: ReadonlyMap<number, GraphDeclared>): (de
   }
 }
 
-// The micrograph a document's loaded overlays write again, with the nodes they were loaded for.
+// The text a document's loaded overlays write again, with the nodes they were loaded for.
 export async function corpusRewritten(doc: unknown, registry: CorpusRegistryName): Promise<string> {
-  return exportedText(await MicroSBOMOverlays.load(JSON.stringify(doc), identity, CORPUS_REGISTRIES[registry]), { encoding: 'micrograph' })
+  return exportedText(await FactsSBOMOverlays.load(JSON.stringify(doc), identity, CORPUS_REGISTRIES[registry]), { encoding: 'text' })
 }
 
 // The text a rewrite writes, or its refusal for dropping what the reader does not know (E8).
@@ -1589,7 +1589,7 @@ export async function corpusRewrite(
   try {
     return { rewritten: await corpusRewritten(doc, registry) }
   } catch (error) {
-    if (error instanceof MicroSBOMRecordError && error.rule === 'E8') {
+    if (error instanceof FactsSBOMRecordError && error.rule === 'E8') {
       return { rewriteRefused: error.message }
     }
     throw error
@@ -1601,7 +1601,7 @@ export type ListAnswer = GraphDocumentOverlays | { readonly refused: string }
 // The overlays a document has records of, as the engine lists them.
 export async function corpusListAnswer(doc: unknown, registry: CorpusRegistryName): Promise<ListAnswer> {
   try {
-    return await graphDocumentOverlays(MICRO_SBOM_SPEC, new TextEncoder().encode(JSON.stringify(doc)), CORPUS_REGISTRIES[registry], MICRO_SBOM_BUILT_INS)
+    return await graphDocumentOverlays(FACTS_SBOM_SPEC, new TextEncoder().encode(JSON.stringify(doc)), CORPUS_REGISTRIES[registry], FACTS_SBOM_BUILT_INS)
   } catch (error) {
     if (error instanceof GraphOverlayError || error instanceof GraphRecordError) {
       return { refused: error.message }
@@ -1616,15 +1616,15 @@ async function loadCases(
   overlays: readonly ValidateCase[],
 ): Promise<string[]> {
   const lines: string[] = []
-  for (const { name, registry, micrograph } of trips) {
-    const file = files.find(({ path }) => path === `format/micrographs/${micrograph}.json`)
+  for (const { name, registry, document } of trips) {
+    const file = files.find(({ path }) => path === `format/documents/${document}.json`)
     if (!file) {
-      throw new Error(`No micrograph ${micrograph} was generated`)
+      throw new Error(`No document ${document} was generated`)
     }
     const doc: unknown = JSON.parse(compactDocument(file.text))
-    lines.push(JSON.stringify({ name, from: 'snapshot', registry, micrograph, expected: await corpusLoadAnswer(doc, registry), listed: await corpusListAnswer(doc, registry) }))
+    lines.push(JSON.stringify({ name, from: 'snapshot', registry, document, expected: await corpusLoadAnswer(doc, registry), listed: await corpusListAnswer(doc, registry) }))
   }
-  for (const { name, registry = 'micro-sbom', document } of overlays) {
+  for (const { name, registry = 'facts-sbom', document } of overlays) {
     const expected = await corpusLoadAnswer(document, registry)
     const rewritten = 'refused' in expected ? {} : await corpusRewrite(document, registry)
     lines.push(JSON.stringify({ name, from: 'snapshot', registry, validate: name, expected, ...rewritten, listed: await corpusListAnswer(document, registry) }))
@@ -1639,7 +1639,7 @@ export async function formatFiles(): Promise<Generated[]> {
     { path: 'format/core.jsonl', text: `${coreCases().map(coreLine).join('\n')}\n` },
     { path: 'format/validate.jsonl', text: `${[...validateCases(), ...overlays, ...(await lockfileFormCases())].map(validateLine).join('\n')}\n` },
     { path: 'format/overlays.jsonl', text: `${(await loadCases(cases, files, overlays)).join('\n')}\n` },
-    { path: 'format/text.jsonl', text: `${(await textCases()).map(({ name, from = 'construction', ...each }) => JSON.stringify({ name, from, registry: 'micro-sbom', ...each })).join('\n')}\n` },
+    { path: 'format/text.jsonl', text: `${(await textCases()).map(({ name, from = 'construction', ...each }) => JSON.stringify({ name, from, registry: 'facts-sbom', ...each })).join('\n')}\n` },
     { path: 'format/write.jsonl', text: `${writeCases().map(writeLine).join('\n')}\n` },
     { path: 'format/store.jsonl', text: `${(await storeCases()).map(storeLine).join('\n')}\n` },
     { path: 'format/roundtrip.jsonl', text: `${cases.map(each => JSON.stringify(each)).join('\n')}\n` },

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { validateGraph } from '@socketsecurity/micrograph/graph-validate'
+import { validateGraph } from '@socketsecurity/facts/graph-validate'
 
 import { galaxyFile, writeGalaxy } from './generate.ts'
 import { flight, galaxySpec, openGalaxy, reach } from './galaxy.ts'

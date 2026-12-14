@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
 import { LockfileWorkspace, addSingleMemberProducer, lockfileGraph, singleMemberGraph } from '../../src/lockfile/lockfile.js'
-import { MicroSBOMStore } from '../../src/store/store.js'
-import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
-import { MICRO_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
+import { FactsSBOMStore } from '../../src/store/store.js'
+import { FactsSBOMOverlays } from '../../src/overlay/overlay.js'
+import { FACTS_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
 
 import type {
   LockfileGraph,
@@ -51,7 +51,7 @@ function documentOf(
   }
 }
 
-function overlaysOf(store: MicroSBOMStore<string>): SingleMemberOverlays {
+function overlaysOf(store: FactsSBOMStore<string>): SingleMemberOverlays {
   return { store, atomically: write => write() }
 }
 
@@ -62,7 +62,7 @@ function compact(readings: readonly SingleMemberDependencies[]) {
 }
 
 async function roundTrip(doc: SingleMemberDocument) {
-  const store = new MicroSBOMStore((id: string) => id)
+  const store = new FactsSBOMStore((id: string) => id)
   const nodes = new Map<string, number>()
   const producer = await addSingleMemberProducer(overlaysOf(store), doc, (_, packageAt) => {
     for (const ref of doc.refs) {
@@ -177,7 +177,7 @@ describe('single-member graphs', () => {
         ['pkg:a', ['pkg:root']],
       ],
     })
-    const store = new MicroSBOMStore((id: string) => id)
+    const store = new FactsSBOMStore((id: string) => id)
     await addSingleMemberProducer(overlaysOf(store), doc, () => {})
     const groups = (await store.document()).g ?? []
     expect(groups.map(group => group.n)).toEqual(['deps', 'deps.2'])
@@ -193,7 +193,7 @@ describe('single-member graphs', () => {
         ['pkg:three', [{ dependsOn: [], unresolved: true }]],
       ],
     })
-    const store = new MicroSBOMStore((id: string) => id)
+    const store = new FactsSBOMStore((id: string) => id)
     const producer = await addSingleMemberProducer(overlaysOf(store), documentOf(dependencies, undefined, DOCUMENT), () => {})
     await expect(singleMemberGraph(store, producer, 'deps', { key: 'document', readings: [{ dependsOn: [] }] }, unwritable)).rejects.toThrow(
       new Error('The root member document is neither a package nor the document'),
@@ -205,7 +205,7 @@ describe('single-member graphs', () => {
     ['the root', 'root', new Error('The root pkg:root has no reading')],
   ])('refuses %s of no reading', async (_, empty, error) => {
     const doc = documentOf({ root: ['a'], a: [] })
-    const store = new MicroSBOMStore((id: string) => id)
+    const store = new FactsSBOMStore((id: string) => id)
     await expect(
       addSingleMemberProducer(overlaysOf(store), { ...doc, readings: ref => (ref === empty ? [] : doc.readings(ref)) }, () => {}),
     ).rejects.toThrow(error)
@@ -213,7 +213,7 @@ describe('single-member graphs', () => {
 
   type Member = LockfileMemberInput & { readonly graph: LockfileGraph }
 
-  async function producerOf(store: MicroSBOMStore<string>, ...workspaces: Member[][]): Promise<number> {
+  async function producerOf(store: FactsSBOMStore<string>, ...workspaces: Member[][]): Promise<number> {
     const listed: number[] = []
     for (const members of workspaces) {
       const workspace = new LockfileWorkspace(store)
@@ -227,7 +227,7 @@ describe('single-member graphs', () => {
 
   const none = lockfileGraph([], [])
 
-  it.each<[string, (store: MicroSBOMStore<string>, root: number, a: number) => Promise<number>, string]>([
+  it.each<[string, (store: FactsSBOMStore<string>, root: number, a: number) => Promise<number>, string]>([
     ['a node that is no producer', async (_, root) => root, 'Node 0 is not a producer'],
     [
       'two workspaces',
@@ -314,7 +314,7 @@ describe('single-member graphs', () => {
       'A dependency on pkg:root, the root, is not a module dependency',
     ],
   ])('refuses %s', async (_, producerIn, message) => {
-    const store = new MicroSBOMStore((id: string) => id)
+    const store = new FactsSBOMStore((id: string) => id)
     const root = store.add({ kind: 'package', id: 'pkg:root' })
     const a = store.add({ kind: 'package', id: 'pkg:a' })
     const producer = await producerIn(store, root, a)
@@ -322,14 +322,14 @@ describe('single-member graphs', () => {
   })
 
   it('refuses a group of another name', async () => {
-    const store = new MicroSBOMStore((id: string) => id)
+    const store = new FactsSBOMStore((id: string) => id)
     const producer = await addSingleMemberProducer(overlaysOf(store), documentOf({ root: [] }), () => {})
     await expect(singleMemberGraph(store, producer, 'other', DOCUMENT, unwritable)).rejects.toThrow('groups are not other, other.2')
   })
 
   it('leaves the store and overlays as they were when stating a value throws', async () => {
-    const store = new MicroSBOMStore((id: string) => id)
-    const overlays = new MicroSBOMOverlays(store, MICRO_SBOM_OVERLAYS)
+    const store = new FactsSBOMStore((id: string) => id)
+    const overlays = new FactsSBOMOverlays(store, FACTS_SBOM_OVERLAYS)
     const before = JSON.stringify(await overlays.document())
     const doc = documentOf({ root: ['a'], a: [] })
     await expect(
@@ -340,7 +340,7 @@ describe('single-member graphs', () => {
     ).rejects.toThrow('refused')
     expect(store.size).toBe(0)
     expect(JSON.stringify(await overlays.document())).toBe(before)
-    const fresh = new MicroSBOMStore((id: string) => id)
+    const fresh = new FactsSBOMStore((id: string) => id)
     expect(await addSingleMemberProducer(overlaysOf(store), doc, () => {})).toBe(
       await addSingleMemberProducer(overlaysOf(fresh), doc, () => {}),
     )

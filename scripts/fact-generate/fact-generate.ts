@@ -1,11 +1,11 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-import { generateMicroSBOMModule, generateMicroSBOMSpecModule } from '@socketsecurity/micrograph/fact-generate'
+import { generateFactsSBOMModule, generateFactsSBOMSpecModule } from '@socketsecurity/facts/fact-generate'
 
 const ROOT = new URL('../../', import.meta.url)
-const SPEC = 'crates/micrograph/src/query/facts/micro-sbom.spec.json'
-const REGISTRIES = ['src/overlay/micro-sbom-overlays.json', 'src/cyclonedx/cyclonedx-overlays.json', 'src/spdx/spdx-overlays.json']
+const SPEC = 'crates/facts/src/query/facts/facts-sbom.spec.json'
+const REGISTRIES = ['src/overlay/facts-sbom-overlays.json', 'src/cyclonedx/cyclonedx-overlays.json', 'src/spdx/spdx-overlays.json']
 const CLIENTS = [
   ['test/helpers/example-facts.json', 'test/helpers/example-facts.generated.ts'],
   ['scripts/host-build/host-facts.json', 'scripts/host-build/host-facts.generated.ts'],
@@ -18,10 +18,10 @@ const read = (path: string): unknown => JSON.parse(readFileSync(new URL(path, RO
 export function factModules(): ReadonlyMap<string, string> {
   return new Map([
     [
-      'src/facts/micro-sbom-facts.generated.ts',
-      generateMicroSBOMSpecModule(read(SPEC), REGISTRIES.map(read), { source: `${SPEC} and the built-in registries` }),
+      'src/facts/facts-sbom-facts.generated.ts',
+      generateFactsSBOMSpecModule(read(SPEC), REGISTRIES.map(read), { source: `${SPEC} and the built-in registries` }),
     ],
-    ...CLIENTS.map(([declarations, module]) => [module, generateMicroSBOMModule(read(declarations), { source: declarations })] as const),
+    ...CLIENTS.map(([declarations, module]) => [module, generateFactsSBOMModule(read(declarations), { source: declarations })] as const),
   ])
 }
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
-import { MICRO_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
+import { FactsSBOMOverlays } from '../../src/overlay/overlay.js'
+import { FACTS_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
 import { readCorpus } from '../helpers/test-corpus.js'
 import { identity } from '../helpers/test-utils.js'
 
@@ -9,7 +9,7 @@ const TEXT = readCorpus('documents/workspaces-1.json')
 
 describe('Closing overlays', () => {
   it('refuses every later read or write of values, and leaves the store to close apart', async () => {
-    const overlays = await MicroSBOMOverlays.load(TEXT, identity, MICRO_SBOM_OVERLAYS)
+    const overlays = await FactsSBOMOverlays.load(TEXT, identity, FACTS_SBOM_OVERLAYS)
     const [producer] = (await overlays.store.numbering()).table('producer')
     if (producer === undefined) {
       throw new Error('A producer')
@@ -28,7 +28,7 @@ describe('Closing overlays', () => {
   })
 
   it('stop a write broken off early without holding the store', async () => {
-    const overlays = await MicroSBOMOverlays.load(TEXT, identity, MICRO_SBOM_OVERLAYS)
+    const overlays = await FactsSBOMOverlays.load(TEXT, identity, FACTS_SBOM_OVERLAYS)
     const whole = await overlays.document()
     for await (const piece of overlays.chunks(2)) {
       expect(piece.length).toBe(2)

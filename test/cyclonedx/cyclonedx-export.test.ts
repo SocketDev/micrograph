@@ -1,15 +1,15 @@
 import { describe, expect, it } from 'vitest'
 
-import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
+import { FactsSBOMOverlays } from '../../src/overlay/overlay.js'
 import { isJsonObject } from '../../src/util/canonical-json.js'
 import {
-  MICRO_SBOM_OVERLAYS,
-  MICRO_SBOM_OVERLAY_DECLARATIONS,
+  FACTS_SBOM_OVERLAYS,
+  FACTS_SBOM_OVERLAY_DECLARATIONS,
   defineGraphOverlayRegistry,
 } from '../../src/overlay/overlay-registry.js'
 import { GraphBudgetError } from '../../src/graph/graph-errors.js'
 import { GraphTreeMeter } from '../../src/overlay/subject-index.js'
-import { MicroSBOMStore } from '../../src/store/store.js'
+import { FactsSBOMStore } from '../../src/store/store.js'
 import { CYCLONEDX_FULL, CYCLONEDX_NO_ROOT } from '../helpers/test-cyclonedx.js'
 import { cycloneDX16Errors } from '../helpers/test-cyclonedx-schema.js'
 import {
@@ -23,7 +23,7 @@ import {
   dep,
   identity,
   memberLayers,
-  microSBOMOf,
+  factsSBOMOf,
   moduleDep,
   newStore,
   pkg,
@@ -37,7 +37,7 @@ import { addCycloneDX } from '../../src/cyclonedx/cyclonedx-read.js'
 import { writeCycloneDX } from '../../src/cyclonedx/cyclonedx-write.js'
 
 import type { GraphOverlayValues } from '../../src/overlay/overlay-registry.js'
-import type { MicroSBOMLoadOptions } from '../../src/overlay/overlay.js'
+import type { FactsSBOMLoadOptions } from '../../src/overlay/overlay.js'
 import type { ReadBack, ReferenceComponent, ReferenceProjection } from '../helpers/test-export-reference.js'
 import type { JsonValue } from '../../src/util/canonical-json.js'
 import type { CycloneDXJsonObject } from '../../src/cyclonedx/cyclonedx-bom.js'
@@ -46,7 +46,7 @@ import type { CycloneDXComponentsOf } from '../../src/cyclonedx/cyclonedx-export
 type Values = GraphOverlayValues<typeof REGISTRY>
 
 const REGISTRY = defineGraphOverlayRegistry({
-  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
+  ...FACTS_SBOM_OVERLAY_DECLARATIONS,
   ...CYCLONEDX_OVERLAY_DECLARATIONS,
 })
 
@@ -55,8 +55,8 @@ const FIELDS: CycloneDXComponentsOf = {
   member: ({ key }) => ({ type: 'application', name: key }),
 }
 
-async function loaded(doc: unknown, options: MicroSBOMLoadOptions = {}) {
-  return MicroSBOMOverlays.load(JSON.stringify(microSBOMOf(JSON.parse(JSON.stringify(doc)))), identity, REGISTRY, options)
+async function loaded(doc: unknown, options: FactsSBOMLoadOptions = {}) {
+  return FactsSBOMOverlays.load(JSON.stringify(factsSBOMOf(JSON.parse(JSON.stringify(doc)))), identity, REGISTRY, options)
 }
 
 const COMPLETENESS: ReadonlyMap<JsonValue | undefined, ReferenceComponent['completeness']> = new Map([
@@ -102,7 +102,7 @@ function statedBy(bom: CycloneDXJsonObject): ReferenceProjection {
 }
 
 async function readBack(bom: CycloneDXJsonObject): Promise<Map<string, ReadBack>> {
-  const overlays = new MicroSBOMOverlays(new MicroSBOMStore(identity), REGISTRY)
+  const overlays = new FactsSBOMOverlays(new FactsSBOMStore(identity), REGISTRY)
   await addCycloneDX(overlays, bom)
   return dependenciesIn(await overlays.store.document(), ref => ref)
 }
@@ -237,7 +237,7 @@ describe('exportCycloneDX', () => {
 
   it('projects a store the host built as it projects its document', async () => {
     const { store, producer } = reactor(newStore())
-    const held = await exportCycloneDX(new MicroSBOMOverlays(store, REGISTRY), producer, FIELDS)
+    const held = await exportCycloneDX(new FactsSBOMOverlays(store, REGISTRY), producer, FIELDS)
     expect(held).toEqual(await checked(await store.document()))
   })
 
@@ -248,7 +248,7 @@ describe('exportCycloneDX', () => {
       return store.add({ kind: 'workspace', root: member, members: [member] })
     })
     const producer = store.add({ kind: 'producer', tool: 't', workspaces })
-    const boms = await exportCycloneDX(new MicroSBOMOverlays(store, REGISTRY), producer, FIELDS)
+    const boms = await exportCycloneDX(new FactsSBOMOverlays(store, REGISTRY), producer, FIELDS)
     expect(boms.map(bom => parseCycloneDX(bom).root)).toEqual(['one', 'two'])
     expect(boms.map(bom => parseCycloneDX(bom).components[0]?.bomRef)).toEqual(['one', 'two'])
     await checked(await store.document())
@@ -263,7 +263,7 @@ describe('exportCycloneDX', () => {
       return store.add({ kind: 'workspace', root: member, members: [member] })
     })
     const producer = store.add({ kind: 'producer', tool: 't', workspaces })
-    const overlays = new MicroSBOMOverlays(store, REGISTRY)
+    const overlays = new FactsSBOMOverlays(store, REGISTRY)
     const separately = new GraphTreeMeter()
     for (const workspace of workspaces) {
       await projectCycloneDX(overlays, producer, workspace, { ...FIELDS, meter: separately })
@@ -284,7 +284,7 @@ describe('exportCycloneDX', () => {
 
   it('ignores a lockfile location the host states of no dependency of the member', async () => {
     const { store, producer, workspace, parent, usesGuava } = reactor(newStore())
-    const overlays = new MicroSBOMOverlays(store, REGISTRY)
+    const overlays = new FactsSBOMOverlays(store, REGISTRY)
     overlays.state('writtenAt', [producer, workspace, parent, usesGuava], { file: 'parent.lock' })
     const [bom] = await exportCycloneDX(overlays, producer, FIELDS)
     expect(JSON.stringify(bom)).not.toContain('parent.lock')
@@ -293,7 +293,7 @@ describe('exportCycloneDX', () => {
   it('writes the generating program as a tool and defining and lockfile files as occurrences', async () => {
     const nodes = reactor(newStore())
     const { store, producer, workspace, parent, a, b, usesGuava, usesFailureaccess } = nodes
-    const overlays = new MicroSBOMOverlays(store, REGISTRY)
+    const overlays = new FactsSBOMOverlays(store, REGISTRY)
     overlays.state('producer', [producer], { name: 'example-tool', version: '1.0.0' })
     overlays.state('environment', [producer, workspace], { java: '21' })
     overlays.state('definedAt', [producer, workspace, parent], { file: 'pom.xml' })
@@ -322,7 +322,7 @@ describe('exportCycloneDX', () => {
 
   it('writes the members the host gives in the schema’s order, and no others', async () => {
     const { store, producer } = reactor(newStore())
-    const [bom] = await exportCycloneDX(new MicroSBOMOverlays(store, REGISTRY), producer, {
+    const [bom] = await exportCycloneDX(new FactsSBOMOverlays(store, REGISTRY), producer, {
       package: ({ id }) => ({ purl: id, version: '1', name: 'n', type: 'library', group: 'g' }),
       member: ({ key }) => ({ type: 'application', name: key }),
     })
@@ -332,14 +332,14 @@ describe('exportCycloneDX', () => {
   })
 
   it('writes a BOM read from CycloneDX back as read', async () => {
-    const overlays = new MicroSBOMOverlays(new MicroSBOMStore(identity), REGISTRY)
+    const overlays = new FactsSBOMOverlays(new FactsSBOMStore(identity), REGISTRY)
     const producer = await addCycloneDX(overlays, CYCLONEDX_FULL)
     expect(await exportCycloneDX(overlays, producer, FIELDS)).toEqual([await writeCycloneDX(overlays, producer)])
   })
 
   it('writes each claim of the generating program as a tool, and the first claim of a read BOM member', async () => {
     const { store, producer } = reactor(newStore())
-    const overlays = new MicroSBOMOverlays(store, REGISTRY)
+    const overlays = new FactsSBOMOverlays(store, REGISTRY)
     overlays.state('producer', [producer], { name: 'example-tool', version: '2.0.0' })
     overlays.state('producer', [producer], { name: 'example-tool', version: '1.0.0' })
     const [bom] = await exportCycloneDX(overlays, producer, FIELDS)
@@ -352,7 +352,7 @@ describe('exportCycloneDX', () => {
         ],
       },
     })
-    const read = new MicroSBOMOverlays(new MicroSBOMStore(identity), REGISTRY)
+    const read = new FactsSBOMOverlays(new FactsSBOMStore(identity), REGISTRY)
     const from = await addCycloneDX(read, CYCLONEDX_FULL)
     const version = cycloneDXComponentOverlay('version')
     const [pkg = -1] = (await read.under(version, [from])).keys()
@@ -371,7 +371,7 @@ describe('exportCycloneDX', () => {
       const app = store.add({ kind: 'member', key: 'app', dependencyGroups: [main] })
       const workspace = store.add({ kind: 'workspace', root: app, members: [app] })
       const producer = store.add({ kind: 'producer', tool: 't', workspaces: [workspace] })
-      await expect(exportCycloneDX(new MicroSBOMOverlays(store, REGISTRY), producer, FIELDS)).rejects.toEqual(
+      await expect(exportCycloneDX(new FactsSBOMOverlays(store, REGISTRY), producer, FIELDS)).rejects.toEqual(
         new CycloneDXError('invalidRef', `${JSON.stringify(id)} cannot be a bom-ref`),
       )
     }
@@ -384,7 +384,7 @@ describe('exportCycloneDX', () => {
     const lib = store.add({ kind: 'member', key: 'lib' })
     const workspace = store.add({ kind: 'workspace', root: app, members: [app, lib] })
     const producer = store.add({ kind: 'producer', tool: 't', workspaces: [workspace] })
-    await expect(exportCycloneDX(new MicroSBOMOverlays(store, REGISTRY), producer, FIELDS)).rejects.toMatchObject({
+    await expect(exportCycloneDX(new FactsSBOMOverlays(store, REGISTRY), producer, FIELDS)).rejects.toMatchObject({
       rule: 'duplicateBomRef',
     })
   })
@@ -396,7 +396,7 @@ describe('exportCycloneDX', () => {
     const app = store.add({ kind: 'member', key: 'app', dependencyGroups: [main] })
     const workspace = store.add({ kind: 'workspace', root: app, members: [app] })
     const producer = store.add({ kind: 'producer', tool: 't', workspaces: [workspace] })
-    await expect(exportCycloneDX(new MicroSBOMOverlays(store, REGISTRY), producer, FIELDS)).rejects.toMatchObject({
+    await expect(exportCycloneDX(new FactsSBOMOverlays(store, REGISTRY), producer, FIELDS)).rejects.toMatchObject({
       rule: 'W3b',
     })
   })
@@ -440,7 +440,7 @@ describe('exportCycloneDX', () => {
   })
 
   it('projects a BOM read without metadata.component without one', async () => {
-    const overlays = new MicroSBOMOverlays(new MicroSBOMStore(identity), REGISTRY)
+    const overlays = new FactsSBOMOverlays(new FactsSBOMStore(identity), REGISTRY)
     const producer = await addCycloneDX(overlays, CYCLONEDX_NO_ROOT)
     const stored = overlays.store.readStored(producer)
     const [workspace] = stored.kind === 'producer' ? stored.workspaces : []
@@ -455,7 +455,7 @@ describe('exportCycloneDX', () => {
 
   it('projects with a registry of the format’s overlays alone', async () => {
     const { store, producer, workspace } = reactor(newStore())
-    const bom = await projectCycloneDX(new MicroSBOMOverlays(store, MICRO_SBOM_OVERLAYS), producer, workspace, FIELDS)
+    const bom = await projectCycloneDX(new FactsSBOMOverlays(store, FACTS_SBOM_OVERLAYS), producer, workspace, FIELDS)
     expect(cycloneDX16Errors(bom)).toEqual([])
   })
 })

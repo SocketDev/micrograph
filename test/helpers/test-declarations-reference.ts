@@ -1,5 +1,5 @@
-import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
-import { MICRO_SBOM_BUILT_INS } from '../../src/format/micro-sbom-built-ins.js'
+import { FACTS_SBOM_SPEC } from '../../src/format/document.js'
+import { FACTS_SBOM_BUILT_INS } from '../../src/format/facts-sbom-built-ins.js'
 import { graphKeyedRecord } from '../../src/overlay/overlay-declarations.js'
 import { isGraphSharedSpec } from '../../src/overlay/overlay-registry.js'
 import { canonicalJson, compareCodeUnits } from '../../src/util/canonical-json.js'
@@ -92,7 +92,7 @@ export function referenceDeclarations(
     if (!spec) {
       throw new Error(`The registry has no overlay ${name}`)
     }
-    const builtIn = MICRO_SBOM_BUILT_INS.get(name)
+    const builtIn = FACTS_SBOM_BUILT_INS.get(name)
     const own = declarationOf(name, spec)
     if (!builtIn || declarationOf(name, builtIn).key !== own.key) {
       owners.set(name, own)
@@ -118,7 +118,7 @@ export function referenceDeclarations(
       .map(each => {
         const uses = each.uses.map(use => positions.get(use.key) ?? Number.NaN).sort((x, y) => x - y)
         const record = { ...each.content, ...(uses.length ? { uses } : {}) }
-        return { each, text: canonicalJson(graphKeyedRecord(MICRO_SBOM_SPEC.declarations, record)) }
+        return { each, text: canonicalJson(graphKeyedRecord(FACTS_SBOM_SPEC.declarations, record)) }
       })
       .sort((x, y) => compareCodeUnits(x.text, y.text))
     for (const { each, text } of ordered) {

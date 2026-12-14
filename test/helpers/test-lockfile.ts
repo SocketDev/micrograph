@@ -1,4 +1,4 @@
-import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
+import { FACTS_SBOM_SPEC } from '../../src/format/document.js'
 import { graphExtensionProblems } from '../../src/graph/graph-validate.js'
 import { engine } from '../../src/engine/engine.js'
 import { engineCall } from '../../src/graph/graph-errors.js'
@@ -69,7 +69,7 @@ export async function lockfileEncoding(flags: number, members: readonly Contents
 
 export async function lockfileFormProblems(document: unknown, declared: LockfileDeclared | undefined): Promise<GraphProblem[]> {
   const overlays = declared ? [{ name: declared.name, subject: declared.subject, paths: Int32Array.from(declared.paths.flat()) }] : []
-  return (await graphExtensionProblems(MICRO_SBOM_SPEC, documentText(document), overlays)).problems
+  return (await graphExtensionProblems(FACTS_SBOM_SPEC, documentText(document), overlays)).problems
 }
 
 function lists(value: unknown): number[][] {

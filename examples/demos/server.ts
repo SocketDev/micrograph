@@ -376,5 +376,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     throw new RangeError(`--port takes a port number, not ${values.port}`)
   }
   const { url } = await startGallery(DEMOS, port)
-  console.log(`μgraph demos on ${url}demos`)
+  console.log(`Socket Facts demos on ${url}demos`)
 }

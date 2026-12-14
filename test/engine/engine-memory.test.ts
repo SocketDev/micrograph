@@ -1,15 +1,15 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
+import { FACTS_SBOM_SPEC } from '../../src/format/document.js'
 import { GraphBudgetError } from '../../src/graph/graph-errors.js'
 import { GraphQueryEngine, Q } from '../../src/query/graph-query.js'
-import { MicroSBOMStore } from '../../src/store/store.js'
+import { FactsSBOMStore } from '../../src/store/store.js'
 import { documentOf } from '../helpers/test-record-list.js'
 import { NATIVE, documentText } from '../helpers/test-query.js'
 import { dependencyLayers, identity } from '../helpers/test-utils.js'
 
 const INITIAL = NATIVE.engineMemory().limit
-const TEXT = documentText(documentOf(MICRO_SBOM_SPEC, dependencyLayers(3)))
+const TEXT = documentText(documentOf(FACTS_SBOM_SPEC, dependencyLayers(3)))
 const PATHS = Q.paths('group', Q.nodes('dependencyGroup'), Q.nodes('dependency')).shortest(1000)
 
 afterEach(() => NATIVE.setEngineMemoryLimit(INITIAL))
@@ -27,10 +27,10 @@ describe('engine memory', () => {
 
   it('draws what stores and engines hold until they close', async () => {
     const before = NATIVE.engineMemory().used
-    const { store } = await MicroSBOMStore.load(TEXT, identity)
+    const { store } = await FactsSBOMStore.load(TEXT, identity)
     const stored = NATIVE.engineMemory().used
     expect(stored).toBeGreaterThan(before)
-    const engine = new GraphQueryEngine(MICRO_SBOM_SPEC, TEXT)
+    const engine = new GraphQueryEngine(FACTS_SBOM_SPEC, TEXT)
     expect(NATIVE.engineMemory().used).toBeGreaterThan(stored)
     engine.close()
     expect(NATIVE.engineMemory().used).toBe(stored)
@@ -41,12 +41,12 @@ describe('engine memory', () => {
   it('refuses an engine the engine memory has no room for', () => {
     const { used, refused } = NATIVE.engineMemory()
     NATIVE.setEngineMemoryLimit(used)
-    expect(() => new GraphQueryEngine(MICRO_SBOM_SPEC, TEXT)).toThrow(GraphBudgetError)
+    expect(() => new GraphQueryEngine(FACTS_SBOM_SPEC, TEXT)).toThrow(GraphBudgetError)
     expect(NATIVE.engineMemory()).toMatchObject({ used, refused: refused + 1 })
   })
 
   it('fails a run the engine has no room for, and runs it once there is', async () => {
-    const engine = new GraphQueryEngine(MICRO_SBOM_SPEC, TEXT)
+    const engine = new GraphQueryEngine(FACTS_SBOM_SPEC, TEXT)
     const query = engine.compile(PATHS)
     const limit = NATIVE.engineMemory().used
     NATIVE.setEngineMemoryLimit(limit)
@@ -58,8 +58,8 @@ describe('engine memory', () => {
   })
 
   it('refuses a build step the engine has no room for, writing nothing', async () => {
-    const { store } = await MicroSBOMStore.load(TEXT, identity)
-    const more = documentText(documentOf(MICRO_SBOM_SPEC, dependencyLayers(5)))
+    const { store } = await FactsSBOMStore.load(TEXT, identity)
+    const more = documentText(documentOf(FACTS_SBOM_SPEC, dependencyLayers(5)))
     const before = await store.text()
     const limit = NATIVE.engineMemory().used
     NATIVE.setEngineMemoryLimit(limit)
@@ -75,9 +75,9 @@ describe('engine memory', () => {
   })
 
   it('fails a run over its own limit while another goes on', async () => {
-    const deep = documentText(documentOf(MICRO_SBOM_SPEC, dependencyLayers(12)))
-    const one = new GraphQueryEngine(MICRO_SBOM_SPEC, deep)
-    const other = new GraphQueryEngine(MICRO_SBOM_SPEC, deep)
+    const deep = documentText(documentOf(FACTS_SBOM_SPEC, dependencyLayers(12)))
+    const one = new GraphQueryEngine(FACTS_SBOM_SPEC, deep)
+    const other = new GraphQueryEngine(FACTS_SBOM_SPEC, deep)
     const [over, within] = await Promise.all([
       one.run(one.compile(PATHS), { memoryLimit: 1 }),
       other.run(other.compile(PATHS)),

@@ -17,7 +17,7 @@ const FIXTURES = [
 ] as const satisfies readonly (readonly [SizesFormat, unknown])[]
 
 describe('the size table', () => {
-  it.runIf(process.env['MICROGRAPH_SIZES'] === '1')(
+  it.runIf(process.env['FACTS_SIZES'] === '1')(
     'is written by `pnpm run sizes`',
     async () => {
       await writeSizes(README, CACHE, await sizesFingerprint(FIXTURES))

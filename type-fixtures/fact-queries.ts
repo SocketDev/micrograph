@@ -1,14 +1,14 @@
-import { MicroSBOMBuilder } from '@socketsecurity/micrograph/fact-builder'
-import { factEngine } from '@socketsecurity/micrograph/fact-engine'
-import { cmp, eq, field, glob } from '@socketsecurity/micrograph/fact-query'
-import { microSBOMBuilder, microSBOMQueries } from '@socketsecurity/micrograph/micro-sbom-facts'
+import { FactsSBOMBuilder } from '@socketsecurity/facts/fact-builder'
+import { factEngine } from '@socketsecurity/facts/fact-engine'
+import { cmp, eq, field, glob } from '@socketsecurity/facts/fact-query'
+import { factsSBOMBuilder, factsSBOMQueries } from '@socketsecurity/facts/facts-sbom-facts'
 
 import { DECLARATIONS, builder, queries } from '../test/helpers/example-facts.generated.js'
 
-import type { MicroSBOMDocument } from '@socketsecurity/micrograph/fact-document'
-import type { FactRow } from '@socketsecurity/micrograph/fact-query'
+import type { FactsSBOMDocument } from '@socketsecurity/facts/fact-document'
+import type { FactRow } from '@socketsecurity/facts/fact-query'
 
-const q = microSBOMQueries()
+const q = factsSBOMQueries()
 const client = queries()
 
 q.match(($) => {
@@ -111,7 +111,7 @@ const ids = q.query({ ids: 'list' }, (param) =>
 
 const row: FactRow<readonly ['workspace', 'word']> = [0, 0] // error TS2322
 
-export async function runs(document: MicroSBOMDocument): Promise<void> {
+export async function runs(document: FactsSBOMDocument): Promise<void> {
   const engine = await factEngine(document)
   await engine.run(ids) // error TS2554
   await engine.run(ids, { params: { other: ['x'] } }) // error TS2353
@@ -121,7 +121,7 @@ export async function runs(document: MicroSBOMDocument): Promise<void> {
 }
 
 export function states(): void {
-  const spec = microSBOMBuilder()
+  const spec = factsSBOMBuilder()
   const b = builder()
   const producer = b.producer({ tool: 'example' })
   const workspace = producer.workspace()
@@ -139,5 +139,5 @@ export function states(): void {
   b.state.definedAt(app, { file: 'pom.xml' })
   b.state.definedAt(producer.terms(workspace, 'app'), { file: 'pom.xml' }) // error TS2345
   b.state('definedAt', app, { file: 'pom.xml' }) // error TS2349
-  new MicroSBOMBuilder(DECLARATIONS, DECLARATIONS, (state) => state) // error TS2740
+  new FactsSBOMBuilder(DECLARATIONS, DECLARATIONS, (state) => state) // error TS2740
 }

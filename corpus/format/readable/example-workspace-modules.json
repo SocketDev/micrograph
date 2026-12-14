@@ -1,0 +1,32 @@
+{
+  "spec": "facts-sbom",
+  "encoding": "readable",
+  "version": 1,
+  "producers": [
+    {
+      "tool": "example-tool",
+      "source": "workspace.manifest",
+      "workspaces": [
+        {
+          "root": "app",
+          "members": [
+            {
+              "key": "app",
+              "dependencyGroups": [{ "name": "main", "direct": [1, 2] }]
+            },
+            {
+              "key": "lib",
+              "package": { "id": "lib@0.1.0" },
+              "dependencyGroups": [{ "name": "main", "direct": [0] }]
+            }
+          ],
+          "dependencies": [
+            { "package": { "id": "alpha@1.0.0" } },
+            { "member": "lib", "dependsOn": [0] },
+            { "package": { "id": "beta@2.0.0" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -4,21 +4,21 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { brotliCompress, constants } from 'node:zlib'
 
-import { isJsonObject } from '@socketsecurity/micrograph/canonical-json'
-import { exportCycloneDX } from '@socketsecurity/micrograph/cyclonedx-export'
-import { MICRO_SBOM_SPEC, isObject } from '@socketsecurity/micrograph/document'
-import { graphLayout } from '@socketsecurity/micrograph/graph-layout'
-import { GraphQueryEngine, Q } from '@socketsecurity/micrograph/graph-query'
-import { graphKindAt } from '@socketsecurity/micrograph/graph-spec'
-import { microSBOMNodesOf } from '@socketsecurity/micrograph/store'
+import { isJsonObject } from '@socketsecurity/facts/canonical-json'
+import { exportCycloneDX } from '@socketsecurity/facts/cyclonedx-export'
+import { FACTS_SBOM_SPEC, isObject } from '@socketsecurity/facts/document'
+import { graphLayout } from '@socketsecurity/facts/graph-layout'
+import { GraphQueryEngine, Q } from '@socketsecurity/facts/graph-query'
+import { graphKindAt } from '@socketsecurity/facts/graph-spec'
+import { factsSBOMNodesOf } from '@socketsecurity/facts/store'
 
-import { sizesBuilt, sizesMicrograph } from '../../scripts/sizes/sizes.ts'
+import { sizesBuilt, sizesText } from '../../scripts/sizes/sizes.ts'
 import { SEED, SHAPES, syntheticBom } from './bom.ts'
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import type { JsonValue } from '@socketsecurity/micrograph/canonical-json'
-import type { GraphQueryParams, GraphQueryPlan, GraphQueryResult, GraphQueryStats } from '@socketsecurity/micrograph/graph-query'
+import type { JsonValue } from '@socketsecurity/facts/canonical-json'
+import type { GraphQueryParams, GraphQueryPlan, GraphQueryResult, GraphQueryStats } from '@socketsecurity/facts/graph-query'
 
 const HERE = new URL('./', import.meta.url)
 
@@ -113,13 +113,13 @@ function block(name: string, kind?: number): Block {
 }
 
 const BLOCKS = new Map<string, Block>([
-  ...MICRO_SBOM_SPEC.blocks.map((index): [string, Block] => {
-    const kind = graphKindAt(MICRO_SBOM_SPEC, index)
+  ...FACTS_SBOM_SPEC.blocks.map((index): [string, Block] => {
+    const kind = graphKindAt(FACTS_SBOM_SPEC, index)
     return [kind.blockKey, block(kind.name, index)]
   }),
-  [MICRO_SBOM_SPEC.declarations.key, block('declaration')],
-  [MICRO_SBOM_SPEC.chunks.key, block('chunk')],
-  [MICRO_SBOM_SPEC.overlays.key, block('overlay')],
+  [FACTS_SBOM_SPEC.declarations.key, block('declaration')],
+  [FACTS_SBOM_SPEC.chunks.key, block('chunk')],
+  [FACTS_SBOM_SPEC.overlays.key, block('overlay')],
 ])
 
 function known<T>(value: T | undefined, what: string): T {
@@ -143,7 +143,7 @@ function string(value: JsonValue | undefined, what: string): string {
 
 type Micro = {
   readonly bytes: Uint8Array
-  // By position (query language §1): its record, and the package it is or names.
+  // By position (FactsQL §1): its record, and the package it is or names.
   readonly nodes: Region[]
   readonly named: (number | undefined)[]
   readonly regions: Region[]
@@ -154,9 +154,9 @@ type Micro = {
 
 async function micro(text: string): Promise<Micro> {
   const doc = asJson(text)
-  const layout = graphLayout(MICRO_SBOM_SPEC, doc)
+  const layout = graphLayout(FACTS_SBOM_SPEC, doc)
   if ('rule' in layout) {
-    throw new Error(`The micrograph breaks ${layout.rule}: ${layout.detail}`)
+    throw new Error(`The FactsSBOM breaks ${layout.rule}: ${layout.detail}`)
   }
   const regions: Region[] = []
   const nodes: Region[] = []
@@ -173,9 +173,9 @@ async function micro(text: string): Promise<Micro> {
     }
   })
   if (written !== text) {
-    throw new Error('The micrograph is not written as JSON.stringify writes its value')
+    throw new Error('The FactsSBOM is not written as JSON.stringify writes its value')
   }
-  const inputs = await microSBOMNodesOf(text)
+  const inputs = await factsSBOMNodesOf(text)
   const packageIds: string[] = []
   const packagePositions: number[] = []
   const indexAt = new Map<number, number>()
@@ -283,7 +283,7 @@ const WHY = Q.why(Q.named('package', 'id', Q.param('id')), WHY_K, { total: true 
 export async function xray(json: unknown): Promise<Xray> {
   let started = performance.now()
   const { overlays, producer } = await sizesBuilt(['cyclonedx', json])
-  const microText = await sizesMicrograph(overlays)
+  const microText = await sizesText(overlays)
   const refused = (what: string) => () => {
     throw new Error(`A BOM read from CycloneDX is written back as read, with no ${what} of the host's`)
   }
@@ -296,7 +296,7 @@ export async function xray(json: unknown): Promise<Xray> {
   const buildMs = since(started)
   const read = await micro(microText)
   started = performance.now()
-  const queries = new GraphQueryEngine(MICRO_SBOM_SPEC, read.bytes)
+  const queries = new GraphQueryEngine(FACTS_SBOM_SPEC, read.bytes)
   const engineMs = since(started)
   return {
     name: nameOf(json),

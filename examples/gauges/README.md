@@ -1,6 +1,6 @@
 # Gauges
 
-Steps, time and memory gauges for one engine run against its limits (query language §8: B2 to B5), and preset runs that hit each limit. The boards are [galton](../galton)'s.
+Steps, time and memory gauges for one engine run against its limits (FactsQL §8: B2 to B5), and preset runs that hit each limit. The boards are [galton](../galton)'s.
 
 ```sh
 pnpm run build:native && pnpm run build && node examples/gauges/server.ts

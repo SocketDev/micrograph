@@ -2,13 +2,13 @@ import { createHash } from 'node:crypto'
 
 import { beforeAll, describe, expect, it } from 'vitest'
 
-import { isObject } from '@socketsecurity/micrograph/document'
-import { exportMicroSBOM } from '@socketsecurity/micrograph/fact-document'
-import { GRAPH_QUERY_BUDGET } from '@socketsecurity/micrograph/graph-query'
-import { microSBOMQueryEngine } from '@socketsecurity/micrograph/micro-sbom-query'
-import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
-import { SOCKET_UNRESOLVED_OVERLAYS } from '@socketsecurity/micrograph/socket-overlays'
-import { validateMicroSBOM } from '@socketsecurity/micrograph/validate'
+import { isObject } from '@socketsecurity/facts/document'
+import { exportFactsSBOM } from '@socketsecurity/facts/fact-document'
+import { GRAPH_QUERY_BUDGET } from '@socketsecurity/facts/graph-query'
+import { factsSBOMQueryEngine } from '@socketsecurity/facts/facts-sbom-query'
+import { FactsSBOMOverlays } from '@socketsecurity/facts/overlay'
+import { SOCKET_UNRESOLVED_OVERLAYS } from '@socketsecurity/facts/socket-overlays'
+import { validateFactsSBOM } from '@socketsecurity/facts/validate'
 
 import { STRESS_REGISTRY, buildStressFacts, buildStressGraph, stressShape, stressTargets } from './stress-graph.js'
 import {
@@ -24,7 +24,7 @@ import {
   stressStats,
 } from './stress-queries.js'
 
-import type { GraphQueryBudget } from '@socketsecurity/micrograph/graph-query'
+import type { GraphQueryBudget } from '@socketsecurity/facts/graph-query'
 import type { StressBudgetCase, StressLimits, StressQuery, StressRun } from './stress-queries.js'
 
 const SHAPE = stressShape(1_000_000, 1)
@@ -81,22 +81,22 @@ beforeAll(async () => {
 
 describe('the stress generator', () => {
   it('writes the same document for the same seed', () => {
-    expect(createHash('sha256').update(text).digest('hex')).toBe('d6297a2121845b4bdf9e9a42fc76190993f4d221884ea818425aebd181d40596')
+    expect(createHash('sha256').update(text).digest('hex')).toBe('4061c6ec1e26485ea54651080e0505f9291aa8258fb3f345737eef810dbac8f3')
   })
 
   it('writes the same facts for the same seed', async () => {
     for (const values of ['all', 'members'] as const) {
-      const facts = async () => exportMicroSBOM((await buildStressFacts(stressShape(200_000, 1, values))).document)
+      const facts = async () => exportFactsSBOM((await buildStressFacts(stressShape(200_000, 1, values))).document)
       expect(await facts()).toBe(await facts())
     }
   })
 
   it('writes a document the spec accepts, lockfile form included', async () => {
-    expect(await validateMicroSBOM(text, STRESS_REGISTRY)).toEqual([])
+    expect(await validateFactsSBOM(text, STRESS_REGISTRY)).toEqual([])
   })
 
   it('writes a document the spec accepts with members values only', async () => {
-    expect(await validateMicroSBOM(await written(MEMBERS_SHAPE), STRESS_REGISTRY)).toEqual([])
+    expect(await validateFactsSBOM(await written(MEMBERS_SHAPE), STRESS_REGISTRY)).toEqual([])
   })
 
   it('writes the shapes the spec allows: cycles, module dependencies, replacements, flags, versions, unreached', () => {
@@ -139,9 +139,9 @@ describe('query budgets on a generated graph', () => {
   const cold = new Map<string, StressRun>()
 
   beforeAll(async () => {
-    const overlays = await MicroSBOMOverlays.load(text, (id: string) => id, STRESS_REGISTRY)
+    const overlays = await FactsSBOMOverlays.load(text, (id: string) => id, STRESS_REGISTRY)
     const bytes = new TextEncoder().encode(text)
-    const fresh = () => microSBOMQueryEngine(bytes, overlays, { unresolvedOverlays: SOCKET_UNRESOLVED_OVERLAYS })
+    const fresh = () => factsSBOMQueryEngine(bytes, overlays, { unresolvedOverlays: SOCKET_UNRESOLVED_OVERLAYS })
     const engine = fresh()
     const params = stressTargets(SHAPE)
     const base: StressLimits = { budget: GRAPH_QUERY_BUDGET, memoryLimit: STRESS_MEMORY_LIMIT, timeLimitMs: 120_000 }

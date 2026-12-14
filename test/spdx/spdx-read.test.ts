@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
-import { microSBOMMacrograph } from '../../src/format/macrograph.js'
-import { validateMicroSBOM } from '../../src/format/validate.js'
-import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
+import { factsSBOMReadable } from '../../src/format/readable.js'
+import { validateFactsSBOM } from '../../src/format/validate.js'
+import { FactsSBOMOverlays } from '../../src/overlay/overlay.js'
 import {
-  MICRO_SBOM_OVERLAY_DECLARATIONS,
+  FACTS_SBOM_OVERLAY_DECLARATIONS,
   defineGraphOverlayRegistry,
 } from '../../src/overlay/overlay-registry.js'
-import { MicroSBOMStore } from '../../src/store/store.js'
+import { FactsSBOMStore } from '../../src/store/store.js'
 import {
   SPDX_DOCUMENTS,
   SPDX_FULL,
@@ -25,19 +25,19 @@ import { nestedObjectText } from '../helpers/test-utils.js'
 import { spdxRun } from '../../src/spdx/spdx-equivalence.js'
 import { addSPDX } from '../../src/spdx/spdx-read.js'
 
-import type { MicroSBOMListFlags } from '../../src/format/document.js'
-import type { MicroSBOMMacrographWorkspace } from '../../src/format/macrograph.js'
+import type { FactsSBOMListFlags } from '../../src/format/document.js'
+import type { FactsSBOMReadableWorkspace } from '../../src/format/readable.js'
 import type { GraphOverlayValues } from '../../src/overlay/overlay-registry.js'
 
 type Values = GraphOverlayValues<typeof REGISTRY>
 
 const REGISTRY = defineGraphOverlayRegistry({
-  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
+  ...FACTS_SBOM_OVERLAY_DECLARATIONS,
   ...SPDX_OVERLAY_DECLARATIONS,
 })
 
 function emptyOverlays() {
-  return new MicroSBOMOverlays(new MicroSBOMStore((id: string) => id), REGISTRY)
+  return new FactsSBOMOverlays(new FactsSBOMStore((id: string) => id), REGISTRY)
 }
 
 async function read(json: unknown, source?: string) {
@@ -48,11 +48,11 @@ async function read(json: unknown, source?: string) {
 
 // Each dependency by its package's SPDXID or `member:` its SPDXID, then `?` when unresolved.
 // `?`: more may exist; `+`: more do.
-function suffix(listed: MicroSBOMListFlags): string {
+function suffix(listed: FactsSBOMListFlags): string {
   return listed.incomplete ? '+' : listed.unresolved ? '?' : ''
 }
 
-function graphOf(workspace: MicroSBOMMacrographWorkspace | undefined) {
+function graphOf(workspace: FactsSBOMReadableWorkspace | undefined) {
   const local = (id: string) => id.slice(id.indexOf('#') + 1)
   const dependencies = workspace?.dependencies ?? []
   const name = (index: number) => {
@@ -86,7 +86,7 @@ function graphOf(workspace: MicroSBOMMacrographWorkspace | undefined) {
 describe('addSPDX', () => {
   it('reads a document as one producer, the package it describes as its one member', async () => {
     const { overlays } = await read(SPDX_FULL, 'app.spdx.json')
-    const { producers } = await microSBOMMacrograph(overlays)
+    const { producers } = await factsSBOMReadable(overlays)
     expect(producers.map(({ tool, source }) => ({ tool, source }))).toEqual([
       { tool: 'spdx', source: 'app.spdx.json' },
     ])
@@ -117,19 +117,19 @@ describe('addSPDX', () => {
   })
 
   it('gives a root of unknown dependencies an unresolved group, and one with none an empty one', async () => {
-    const unknown = (await microSBOMMacrograph((await read(SPDX_ROOT_UNKNOWN)).overlays)).producers[0]
+    const unknown = (await factsSBOMReadable((await read(SPDX_ROOT_UNKNOWN)).overlays)).producers[0]
     expect(graphOf(unknown?.workspaces[0])).toMatchObject({
       groups: [{ key: 'SPDXRef-one', groups: [{ group: 'dependencies', direct: [], more: '?' }] }],
       unreached: ['SPDXRef-two'],
     })
-    const none = (await microSBOMMacrograph((await read(SPDX_ROOT_ONLY)).overlays)).producers[0]
+    const none = (await factsSBOMReadable((await read(SPDX_ROOT_ONLY)).overlays)).producers[0]
     expect(graphOf(none?.workspaces[0])).toMatchObject({
       groups: [{ key: 'SPDXRef-one', groups: [{ group: 'dependencies', direct: [], more: '' }] }],
     })
   })
 
   it('reads NOASSERTION beside stated dependencies as more that may exist', async () => {
-    const { producers } = await microSBOMMacrograph((await read(SPDX_NOASSERTION_BESIDE)).overlays)
+    const { producers } = await factsSBOMReadable((await read(SPDX_NOASSERTION_BESIDE)).overlays)
     expect(graphOf(producers[0]?.workspaces[0])).toEqual({
       groups: [{ key: 'SPDXRef-one', groups: [{ group: 'dependencies', direct: ['SPDXRef-two?'], more: '?' }] }],
       dependsOn: { 'SPDXRef-two?': ['SPDXRef-three?'], 'SPDXRef-three?': ['SPDXRef-four'], 'SPDXRef-four': [] },
@@ -138,7 +138,7 @@ describe('addSPDX', () => {
   })
 
   it('reads a document that describes several packages as rooted at the document, and keeps both readings where NONE is beside others', async () => {
-    const { producers } = await microSBOMMacrograph((await read(SPDX_STATED_TWICE)).overlays)
+    const { producers } = await factsSBOMReadable((await read(SPDX_STATED_TWICE)).overlays)
     expect(producers[0]?.workspaces.map(graphOf)).toEqual([
       {
         groups: [{ key: 'SPDXRef-DOCUMENT', groups: [{ group: 'dependencies', direct: [], more: '' }] }],
@@ -149,7 +149,7 @@ describe('addSPDX', () => {
   })
 
   it('reads a document that describes no package as a root of no package', async () => {
-    const { producers } = await microSBOMMacrograph((await read(SPDX_NONE_DESCRIBED)).overlays)
+    const { producers } = await factsSBOMReadable((await read(SPDX_NONE_DESCRIBED)).overlays)
     const [workspace] = producers[0]?.workspaces ?? []
     expect(workspace?.members[0]).toEqual({
       key: `${SPDX_NONE_DESCRIBED['documentNamespace']}#SPDXRef-DOCUMENT`,
@@ -172,7 +172,7 @@ describe('addSPDX', () => {
   it('writes documents the validator accepts, lockfile form included', async () => {
     for (const [, json] of SPDX_DOCUMENTS) {
       const { overlays } = await read(json)
-      expect(await validateMicroSBOM(JSON.stringify(await overlays.document()), REGISTRY)).toEqual([])
+      expect(await validateFactsSBOM(JSON.stringify(await overlays.document()), REGISTRY)).toEqual([])
     }
   })
 
@@ -211,21 +211,21 @@ describe('addSPDX', () => {
     const other = await addSPDX(overlays, SPDX_ROOT_ONLY, { source: 'a.json' })
     expect(other).not.toBe(producer)
     expect(await addSPDX(overlays, reorderedSPDX(SPDX_FULL), { source: 'a.json' })).toBe(producer)
-    expect((await microSBOMMacrograph(overlays)).producers.map(({ source, run }) => `${source} ${run}`).sort()).toEqual(
+    expect((await factsSBOMReadable(overlays)).producers.map(({ source, run }) => `${source} ${run}`).sort()).toEqual(
       [`a.json ${spdxRun(SPDX_FULL)}`, `a.json ${spdxRun(SPDX_ROOT_ONLY)}`].sort(),
     )
-    expect(await validateMicroSBOM(JSON.stringify(await overlays.document()), REGISTRY)).toEqual([])
+    expect(await validateFactsSBOM(JSON.stringify(await overlays.document()), REGISTRY)).toEqual([])
     const both = emptyOverlays()
     await Promise.all([
       addSPDX(both, SPDX_FULL, { source: 'b.json' }),
       addSPDX(both, SPDX_ROOT_ONLY, { source: 'b.json' }),
     ])
-    expect((await microSBOMMacrograph(both)).producers).toHaveLength(2)
+    expect((await factsSBOMReadable(both)).producers).toHaveLength(2)
   })
 
   it('reads a cycle into a loaded store as into the one it was written from', async () => {
     const { overlays: first } = await read(SPDX_ROOT_ONLY)
-    const overlays = await MicroSBOMOverlays.load(JSON.stringify(await first.document()), (id: string) => id, REGISTRY)
+    const overlays = await FactsSBOMOverlays.load(JSON.stringify(await first.document()), (id: string) => id, REGISTRY)
     await addSPDX(overlays, SPDX_FULL)
     await addSPDX(first, SPDX_FULL)
     expect(JSON.stringify(await overlays.document())).toBe(JSON.stringify(await first.document()))

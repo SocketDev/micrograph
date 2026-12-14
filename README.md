@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/banner-dark.svg">
-    <img src="docs/banner-light.svg" alt="μgraph" width="580">
+    <img src="docs/banner-light.svg" alt="Socket Facts" width="470">
   </picture>
 </p>
 
@@ -74,22 +74,22 @@ A spec language and engine for graphs as facts. A spec declares sorts of terms a
   Answers stream in chunks
 </p>
 
-## MicroSBOM
+## FactsSBOM
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/micro-sbom-dark.svg">
-    <img src="docs/micro-sbom-light.svg" alt="MicroSBOM" width="360">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/facts-sbom-dark.svg">
+    <img src="docs/facts-sbom-light.svg" alt="FactsSBOM" width="462">
   </picture>
 </p>
 
-[MicroSBOM](docs/micro-sbom.md) is the first spec built on μgraph. It records how software was resolved: packages, dependencies, groups, members and workspaces are terms; `dependsOn`, `direct`, `member` and anything else a tool knows are predicates over them. A producer's facts are one graph. A package id is an opaque string the host chooses. More in [examples/](examples), as micrographs and macrographs.
+[FactsSBOM](docs/facts-sbom.md) is the first spec built on Socket Facts. It records how software was resolved: packages, dependencies, groups, members and workspaces are terms; `dependsOn`, `direct`, `member` and anything else a tool knows are predicates over them. A producer's facts are one graph. A package id is an opaque string the host chooses. More in [examples/](examples), as text and in readable form.
 
 ```ts
-import { exportMicroSBOM } from '@socketsecurity/micrograph/fact-document'
-import { microSBOMBuilder } from '@socketsecurity/micrograph/micro-sbom-facts'
+import { exportFactsSBOM } from '@socketsecurity/facts/fact-document'
+import { factsSBOMBuilder } from '@socketsecurity/facts/facts-sbom-facts'
 
-const b = microSBOMBuilder()
+const b = factsSBOMBuilder()
 const producer = b.producer({ tool: 'example' })
 const workspace = producer.workspace()
 const app = workspace.member('.').root()
@@ -100,7 +100,7 @@ express.dependsOn(debug)
 b.state.definedAt(app, { file: 'package.json' })
 await workspace.commit()
 
-process.stdout.write(await exportMicroSBOM(await b.finish()))
+process.stdout.write(await exportFactsSBOM(await b.finish()))
 ```
 
 The API is generated from the spec's declarations: handles are its sorts, methods its predicates, and each statement is typed by its predicate's declaration.
@@ -109,7 +109,7 @@ writes:
 
 ```json
 {
-  "spec": "micro-sbom",
+  "spec": "facts-sbom",
   "version": 1,
   "w": [
     ".",
@@ -143,13 +143,13 @@ writes:
 }
 ```
 
-Queries ([query language](docs/query-language.md)) are typed from the same declarations; `tsc` refuses a predicate, sort, arity or value they do not declare:
+Queries in [FactsQL](docs/query-language.md) are typed from the same declarations; `tsc` refuses a predicate, sort, arity or value they do not declare:
 
 ```ts
-import { factEngine } from '@socketsecurity/micrograph/fact-engine'
-import { microSBOMQueries } from '@socketsecurity/micrograph/micro-sbom-facts'
+import { factEngine } from '@socketsecurity/facts/fact-engine'
+import { factsSBOMQueries } from '@socketsecurity/facts/facts-sbom-facts'
 
-const q = microSBOMQueries()
+const q = factsSBOMQueries()
 const engine = await factEngine(document)
 const read = q.match(($) => {
   const [, key, group] = $.group()
@@ -167,10 +167,10 @@ A client declares its own predicates in a JSON file of the writer's form and gen
 
 ```ts
 import { readFileSync, writeFileSync } from 'node:fs'
-import { generateMicroSBOMModule } from '@socketsecurity/micrograph/fact-generate'
+import { generateFactsSBOMModule } from '@socketsecurity/facts/fact-generate'
 
 const declarations = JSON.parse(readFileSync('facts.json', 'utf8'))
-writeFileSync('facts.generated.ts', generateMicroSBOMModule(declarations, { source: 'facts.json' }))
+writeFileSync('facts.generated.ts', generateFactsSBOMModule(declarations, { source: 'facts.json' }))
 ```
 
-`checkMicroSBOMModule(declarations, 'facts.generated.ts', { source: 'facts.json' })`, in the client's own tests, throws when the module is stale. An engine reads the client's predicates given `factEngine(document, { predicates: DECLARATIONS })`.
+`checkFactsSBOMModule(declarations, 'facts.generated.ts', { source: 'facts.json' })`, in the client's own tests, throws when the module is stale. An engine reads the client's predicates given `factEngine(document, { predicates: DECLARATIONS })`.

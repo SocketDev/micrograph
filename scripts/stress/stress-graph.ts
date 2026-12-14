@@ -1,21 +1,21 @@
-import { microSBOMListFlags } from '@socketsecurity/micrograph/document'
-import { LockfileWorkspace, lockfileGraph } from '@socketsecurity/micrograph/lockfile'
-import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
-import { MICRO_SBOM_OVERLAY_DECLARATIONS, defineGraphOverlayRegistry } from '@socketsecurity/micrograph/overlay-registry'
-import { SOCKET_OVERLAY_DECLARATIONS } from '@socketsecurity/micrograph/socket-overlays'
-import { MicroSBOMStore } from '@socketsecurity/micrograph/store'
+import { factsSBOMListFlags } from '@socketsecurity/facts/document'
+import { LockfileWorkspace, lockfileGraph } from '@socketsecurity/facts/lockfile'
+import { FactsSBOMOverlays } from '@socketsecurity/facts/overlay'
+import { FACTS_SBOM_OVERLAY_DECLARATIONS, defineGraphOverlayRegistry } from '@socketsecurity/facts/overlay-registry'
+import { SOCKET_OVERLAY_DECLARATIONS } from '@socketsecurity/facts/socket-overlays'
+import { FactsSBOMStore } from '@socketsecurity/facts/store'
 
 import { builder } from './stress-facts.generated.js'
 
-import type { LockfileGroup, LockfileSubject } from '@socketsecurity/micrograph/lockfile'
-import type { GraphOverlayValues } from '@socketsecurity/micrograph/overlay-registry'
-import type { MavenScope } from '@socketsecurity/micrograph/socket-overlays'
-import type { MicroSBOMDocument } from '@socketsecurity/micrograph/fact-document'
-import type { MicroSBOMBuilder, MicroSBOMDependency, MicroSBOMMember, MicroSBOMProducer } from '@socketsecurity/micrograph/fact-builder'
+import type { LockfileGroup, LockfileSubject } from '@socketsecurity/facts/lockfile'
+import type { GraphOverlayValues } from '@socketsecurity/facts/overlay-registry'
+import type { MavenScope } from '@socketsecurity/facts/socket-overlays'
+import type { FactsSBOMDocument } from '@socketsecurity/facts/fact-document'
+import type { FactsSBOMBuilder, FactsSBOMDependency, FactsSBOMMember, FactsSBOMProducer } from '@socketsecurity/facts/fact-builder'
 import type { Statements } from './stress-facts.generated.js'
 
 export const STRESS_REGISTRY = defineGraphOverlayRegistry({
-  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
+  ...FACTS_SBOM_OVERLAY_DECLARATIONS,
   ...SOCKET_OVERLAY_DECLARATIONS,
   'example.license': {
     subject: 'producerPackage',
@@ -423,9 +423,9 @@ export type StressCounts = {
 export async function buildStressGraph(
   shape: StressShape,
   progress: StressProgress = () => undefined,
-): Promise<{ overlays: MicroSBOMOverlays<string, StressValues>; counts: StressCounts }> {
-  const store = new MicroSBOMStore((id: string) => id)
-  const overlays = new MicroSBOMOverlays(store, STRESS_REGISTRY)
+): Promise<{ overlays: FactsSBOMOverlays<string, StressValues>; counts: StressCounts }> {
+  const store = new FactsSBOMStore((id: string) => id)
+  const overlays = new FactsSBOMOverlays(store, STRESS_REGISTRY)
   const universe = new Universe(shape.seed, shape.names)
   const counts: StressCounts = { producers: 0, workspaces: 0, members: 0, positions: 0, values: 0 }
   const set = <Name extends keyof StressValues & string>(name: Name, path: readonly number[], value: StressValues[Name]) => {
@@ -475,7 +475,7 @@ export async function buildStressGraph(
 export async function buildStressFacts(
   shape: StressShape,
   progress: StressProgress = () => undefined,
-): Promise<{ document: MicroSBOMDocument; counts: StressCounts }> {
+): Promise<{ document: FactsSBOMDocument; counts: StressCounts }> {
   const b = builder()
   const universe = new Universe(shape.seed, shape.names)
   const counts: StressCounts = { producers: 0, workspaces: 0, members: 0, positions: 0, values: 0 }
@@ -533,15 +533,15 @@ export async function buildStressFacts(
   return { document: await b.finish(), counts }
 }
 
-type StressBuilder = MicroSBOMBuilder<Statements>
+type StressBuilder = FactsSBOMBuilder<Statements>
 
 // Workspaces a facts build encodes at once.
 const IN_FLIGHT = 4
 
 function stateWorkspace(
   b: StressBuilder,
-  producer: MicroSBOMProducer,
-  host: MicroSBOMProducer,
+  producer: FactsSBOMProducer,
+  host: FactsSBOMProducer,
   universe: Universe,
   ecosystem: Ecosystem,
   workspace: number,
@@ -587,7 +587,7 @@ function stateWorkspace(
   const lockfileFile = `${dir}${ecosystem.lockfile}`
   const unknown = new Set<string>()
   for (const [j, graph] of graphs.entries()) {
-    const member: MicroSBOMMember = at(members, j)
+    const member: FactsSBOMMember = at(members, j)
     if (graph.packageKey !== undefined) {
       const id = idOf(graph.packageKey)
       member.memberPackage(id)
@@ -596,7 +596,7 @@ function stateWorkspace(
       }
     }
     counts.positions += graph.subjects.length
-    const entries: MicroSBOMDependency[] = graph.subjects.map(subject => {
+    const entries: FactsSBOMDependency[] = graph.subjects.map(subject => {
       if ('member' in subject) {
         const other = byKey.get(subject.member)
         if (other === undefined) {
@@ -743,7 +743,7 @@ type WrittenWorkspace = {
 }
 
 async function writeWorkspace(
-  store: MicroSBOMStore<string>,
+  store: FactsSBOMStore<string>,
   universe: Universe,
   ecosystem: Ecosystem,
   workspace: number,
@@ -817,12 +817,12 @@ async function writeWorkspace(
       if (perDependency) {
         reached.set(pkg, subject.packageKey)
       }
-      return { package: pkg, ...microSBOMListFlags(subject) }
+      return { package: pkg, ...factsSBOMListFlags(subject) }
     })
     const groups: LockfileGroup[] = graph.groups.map(({ group, direct, unresolved, incomplete }) => ({
       name: group.name,
       direct,
-      ...microSBOMListFlags({ unresolved, incomplete }),
+      ...factsSBOMListFlags({ unresolved, incomplete }),
     }))
     const asked = Array.from(graph.subjects.keys())
     positions += asked.length

@@ -5,25 +5,25 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { brotliCompressSync, constants } from 'node:zlib'
 
-import { isJsonObject } from '@socketsecurity/micrograph/canonical-json'
-import { exportCycloneDX } from '@socketsecurity/micrograph/cyclonedx-export'
-import { CYCLONEDX_OVERLAY_DECLARATIONS } from '@socketsecurity/micrograph/cyclonedx-overlays'
-import { addCycloneDX, cycloneDXPurl } from '@socketsecurity/micrograph/cyclonedx-read'
-import { microSBOMMacrograph } from '@socketsecurity/micrograph/macrograph'
-import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
-import { MICRO_SBOM_OVERLAY_DECLARATIONS, defineGraphOverlayRegistry } from '@socketsecurity/micrograph/overlay-registry'
-import { exportSPDX } from '@socketsecurity/micrograph/spdx-export'
-import { SPDX_OVERLAY_DECLARATIONS } from '@socketsecurity/micrograph/spdx-overlays'
-import { addSPDX } from '@socketsecurity/micrograph/spdx-read'
-import { MicroSBOMStore } from '@socketsecurity/micrograph/store'
+import { isJsonObject } from '@socketsecurity/facts/canonical-json'
+import { exportCycloneDX } from '@socketsecurity/facts/cyclonedx-export'
+import { CYCLONEDX_OVERLAY_DECLARATIONS } from '@socketsecurity/facts/cyclonedx-overlays'
+import { addCycloneDX, cycloneDXPurl } from '@socketsecurity/facts/cyclonedx-read'
+import { factsSBOMReadable } from '@socketsecurity/facts/readable'
+import { FactsSBOMOverlays } from '@socketsecurity/facts/overlay'
+import { FACTS_SBOM_OVERLAY_DECLARATIONS, defineGraphOverlayRegistry } from '@socketsecurity/facts/overlay-registry'
+import { exportSPDX } from '@socketsecurity/facts/spdx-export'
+import { SPDX_OVERLAY_DECLARATIONS } from '@socketsecurity/facts/spdx-overlays'
+import { addSPDX } from '@socketsecurity/facts/spdx-read'
+import { FactsSBOMStore } from '@socketsecurity/facts/store'
 
 import type { ExecFileSyncOptions } from 'node:child_process'
-import type { CycloneDXExportOptions } from '@socketsecurity/micrograph/cyclonedx-export'
-import type { GraphOverlayValues } from '@socketsecurity/micrograph/overlay-registry'
-import type { SPDXExportOptions } from '@socketsecurity/micrograph/spdx-export'
+import type { CycloneDXExportOptions } from '@socketsecurity/facts/cyclonedx-export'
+import type { GraphOverlayValues } from '@socketsecurity/facts/overlay-registry'
+import type { SPDXExportOptions } from '@socketsecurity/facts/spdx-export'
 
 type Values = GraphOverlayValues<typeof SIZES_REGISTRY>
-export type SizesOverlays = MicroSBOMOverlays<string, Values>
+export type SizesOverlays = FactsSBOMOverlays<string, Values>
 type Pinned = { readonly url: string; readonly sha256: string }
 export type SizesFormat = 'cyclonedx' | 'spdx'
 export type SizesJson = readonly [SizesFormat, unknown]
@@ -81,7 +81,7 @@ const SPDX_TOOLS_JAVA: Pinned = {
 }
 
 export const SIZES_REGISTRY = defineGraphOverlayRegistry({
-  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
+  ...FACTS_SBOM_OVERLAY_DECLARATIONS,
   ...CYCLONEDX_OVERLAY_DECLARATIONS,
   ...SPDX_OVERLAY_DECLARATIONS,
 })
@@ -118,8 +118,8 @@ function spdxOptions(overlays: SizesOverlays, name: string): SPDXExportOptions {
   return {
     document: () => ({
       name,
-      documentNamespace: `urn:micrograph-sizes:${encodeURIComponent(name)}`,
-      creationInfo: { created: '2000-01-01T00:00:00Z', creators: ['Tool: micrograph'] },
+      documentNamespace: `urn:facts-sizes:${encodeURIComponent(name)}`,
+      creationInfo: { created: '2000-01-01T00:00:00Z', creators: ['Tool: Socket Facts'] },
     }),
     package: ({ node, producer, id }) => {
       const version = overlays.get('cyclonedx.version', [producer, node])
@@ -138,8 +138,8 @@ function spdxOptions(overlays: SizesOverlays, name: string): SPDXExportOptions {
 }
 
 type Written = {
-  readonly micrograph: string
-  readonly macrograph: string
+  readonly text: string
+  readonly readable: string
   readonly cycloneDX: string
   readonly cycloneDXVersion: string
   readonly spdx: string
@@ -147,12 +147,12 @@ type Written = {
 
 /** An input's overlays as built, and its producer. */
 export async function sizesBuilt([format, json]: SizesJson): Promise<{ overlays: SizesOverlays; producer: number }> {
-  const overlays: SizesOverlays = new MicroSBOMOverlays(new MicroSBOMStore((id: string) => id), SIZES_REGISTRY)
+  const overlays: SizesOverlays = new FactsSBOMOverlays(new FactsSBOMStore((id: string) => id), SIZES_REGISTRY)
   const producer = await (format === 'spdx' ? addSPDX(overlays, json) : addCycloneDX(overlays, json))
   return { overlays, producer }
 }
 
-export async function sizesMicrograph(overlays: SizesOverlays): Promise<string> {
+export async function sizesText(overlays: SizesOverlays): Promise<string> {
   const chunks: string[] = []
   for await (const chunk of overlays.chunks()) {
     chunks.push(chunk)
@@ -174,8 +174,8 @@ async function written(name: string, format: SizesFormat, json: unknown): Promis
     throw new Error(`${name}: the CycloneDX export has no specVersion`)
   }
   return {
-    micrograph: await sizesMicrograph(overlays),
-    macrograph: JSON.stringify(await microSBOMMacrograph(overlays)),
+    text: await sizesText(overlays),
+    readable: JSON.stringify(await factsSBOMReadable(overlays)),
     cycloneDX: JSON.stringify(bom),
     cycloneDXVersion,
     spdx: JSON.stringify(document),
@@ -195,7 +195,7 @@ export async function sizesFingerprint(fixtures: readonly (readonly [SizesFormat
   const hashes = [sha256(readFileSync(fileURLToPath(import.meta.url)))]
   for (const [format, json] of fixtures) {
     const forms = await written(format, format, json)
-    hashes.push(...[forms.micrograph, forms.macrograph, forms.cycloneDX, forms.spdx].map(sha256))
+    hashes.push(...[forms.text, forms.readable, forms.cycloneDX, forms.spdx].map(sha256))
   }
   return short(hashes.join('\n'))
 }
@@ -270,8 +270,8 @@ async function rowOf(cache: string, tools: { cli: string; jar: string }, input: 
   return {
     input,
     sizes: [
-      Buffer.from(forms.micrograph),
-      Buffer.from(forms.macrograph),
+      Buffer.from(forms.text),
+      Buffer.from(forms.readable),
       Buffer.from(forms.cycloneDX),
       readFileSync(cdxXml),
       Buffer.from(forms.spdx),
@@ -281,8 +281,8 @@ async function rowOf(cache: string, tools: { cli: string; jar: string }, input: 
 }
 
 const COLUMNS: readonly { readonly title: string; readonly format?: SizesFormat }[] = [
-  { title: 'micrograph' },
-  { title: 'macrograph' },
+  { title: 'FactsSBOM' },
+  { title: 'FactsSBOM readable' },
   { title: 'CycloneDX JSON', format: 'cyclonedx' },
   { title: 'CycloneDX XML', format: 'cyclonedx' },
   { title: 'SPDX JSON', format: 'spdx' },

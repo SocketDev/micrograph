@@ -1,13 +1,13 @@
 // Generated from scripts/host-build/host-facts.json; regenerate it rather than edit it.
-import { MicroSBOMBuilder } from '@socketsecurity/micrograph/fact-builder'
+import { FactsSBOMBuilder } from '@socketsecurity/facts/fact-builder'
 import {
-  MICRO_SBOM_DECLARATIONS,
-  MicroSBOMScope,
-  MicroSBOMStatements,
-  microSBOMQueriesOf,
-} from '@socketsecurity/micrograph/micro-sbom-facts'
+  FACTS_SBOM_DECLARATIONS,
+  FactsSBOMScope,
+  FactsSBOMStatements,
+  factsSBOMQueriesOf,
+} from '@socketsecurity/facts/facts-sbom-facts'
 
-import type { MicroSBOMDeclarations, MicroSBOMSubjectFor } from '@socketsecurity/micrograph/fact-builder'
+import type { FactsSBOMDeclarations, FactsSBOMSubjectFor } from '@socketsecurity/facts/fact-builder'
 import type {
   FactBoundSort,
   FactDeclared,
@@ -18,18 +18,18 @@ import type {
   FactValueSlot,
   FactVar,
   FactWordSlot,
-} from '@socketsecurity/micrograph/fact-query'
-import type { MicroSBOMQueries } from '@socketsecurity/micrograph/micro-sbom-facts'
+} from '@socketsecurity/facts/fact-query'
+import type { FactsSBOMQueries } from '@socketsecurity/facts/facts-sbom-facts'
 
 export const DECLARATIONS = {
   "example.scope": {"context":["workspace","word","group","dependency"],"value":{"type":"enum","values":["build","development","optional","provided","runtime","test"]}},
   "example.registry": {"context":["word"],"value":{"type":"string"}},
   "example.advisory": {"context":["word"],"value":{"type":"object","properties":{"id":{"type":"string"},"severity":{"type":"enum","values":["critical","high","low","medium"]},"summary":{"type":"string"}},"required":["id","severity","summary"]}},
   "example.profile": {"context":["workspace","word","group"],"value":{"type":"string"}},
-} as const satisfies MicroSBOMDeclarations
+} as const satisfies FactsSBOMDeclarations
 
-/** A `match`'s patterns over MicroSBOM's predicates and these. */
-export class Scope extends MicroSBOMScope {
+/** A `match`'s patterns over FactsSBOM's predicates and these. */
+export class Scope extends FactsSBOMScope {
   readonly example = {
     /** `example.scope(workspace, word, group, dependency, value)`, stated. */
     scope: <E4 = FactDeclared<typeof DECLARATIONS, 'example.scope', 0>>(workspace?: FactSlot<'workspace'>, word?: FactWordSlot, group?: FactSlot<'group'>, dependency?: FactSlot<'dependency'>, value?: FactValueSlot<FactDeclared<typeof DECLARATIONS, 'example.scope', 0>, E4>): readonly [FactVar<'workspace'>, FactVar<'word'>, FactVar<'group'>, FactVar<'dependency'>, FactVar<FactValue<FactDeclared<typeof DECLARATIONS, 'example.scope', 0>>>] & { readonly graph: FactVar<'graph'> } =>
@@ -46,20 +46,20 @@ export class Scope extends MicroSBOMScope {
   }
 }
 
-/** Statements of MicroSBOM's predicates and these. */
-export class Statements extends MicroSBOMStatements {
+/** Statements of FactsSBOM's predicates and these. */
+export class Statements extends FactsSBOMStatements {
   readonly example = {
-    scope: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.scope']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.scope', 0>): void => this.stated('example.scope', subject, [value]),
-    registry: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.registry']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.registry', 0>): void => this.stated('example.registry', subject, [value]),
-    advisory: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.advisory']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.advisory', 0>): void => this.stated('example.advisory', subject, [value]),
-    profile: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.profile']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.profile', 0>): void => this.stated('example.profile', subject, [value]),
+    scope: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.scope']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.scope', 0>): void => this.stated('example.scope', subject, [value]),
+    registry: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.registry']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.registry', 0>): void => this.stated('example.registry', subject, [value]),
+    advisory: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.advisory']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.advisory', 0>): void => this.stated('example.advisory', subject, [value]),
+    profile: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.profile']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.profile', 0>): void => this.stated('example.profile', subject, [value]),
   }
 }
 
-export function queries(): MicroSBOMQueries<Scope> {
-  return microSBOMQueriesOf((recording) => new Scope(recording))
+export function queries(): FactsSBOMQueries<Scope> {
+  return factsSBOMQueriesOf((recording) => new Scope(recording))
 }
 
-export function builder(): MicroSBOMBuilder<Statements> {
-  return new MicroSBOMBuilder(MICRO_SBOM_DECLARATIONS, DECLARATIONS, (state) => new Statements(state))
+export function builder(): FactsSBOMBuilder<Statements> {
+  return new FactsSBOMBuilder(FACTS_SBOM_DECLARATIONS, DECLARATIONS, (state) => new Statements(state))
 }

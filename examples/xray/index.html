@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>μgraph byte X-ray</title>
+<title>Socket Facts byte X-ray</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -27,8 +27,8 @@
       <div class="bars" id="bars"></div>
       <div class="mosaics">
         <div class="mosaic">
-          <h4>micrograph <span id="microLit"></span></h4>
-          <canvas id="micro" role="img" aria-label="The micrograph's bytes, one cell per run of bytes, tinted by block"></canvas>
+          <h4>FactsSBOM <span id="microLit"></span></h4>
+          <canvas id="micro" role="img" aria-label="The FactsSBOM's bytes, one cell per run of bytes, tinted by block"></canvas>
           <div class="legend" id="microLegend"></div>
         </div>
         <div class="mosaic">
@@ -37,7 +37,7 @@
           <div class="legend" id="bomLegend"></div>
         </div>
       </div>
-      <p class="hint">The same facts twice: the micrograph and the CycloneDX JSON written back from it. Point at a package, in the list or in either mosaic, and the engine answers why it is here; the bytes that answer reads light up. In the micrograph they are the records on each listed path and the packages they name; in the BOM, those packages’ and the root component’s <code>bom-ref</code>s and <code>dependencies</code> entries. When idle, the tour picks a package every few seconds.</p>
+      <p class="hint">The same facts twice: the FactsSBOM and the CycloneDX JSON written back from it. Point at a package, in the list or in either mosaic, and the engine answers why it is here; the bytes that answer reads light up. In the text they are the records on each listed path and the packages they name; in the BOM, those packages’ and the root component’s <code>bom-ref</code>s and <code>dependencies</code> entries. When idle, the tour picks a package every few seconds.</p>
     </section>
     <aside class="panel">
       <h3>Packages <span id="count"></span></h3>

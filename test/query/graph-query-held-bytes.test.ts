@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
+import { FactsSBOMOverlays } from '../../src/overlay/overlay.js'
 import { GraphQueryEngine, Q } from '../../src/query/graph-query.js'
 import { CORPUS_REGISTRIES, compactDocument, readCorpus } from '../helpers/test-corpus.js'
 import { identity, newStore } from '../helpers/test-utils.js'
 
-const registry = CORPUS_REGISTRIES['micro-sbom']
+const registry = CORPUS_REGISTRIES['facts-sbom']
 
 function textOf(name: string): string {
   return compactDocument(readCorpus(`documents/${name}.json`))
@@ -22,7 +22,7 @@ describe('Held bytes', () => {
   })
 
   it('counts an engine’s records, the overlay values sent to it and its caches', async () => {
-    const overlays = await MicroSBOMOverlays.load(textOf('workspaces-1'), identity, registry)
+    const overlays = await FactsSBOMOverlays.load(textOf('workspaces-1'), identity, registry)
     const queries = await GraphQueryEngine.ofStore(overlays.store, { overlays })
     const fresh = queries.heldBytes()
     expect(fresh.records).toBeGreaterThan(0)

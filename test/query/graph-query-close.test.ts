@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
-import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
-import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
-import { MICRO_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
+import { FACTS_SBOM_SPEC } from '../../src/format/document.js'
+import { FactsSBOMOverlays } from '../../src/overlay/overlay.js'
+import { FACTS_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
 import { Q } from '../../src/query/graph-query.js'
-import { microSBOMQueryEngine, microSBOMStoreQueryEngine } from '../../src/query/micro-sbom-query.js'
+import { factsSBOMQueryEngine, factsSBOMStoreQueryEngine } from '../../src/query/facts-sbom-query.js'
 import { readCorpus } from '../helpers/test-corpus.js'
 import { queryEngine } from '../helpers/test-query.js'
 import { answered, identity, randomModules } from '../helpers/test-utils.js'
@@ -17,7 +17,7 @@ const USES = Q.subjects('group').under('use')
 
 describe('Closing an engine', () => {
   it('refuses every later call, and its open streams and subject sets', async () => {
-    const engine = queryEngine(MICRO_SBOM_SPEC, DOC)
+    const engine = queryEngine(FACTS_SBOM_SPEC, DOC)
     const uses = answered(await engine.run(engine.compile(USES))).value
     if (uses.sort !== 'subjects') {
       throw new Error('Expected subjects')
@@ -33,7 +33,7 @@ describe('Closing an engine', () => {
   })
 
   it('ends a run in flight with its answer or a refusal, never a crash', async () => {
-    const engine = queryEngine(MICRO_SBOM_SPEC, DOC)
+    const engine = queryEngine(FACTS_SBOM_SPEC, DOC)
     const plans = [ALL_PATHS, USES, PATHS.count()].map(query => engine.compile(query))
     const running = plans.map(plan => engine.run(plan).then(() => 'answered', (error: unknown) => String(error)))
     engine.close()
@@ -48,16 +48,16 @@ describe('Closing an engine', () => {
   })
 
   it('closes as a disposable', async () => {
-    const engine = queryEngine(MICRO_SBOM_SPEC, DOC)
+    const engine = queryEngine(FACTS_SBOM_SPEC, DOC)
     const plan = engine.compile(USES)
     engine[Symbol.dispose]()
     await expect(engine.run(plan)).rejects.toThrow(/closed/)
   })
 
   it('leaves the overlays and store it read, and another engine over them, answering', async () => {
-    const overlays = await MicroSBOMOverlays.load(TEXT, identity, MICRO_SBOM_OVERLAYS)
-    const closed = microSBOMQueryEngine(new TextEncoder().encode(TEXT), overlays)
-    const fromStore = await microSBOMStoreQueryEngine(overlays)
+    const overlays = await FactsSBOMOverlays.load(TEXT, identity, FACTS_SBOM_OVERLAYS)
+    const closed = factsSBOMQueryEngine(new TextEncoder().encode(TEXT), overlays)
+    const fromStore = await factsSBOMStoreQueryEngine(overlays)
     const expected = answered(await closed.run(closed.compile(USES.ends()))).value
     closed.close()
     expect(answered(await fromStore.run(fromStore.compile(USES.ends()))).value).toEqual(expected)

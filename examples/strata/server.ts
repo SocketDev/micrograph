@@ -5,15 +5,15 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { brotliCompress, constants } from 'node:zlib'
 
-import { MICRO_SBOM_SPEC } from '@socketsecurity/micrograph/document'
-import { GraphQueryEngine, Q } from '@socketsecurity/micrograph/graph-query'
-import { LockfileWorkspace, lockfileGraph } from '@socketsecurity/micrograph/lockfile'
-import { MicroSBOMStore, composeMicroSBOMs } from '@socketsecurity/micrograph/store'
+import { FACTS_SBOM_SPEC } from '@socketsecurity/facts/document'
+import { GraphQueryEngine, Q } from '@socketsecurity/facts/graph-query'
+import { LockfileWorkspace, lockfileGraph } from '@socketsecurity/facts/lockfile'
+import { FactsSBOMStore, composeFactsSBOMs } from '@socketsecurity/facts/store'
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import type { GraphListing, GraphListOptions, GraphQueryParams, GraphQueryPlan, GraphQueryResult, GraphQueryStats } from '@socketsecurity/micrograph/graph-query'
-import type { LockfileSubject } from '@socketsecurity/micrograph/lockfile'
+import type { GraphListing, GraphListOptions, GraphQueryParams, GraphQueryPlan, GraphQueryResult, GraphQueryStats } from '@socketsecurity/facts/graph-query'
+import type { LockfileSubject } from '@socketsecurity/facts/lockfile'
 
 const HERE = new URL('./', import.meta.url)
 
@@ -139,10 +139,10 @@ export function packageId(release: Release): string {
 }
 
 /** One week's lockfile, recorded as a producer of its own. */
-export async function snapshot(world: Drift, week: number): Promise<MicroSBOMStore<string>> {
+export async function snapshot(world: Drift, week: number): Promise<FactsSBOMStore<string>> {
   const versions = at(world.current, week)
   const release = (name: number) => at(at(world.releases, name), at(versions, name))
-  const store = new MicroSBOMStore((id: string) => id)
+  const store = new FactsSBOMStore((id: string) => id)
   const graphs = at(world.direct, week).map(([main, dev]) => {
     const positions = new Map<number, number>()
     const order: number[] = []
@@ -185,7 +185,7 @@ export function weekName(week: number): string {
   return `week ${String(week + 1).padStart(2, '0')}`
 }
 
-async function text(store: MicroSBOMStore<string>): Promise<string> {
+async function text(store: FactsSBOMStore<string>): Promise<string> {
   const parts: string[] = []
   for await (const chunk of store.chunks()) {
     parts.push(chunk)
@@ -200,9 +200,9 @@ function sha256(value: string): string {
 export type Composed = { readonly order: readonly number[]; readonly text: string; readonly sha256: string; readonly ms: number }
 
 /** The snapshots composed in `order` (§6). */
-export async function composed(stores: readonly MicroSBOMStore<string>[], order: readonly number[]): Promise<Composed & { readonly store: MicroSBOMStore<string> }> {
+export async function composed(stores: readonly FactsSBOMStore<string>[], order: readonly number[]): Promise<Composed & { readonly store: FactsSBOMStore<string> }> {
   const started = performance.now()
-  const store = await composeMicroSBOMs((id: string) => id, order.map(week => at(stores, week)))
+  const store = await composeFactsSBOMs((id: string) => id, order.map(week => at(stores, week)))
   const written = await text(store)
   return { order, text: written, sha256: sha256(written), ms: performance.now() - started, store }
 }
@@ -216,7 +216,7 @@ type Counts = { readonly records: number; readonly bytes: number }
 export type Strata = {
   readonly world: Drift
   readonly snapshots: readonly { readonly bytes: number; readonly records: number; readonly sha256: string; readonly text: string }[]
-  readonly stores: readonly MicroSBOMStore<string>[]
+  readonly stores: readonly FactsSBOMStore<string>[]
   readonly composed: Composed
   readonly counts: Counts
   readonly packageIds: readonly string[]
@@ -236,7 +236,7 @@ function since(start: number): number {
 export async function strata(seed: number, weeks = WEEKS, bump = BUMP): Promise<Strata> {
   const world = drift(seed, weeks, bump)
   let started = performance.now()
-  const stores: MicroSBOMStore<string>[] = []
+  const stores: FactsSBOMStore<string>[] = []
   const snapshots = []
   for (let week = 0; week < weeks; week++) {
     const store = await snapshot(world, week)
@@ -249,7 +249,7 @@ export async function strata(seed: number, weeks = WEEKS, bump = BUMP): Promise<
   const numbering = await union.numbering()
   started = performance.now()
   const bytes = new TextEncoder().encode(first.text)
-  const queries = new GraphQueryEngine(MICRO_SBOM_SPEC, bytes)
+  const queries = new GraphQueryEngine(FACTS_SBOM_SPEC, bytes)
   const engineMs = since(started)
   return {
     world,

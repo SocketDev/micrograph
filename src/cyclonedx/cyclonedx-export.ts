@@ -4,8 +4,8 @@ import { COMPLETENESS_ORDER, CYCLONEDX_BOM_LINK, CycloneDXError, cycloneDXJson }
 import { CYCLONEDX_COMPONENT_MEMBERS } from './cyclonedx-overlays.js'
 import { writeCycloneDX } from './cyclonedx-write.js'
 
-import type { MicroSBOMLoadOptions, MicroSBOMOverlays } from '../overlay/overlay.js'
-import type { MicroSBOMOverlayValues } from '../overlay/overlay-registry.js'
+import type { FactsSBOMLoadOptions, FactsSBOMOverlays } from '../overlay/overlay.js'
+import type { FactsSBOMOverlayValues } from '../overlay/overlay-registry.js'
 import type { SBOMCompleteness, SBOMProjection } from '../projection/sbom-projection.js'
 import type { JsonValue } from '../util/canonical-json.js'
 import type { CycloneDXComponent, CycloneDXEntries, CycloneDXJsonObject } from './cyclonedx-bom.js'
@@ -36,7 +36,7 @@ export type CycloneDXComponentsOf = {
   readonly member: (member: CycloneDXExported & { readonly key: string }) => CycloneDXComponentFields
 }
 
-export type CycloneDXExportOptions = MicroSBOMLoadOptions & CycloneDXComponentsOf
+export type CycloneDXExportOptions = FactsSBOMLoadOptions & CycloneDXComponentsOf
 
 const FIELD_MEMBERS = CYCLONEDX_COMPONENT_MEMBERS.filter(
   (member): member is FieldMember => member !== 'evidence',
@@ -48,9 +48,9 @@ const FIELD_MEMBERS = CYCLONEDX_COMPONENT_MEMBERS.filter(
  */
 export async function exportCycloneDX<
   P,
-  Values extends MicroSBOMOverlayValues & CycloneDXOverlayValues,
+  Values extends FactsSBOMOverlayValues & CycloneDXOverlayValues,
 >(
-  overlays: MicroSBOMOverlays<P, Values>,
+  overlays: FactsSBOMOverlays<P, Values>,
   producer: number,
   options: CycloneDXExportOptions,
 ): Promise<CycloneDXJsonObject[]> {
@@ -62,8 +62,8 @@ export async function exportCycloneDX<
 }
 
 /** The CycloneDX BOM of the workspace subject `[producer, workspace]` (§7). */
-export async function projectCycloneDX<P, Values extends MicroSBOMOverlayValues>(
-  overlays: MicroSBOMOverlays<P, Values>,
+export async function projectCycloneDX<P, Values extends FactsSBOMOverlayValues>(
+  overlays: FactsSBOMOverlays<P, Values>,
   producer: number,
   workspace: number,
   options: CycloneDXExportOptions,
@@ -71,8 +71,8 @@ export async function projectCycloneDX<P, Values extends MicroSBOMOverlayValues>
   return cycloneDXOf(overlays, await projectSBOM(overlays, producer, workspace, options), options)
 }
 
-function cycloneDXOf<P, Values extends MicroSBOMOverlayValues>(
-  overlays: MicroSBOMOverlays<P, Values>,
+function cycloneDXOf<P, Values extends FactsSBOMOverlayValues>(
+  overlays: FactsSBOMOverlays<P, Values>,
   { producer, workspace, records }: SBOMProjection,
   options: CycloneDXComponentsOf,
 ): CycloneDXJsonObject {

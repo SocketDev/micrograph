@@ -1,18 +1,18 @@
 import {
-  MicroSBOMOverlays,
-  composeMicroSBOMOverlays,
-} from '@socketsecurity/micrograph/overlay'
-import { MICRO_SBOM_OVERLAYS } from '@socketsecurity/micrograph/overlay-registry'
-import { MicroSBOMStore } from '@socketsecurity/micrograph/store'
+  FactsSBOMOverlays,
+  composeFactsSBOMOverlays,
+} from '@socketsecurity/facts/overlay'
+import { FACTS_SBOM_OVERLAYS } from '@socketsecurity/facts/overlay-registry'
+import { FactsSBOMStore } from '@socketsecurity/facts/store'
 
-import type { MicroSBOM } from '@socketsecurity/micrograph/document'
+import type { FactsSBOM } from '@socketsecurity/facts/document'
 
 function idOf(id: string): string {
   return id
 }
 
-async function recorded(tool: string, direct: string): Promise<MicroSBOM> {
-  const store = new MicroSBOMStore(idOf)
+async function recorded(tool: string, direct: string): Promise<FactsSBOM> {
+  const store = new FactsSBOMStore(idOf)
   const gamma = store.add({ kind: 'package', id: 'gamma@3.0.0' })
   const usesGamma = store.add({ kind: 'dependency', package: gamma })
   const uses = store.add({
@@ -40,7 +40,7 @@ async function recorded(tool: string, direct: string): Promise<MicroSBOM> {
     tool,
     workspaces: [workspace],
   })
-  const overlays = new MicroSBOMOverlays(store, MICRO_SBOM_OVERLAYS)
+  const overlays = new FactsSBOMOverlays(store, FACTS_SBOM_OVERLAYS)
   overlays.set('producer', [producer], { name: tool, version: '1.0.0' })
   return overlays.document()
 }
@@ -48,12 +48,12 @@ async function recorded(tool: string, direct: string): Promise<MicroSBOM> {
 export async function build() {
   const one = await recorded('tool-one', 'alpha@1.0.0')
   const two = await recorded('tool-two', 'beta@2.0.0')
-  return composeMicroSBOMOverlays(
-    MICRO_SBOM_OVERLAYS,
+  return composeFactsSBOMOverlays(
+    FACTS_SBOM_OVERLAYS,
     idOf,
     [
-      await MicroSBOMOverlays.load(JSON.stringify(one), idOf, MICRO_SBOM_OVERLAYS),
-      await MicroSBOMOverlays.load(JSON.stringify(two), idOf, MICRO_SBOM_OVERLAYS),
+      await FactsSBOMOverlays.load(JSON.stringify(one), idOf, FACTS_SBOM_OVERLAYS),
+      await FactsSBOMOverlays.load(JSON.stringify(two), idOf, FACTS_SBOM_OVERLAYS),
     ],
   )
 }

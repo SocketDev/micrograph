@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 
-import { validateGraph } from '@socketsecurity/micrograph/graph-validate'
+import { validateGraph } from '@socketsecurity/facts/graph-validate'
 
 import { commute, cut, documentOf, metro, riders, runnerOf, rushHour, setClosed, startRushHour } from './server.ts'
 

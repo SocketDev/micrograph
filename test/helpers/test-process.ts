@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
-export const ENGINE = fileURLToPath(new URL('../../target/micrograph-native.node', import.meta.url))
+export const ENGINE = fileURLToPath(new URL('../../target/facts-native.node', import.meta.url))
 
 export type Exit = { code: number | string | null; signal: string | null; stdout: string; stderr: string }
 

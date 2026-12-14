@@ -1,10 +1,10 @@
-import specJson from '../../src/format/micro-sbom-spec.json' with { type: 'json' }
-import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
+import specJson from '../../src/format/facts-sbom-spec.json' with { type: 'json' }
+import { FACTS_SBOM_SPEC } from '../../src/format/document.js'
 import { compileGraphSpec } from '../../src/graph/graph-spec.js'
 
 import type { GraphSpec } from '../../src/graph/graph-spec.js'
 
-const sources = new WeakMap<GraphSpec, string>([[MICRO_SBOM_SPEC, JSON.stringify(specJson)]])
+const sources = new WeakMap<GraphSpec, string>([[FACTS_SBOM_SPEC, JSON.stringify(specJson)]])
 
 export function compiledSpec(json: unknown): GraphSpec {
   const spec = compileGraphSpec(json)

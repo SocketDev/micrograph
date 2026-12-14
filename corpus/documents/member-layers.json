@@ -1,5 +1,5 @@
 {
-  "spec": "micro-sbom",
+  "spec": "facts-sbom",
   "version": 1,
   "k": [
     {"i":"x@1"}

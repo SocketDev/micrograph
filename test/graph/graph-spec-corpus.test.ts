@@ -87,7 +87,7 @@ describe('a compiled spec', () => {
   it('decodes mutated specs as the engine describes them', () => {
     const next = random(0x2545f491)
     const pick = (bound: number) => below(next, bound)
-    const bases = ['src/format/micro-sbom-spec.json', 'test/helpers/test-atlas-spec.json'].map(specBase)
+    const bases = ['src/format/facts-sbom-spec.json', 'test/helpers/test-atlas-spec.json'].map(specBase)
     const pool: unknown[] = [null, true, false, 0, 1, 2, -1, 1.5, '', [], {}, [[]], ['reached'], 'cycle', '0', '10', ...TEXTS.map(([text]) => text)]
     for (const base of bases) {
       pool.push(...new Set(texts(base)))

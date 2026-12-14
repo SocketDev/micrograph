@@ -1,62 +1,62 @@
 import { compileGraphSpec, graphKindSlot } from '../graph/graph-spec.js'
-import { MICRO_SBOM_KIND_NAMES } from './micro-sbom.generated.js'
-import specJson from './micro-sbom-spec.json' with { type: 'json' }
+import { FACTS_SBOM_KIND_NAMES } from './facts-sbom.generated.js'
+import specJson from './facts-sbom-spec.json' with { type: 'json' }
 
 import type { GraphRebinding, GraphSpec } from '../graph/graph-spec.js'
 import type {
-  MicroSBOMIncompleteModuleDependency,
-  MicroSBOMKind,
-  MicroSBOMModuleDependency,
-  MicroSBOMNodeInput,
-  MicroSBOMRoles,
-  MicroSBOMSlotNames,
-  MicroSBOMUnresolvedModuleDependency,
-} from './micro-sbom.generated.js'
+  FactsSBOMIncompleteModuleDependency,
+  FactsSBOMKind,
+  FactsSBOMModuleDependency,
+  FactsSBOMNodeInput,
+  FactsSBOMRoles,
+  FactsSBOMSlotNames,
+  FactsSBOMUnresolvedModuleDependency,
+} from './facts-sbom.generated.js'
 
 export type {
-  MicroSBOM,
-  MicroSBOMChunk,
-  MicroSBOMDeclaration,
-  MicroSBOMDependency,
-  MicroSBOMDependencyGroup,
-  MicroSBOMIncompleteDependency,
-  MicroSBOMIncompleteDependencyGroup,
-  MicroSBOMIncompleteModuleDependency,
-  MicroSBOMKind,
-  MicroSBOMMember,
-  MicroSBOMModuleDependency,
-  MicroSBOMNode,
-  MicroSBOMOverlayRecord,
-  MicroSBOMPackage,
-  MicroSBOMPackageDependency,
-  MicroSBOMProducer,
-  MicroSBOMReplacement,
-  MicroSBOMResolvedDependencyGroup,
-  MicroSBOMRoles,
-  MicroSBOMSlotNames,
-  MicroSBOMUnresolvedDependency,
-  MicroSBOMUnresolvedDependencyGroup,
-  MicroSBOMUnresolvedModuleDependency,
-  MicroSBOMWorkspace,
-} from './micro-sbom.generated.js'
+  FactsSBOM,
+  FactsSBOMChunk,
+  FactsSBOMDeclaration,
+  FactsSBOMDependency,
+  FactsSBOMDependencyGroup,
+  FactsSBOMIncompleteDependency,
+  FactsSBOMIncompleteDependencyGroup,
+  FactsSBOMIncompleteModuleDependency,
+  FactsSBOMKind,
+  FactsSBOMMember,
+  FactsSBOMModuleDependency,
+  FactsSBOMNode,
+  FactsSBOMOverlayRecord,
+  FactsSBOMPackage,
+  FactsSBOMPackageDependency,
+  FactsSBOMProducer,
+  FactsSBOMReplacement,
+  FactsSBOMResolvedDependencyGroup,
+  FactsSBOMRoles,
+  FactsSBOMSlotNames,
+  FactsSBOMUnresolvedDependency,
+  FactsSBOMUnresolvedDependencyGroup,
+  FactsSBOMUnresolvedModuleDependency,
+  FactsSBOMWorkspace,
+} from './facts-sbom.generated.js'
 
-export type MicroSBOMMemberDependency =
-  | MicroSBOMModuleDependency
-  | MicroSBOMUnresolvedModuleDependency
-  | MicroSBOMIncompleteModuleDependency
+export type FactsSBOMMemberDependency =
+  | FactsSBOMModuleDependency
+  | FactsSBOMUnresolvedModuleDependency
+  | FactsSBOMIncompleteModuleDependency
 
-type GroupInput = Extract<MicroSBOMNodeInput<string>, { kind: 'dependencyGroup' }>
+type GroupInput = Extract<FactsSBOMNodeInput<string>, { kind: 'dependencyGroup' }>
 
 type ListFlagsOf<T extends GroupInput> = T extends unknown
   ? Pick<T, 'unresolved' | 'incomplete'>
   : never
 
-export type MicroSBOMListFlags = ListFlagsOf<GroupInput>
+export type FactsSBOMListFlags = ListFlagsOf<GroupInput>
 
-export function microSBOMListFlags(flags: {
+export function factsSBOMListFlags(flags: {
   readonly unresolved?: boolean
   readonly incomplete?: boolean
-}): MicroSBOMListFlags {
+}): FactsSBOMListFlags {
   if (!flags.unresolved) {
     return {}
   }
@@ -65,9 +65,9 @@ export function microSBOMListFlags(flags: {
     : { unresolved: true }
 }
 
-export type MicroSBOMGraphSpec = GraphSpec & { readonly rebinding: GraphRebinding }
+export type FactsSBOMGraphSpec = GraphSpec & { readonly rebinding: GraphRebinding }
 
-function composable(spec: GraphSpec): MicroSBOMGraphSpec {
+function composable(spec: GraphSpec): FactsSBOMGraphSpec {
   const { rebinding } = spec
   if (!rebinding) {
     throw new Error('The spec does not say how documents compose')
@@ -75,16 +75,16 @@ function composable(spec: GraphSpec): MicroSBOMGraphSpec {
   return { ...spec, rebinding }
 }
 
-export const MICRO_SBOM_SPEC: MicroSBOMGraphSpec = composable(
+export const FACTS_SBOM_SPEC: FactsSBOMGraphSpec = composable(
   compileGraphSpec(specJson),
 )
 
-export const MICRO_SBOM_NAME = 'micro-sbom'
-export const MICRO_SBOM_VERSION = 1
+export const FACTS_SBOM_NAME = 'facts-sbom'
+export const FACTS_SBOM_VERSION = 1
 
-const KIND_NAMES = MICRO_SBOM_KIND_NAMES
+const KIND_NAMES = FACTS_SBOM_KIND_NAMES
 
-function kindNamed(name: string): MicroSBOMKind {
+function kindNamed(name: string): FactsSBOMKind {
   const kind = KIND_NAMES.find(known => known === name)
   if (kind === undefined) {
     throw new Error(`The spec has a kind ${name} the types do not name`)
@@ -93,45 +93,45 @@ function kindNamed(name: string): MicroSBOMKind {
 }
 
 if (
-  MICRO_SBOM_SPEC.name !== MICRO_SBOM_NAME ||
-  MICRO_SBOM_SPEC.version !== MICRO_SBOM_VERSION ||
-  MICRO_SBOM_SPEC.kinds.length !== KIND_NAMES.length
+  FACTS_SBOM_SPEC.name !== FACTS_SBOM_NAME ||
+  FACTS_SBOM_SPEC.version !== FACTS_SBOM_VERSION ||
+  FACTS_SBOM_SPEC.kinds.length !== KIND_NAMES.length
 ) {
   throw new Error('The spec is not the one the types describe')
 }
 
 // §6's first round compares kinds in this order.
-export const MICRO_SBOM_KINDS: readonly MicroSBOMKind[] =
-  MICRO_SBOM_SPEC.kinds.map(kind => kindNamed(kind.name))
+export const FACTS_SBOM_KINDS: readonly FactsSBOMKind[] =
+  FACTS_SBOM_SPEC.kinds.map(kind => kindNamed(kind.name))
 
-function kindIndex(kind: MicroSBOMKind): number {
-  const index = MICRO_SBOM_SPEC.kindIndex.get(kind)
+function kindIndex(kind: FactsSBOMKind): number {
+  const index = FACTS_SBOM_SPEC.kindIndex.get(kind)
   if (index === undefined) {
-    throw new Error(`No MicroSBOM kind ${kind}`)
+    throw new Error(`No FactsSBOM kind ${kind}`)
   }
   return index
 }
 
 // A dependency's lists are a package dependency's.
-export function microSBOMSlot<Kind extends MicroSBOMKind>(
+export function factsSBOMSlot<Kind extends FactsSBOMKind>(
   kind: Kind,
-  name: MicroSBOMSlotNames[Kind],
+  name: FactsSBOMSlotNames[Kind],
 ): number {
-  const slot = MICRO_SBOM_SPEC.kinds[kindIndex(kind)]?.defaultForm.slots.findIndex(slot => slot.name === name) ?? -1
+  const slot = FACTS_SBOM_SPEC.kinds[kindIndex(kind)]?.defaultForm.slots.findIndex(slot => slot.name === name) ?? -1
   if (slot < 0) {
     throw new Error(`${kind} has no ${name}`)
   }
   return slot
 }
 
-export function microSBOMRole<Kind extends MicroSBOMKind>(
+export function factsSBOMRole<Kind extends FactsSBOMKind>(
   kind: Kind,
-  role: MicroSBOMRoles[Kind],
+  role: FactsSBOMRoles[Kind],
 ): number {
-  return graphKindSlot(MICRO_SBOM_SPEC, kind, role)
+  return graphKindSlot(FACTS_SBOM_SPEC, kind, role)
 }
 
-export function isMicroSBOMKind(type: unknown): type is MicroSBOMKind {
+export function isFactsSBOMKind(type: unknown): type is FactsSBOMKind {
   return KIND_NAMES.some(kind => kind === type)
 }
 

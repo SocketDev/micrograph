@@ -1,8 +1,8 @@
-import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
-import { microSBOMValidation } from '../../src/format/validate.js'
+import { FACTS_SBOM_SPEC, isObject } from '../../src/format/document.js'
+import { factsSBOMValidation } from '../../src/format/validate.js'
 import { GraphRecordError } from '../../src/graph/graph-errors.js'
 import { GraphOverlayError } from '../../src/overlay/overlay-forms.js'
-import { MicroSBOMRecordError } from '../../src/store/store.js'
+import { FactsSBOMRecordError } from '../../src/store/store.js'
 import { CORPUS_REGISTRIES, corpusSpec } from './test-corpus.js'
 import { valueCoreProblems } from './test-corpus-core.js'
 import { corpusLoadAnswer, corpusRewrite } from './test-corpus-format.js'
@@ -10,7 +10,7 @@ import { corpusStore, documentText } from './test-corpus-store.js'
 import { RECORD_EXAMPLE } from './test-record-example.js'
 
 import type { GraphUnknownPart } from '../../src/graph/graph-builder.js'
-import type { MicroSBOMProblem } from '../../src/format/validate.js'
+import type { FactsSBOMProblem } from '../../src/format/validate.js'
 import type { CorpusFrom, CorpusRegistryName } from './test-corpus.js'
 
 type Doc = { readonly [member: string]: unknown }
@@ -35,24 +35,24 @@ type ExtensionCase = {
   readonly newer?: string
 }
 
-function placed({ rule, block, at, detail }: MicroSBOMProblem): Placed {
+function placed({ rule, block, at, detail }: FactsSBOMProblem): Placed {
   return { rule, ...(block === undefined ? {} : { block }), ...(at === undefined ? {} : { at }), detail }
 }
 
 export async function corpusExtensionAnswer(doc: unknown, registry: CorpusRegistryName): Promise<ExtensionAnswer> {
   const text = JSON.stringify(doc)
-  const { problems, unknown, unchecked } = await microSBOMValidation(text, CORPUS_REGISTRIES[registry])
+  const { problems, unknown, unchecked } = await factsSBOMValidation(text, CORPUS_REGISTRIES[registry])
   let rewrite: ExtensionAnswer['rewrite']
   try {
     const rewritten = await corpusRewrite(doc, registry)
     rewrite = 'rewritten' in rewritten ? { text: rewritten.rewritten } : { refused: rewritten.rewriteRefused }
   } catch (error) {
-    if (!(error instanceof MicroSBOMRecordError || error instanceof GraphOverlayError)) {
+    if (!(error instanceof FactsSBOMRecordError || error instanceof GraphOverlayError)) {
       throw error
     }
     rewrite = { refused: error.message }
   }
-  const store = corpusStore(MICRO_SBOM_SPEC)
+  const store = corpusStore(FACTS_SBOM_SPEC)
   let dropped: ExtensionAnswer['dropped']
   try {
     const parts = await store.addDocument(new TextEncoder().encode(text), { dropUnknown: true })
@@ -96,16 +96,16 @@ function cases(): ExtensionCase[] {
   return [
     { name: 'E2/new-block', document: before(base, 'o', { x: [{ n: 'later' }] }), base },
     { name: 'E2/new-member', document: withMember(base, 'k', 2, { x: 'note' }), base },
-    { name: 'E2/new-kind', document: service, base, newer: 'micro-sbom-extended' },
+    { name: 'E2/new-kind', document: service, base, newer: 'facts-sbom-extended' },
     {
       name: 'W7/reached-only-through-new-edges',
       document: withMember(before({ ...base, k: [...blockOf(base, 'k'), { i: 'pkg:npm/svc@1' }] }, 'd', { s: [{ k: [5], n: 'svc' }] }), 'p', 0, { v: [0] }),
-      newer: 'micro-sbom-extended',
+      newer: 'facts-sbom-extended',
     },
     {
       name: 'W8/new-member-tells-apart',
       document: withMember(withMember(base, 'k', 0, { x: 'a' }), 'k', 1, { i: 'pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar', x: 'b' }),
-      newer: 'micro-sbom-extended',
+      newer: 'facts-sbom-extended',
     },
     { name: 'W13/unjudged', document: withMember(base, 'd', 0, { x: 1 }), base },
     { name: 'E2/new-member-of-overlay-record', document: withMember(base, 'o', 0, { z: 1 }), base },
@@ -139,7 +139,7 @@ function cases(): ExtensionCase[] {
       name: 'O1/skipped-declaration-still-checked',
       document: declaring([{ n: 'later.svc', s: 'service', u: ['x'], v: { type: 'string' } }], { d: 0, e: ['x'], n: 'later.svc', s: [], u: 1 }),
     },
-  ].map((each): ExtensionCase => ({ from: 'construction', registry: 'micro-sbom', ...each }))
+  ].map((each): ExtensionCase => ({ from: 'construction', registry: 'facts-sbom', ...each }))
 }
 
 export type ExtensionLine = ExtensionCase & { readonly expected: ExtensionAnswer }

@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest'
 import { CORPUS_SEEDS, generatedCorpus } from './test-corpus-generate.js'
 
 const COMMITTED = fileURLToPath(new URL('../../corpus/', import.meta.url))
-const OUT = process.env['MICROGRAPH_CORPUS_OUT']
+const OUT = process.env['FACTS_CORPUS_OUT']
 const HANDWRITTEN = new Set(['README.md', 'format/spec.jsonl'])
 
 function filesUnder(root: string, directory = root): string[] {
@@ -36,7 +36,7 @@ describe('the corpus generator', () => {
   })
 
   it.runIf(OUT !== undefined)('writes the corpus', { timeout: 3_600_000 }, async () => {
-    const files = await generatedCorpus(count('MICROGRAPH_CORPUS_SCALE', 1), count('MICROGRAPH_CORPUS_SEEDS', CORPUS_SEEDS))
+    const files = await generatedCorpus(count('FACTS_CORPUS_SCALE', 1), count('FACTS_CORPUS_SEEDS', CORPUS_SEEDS))
     const out = OUT ?? ''
     const tops = new Set([...files.keys()].map(path => path.split('/')[0]))
     for (const path of existsSync(out) ? filesUnder(out) : []) {

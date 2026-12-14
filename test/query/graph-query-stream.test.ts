@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
-import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
-import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
-import { MICRO_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
+import { FACTS_SBOM_SPEC } from '../../src/format/document.js'
+import { FactsSBOMOverlays } from '../../src/overlay/overlay.js'
+import { FACTS_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
 import { GraphQueryEngine, Q, collectGraphQuery } from '../../src/query/graph-query.js'
 import { FAILUREACCESS } from '../helpers/test-domain.js'
 import { NATIVE, documentText, listedResult, listedValue, queryEngine } from '../helpers/test-query.js'
-import { dependencyLayers, identity, microSBOMOf, randomModules } from '../helpers/test-utils.js'
+import { dependencyLayers, identity, factsSBOMOf, randomModules } from '../helpers/test-utils.js'
 import { RECORD_EXAMPLE } from '../helpers/test-record-example.js'
 
 import type { NativeCursor, NativeEngine, NativeEngineBytes, NativeOverlayValues, NativeSpec } from '../../src/query/graph-query-native.js'
@@ -112,8 +112,8 @@ function bytesOf(item: unknown): number {
 async function explaining(): Promise<GraphQueryEngine> {
   const text = RECORD_EXAMPLE
   const doc = JSON.parse(text)
-  const overlays = await MicroSBOMOverlays.load(text, identity, MICRO_SBOM_OVERLAYS)
-  return queryEngine(MICRO_SBOM_SPEC, doc, { overlays })
+  const overlays = await FactsSBOMOverlays.load(text, identity, FACTS_SBOM_OVERLAYS)
+  return queryEngine(FACTS_SBOM_SPEC, doc, { overlays })
 }
 
 const LAYERS = 200
@@ -195,7 +195,7 @@ function counted(largestBytes?: number): {
   const engineOf = (document: Uint8Array) => {
     NATIVE.NativeEngine = Counted
     try {
-      return new GraphQueryEngine(MICRO_SBOM_SPEC, document)
+      return new GraphQueryEngine(FACTS_SBOM_SPEC, document)
     } finally {
       NATIVE.NativeEngine = Engine
     }
@@ -208,11 +208,11 @@ describe('stream', () => {
     const doc = randomModules(seed, 3)
     let complemented = false
     for (const query of queries) {
-      const ran = queryEngine(MICRO_SBOM_SPEC, doc)
+      const ran = queryEngine(FACTS_SBOM_SPEC, doc)
       const result = await ran.run(ran.compile(query))
       for (const maxChunkBytes of [0, 48]) {
         const name = `${JSON.stringify(query.node)} in ${maxChunkBytes}`
-        const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+        const engine = queryEngine(FACTS_SBOM_SPEC, doc)
         const chunks = await streamed(engine, query, { maxChunkBytes })
         expect(await listedResult(await collectGraphQuery(replayed(chunks))), name).toEqual(await listedResult(result))
         expect(endOf(chunks).stats.steps, name).toBe(result.stats.steps)
@@ -237,7 +237,7 @@ describe('stream', () => {
     const doc = randomModules(8, 3)
     let several = false
     for (const query of [...queries, explain]) {
-      const engine = query === explain ? await explaining() : queryEngine(MICRO_SBOM_SPEC, doc)
+      const engine = query === explain ? await explaining() : queryEngine(FACTS_SBOM_SPEC, doc)
       const runs = runsOf(await streamed(engine, query, { maxChunkBytes })).map(run => itemsOf(run).map(bytesOf))
       const name = JSON.stringify(query.node)
       for (const [at, run] of runs.entries()) {
@@ -258,7 +258,7 @@ describe('stream', () => {
   it('ends a run past its budget in one error end, as run fails', async () => {
     const doc = randomModules(3, 3)
     for (const query of queries) {
-      const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+      const engine = queryEngine(FACTS_SBOM_SPEC, doc)
       const chunks = await streamed(engine, query, { budget: 0, maxChunkBytes: 0 })
       const end = endOf(chunks)
       expect(chunks).toEqual([end])
@@ -272,10 +272,10 @@ describe('stream', () => {
   it('may yield items before an error end, which run never returns', async () => {
     const doc = randomModules(3, 3)
     for (const query of [packages, groupPaths.all(), groupPaths.shortest(2), Q.why(packages, 2, { bySource: true })]) {
-      const full = await streamed(queryEngine(MICRO_SBOM_SPEC, doc), query, { maxChunkBytes: 0 })
+      const full = await streamed(queryEngine(FACTS_SBOM_SPEC, doc), query, { maxChunkBytes: 0 })
       const items = runsOf(full).flatMap(itemsOf)
       const budget = endOf(full).stats.steps - 1
-      const cut = await streamed(queryEngine(MICRO_SBOM_SPEC, doc), query, { budget, maxChunkBytes: 0 })
+      const cut = await streamed(queryEngine(FACTS_SBOM_SPEC, doc), query, { budget, maxChunkBytes: 0 })
       const partial = runsOf(cut).flatMap(itemsOf)
       const end = endOf(cut)
       expect(end).toMatchObject({ status: 'error', error: { kind: 'steps' } })
@@ -288,7 +288,7 @@ describe('stream', () => {
       expect(partial.length).toBeGreaterThan(0)
       expect(partial.length).toBeLessThan(items.length)
       expect(partial).toEqual(items.slice(0, partial.length))
-      const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+      const engine = queryEngine(FACTS_SBOM_SPEC, doc)
       expect(await engine.run(engine.compile(query), { budget })).toMatchObject({ ok: false, error: { kind: 'steps' } })
     }
   })
@@ -297,7 +297,7 @@ describe('stream', () => {
     const doc = dependencyLayers(LAYERS)
     const held = async (targets: NodesExpr) => {
       const query = Q.paths('group', Q.nodes('dependencyGroup'), targets).shortest(2)
-      const chunks = await streamed(queryEngine(MICRO_SBOM_SPEC, doc), query, { maxChunkBytes: 0 })
+      const chunks = await streamed(queryEngine(FACTS_SBOM_SPEC, doc), query, { maxChunkBytes: 0 })
       const bytes = runsOf(chunks)
         .flatMap(itemsOf)
         .reduce<number>((sum, item) => sum + bytesOf(item), 0)
@@ -310,7 +310,7 @@ describe('stream', () => {
   })
 
   it('is done after its end, and its native cursor refuses another chunk', async () => {
-    const engine = queryEngine(MICRO_SBOM_SPEC, randomModules(3))
+    const engine = queryEngine(FACTS_SBOM_SPEC, randomModules(3))
     const chunks = engine.stream(engine.compile(packages), { maxChunkBytes: 0 })[Symbol.asyncIterator]()
     let next = await chunks.next()
     while (!next.done && next.value.chunk !== 'end') {
@@ -318,7 +318,7 @@ describe('stream', () => {
     }
     expect(next.done).toBe(false)
     expect(await chunks.next()).toEqual({ done: true, value: undefined })
-    const native = new NATIVE.NativeEngine(MICRO_SBOM_SPEC.native, documentText(microSBOMOf(randomModules(3))), false, [], {})
+    const native = new NATIVE.NativeEngine(FACTS_SBOM_SPEC.native, documentText(factsSBOMOf(randomModules(3))), false, [], {})
     const node = JSON.stringify(packages.node)
     native.compile(node, null)
     const cursor = await native.start(node, [], '{}')
@@ -333,7 +333,7 @@ describe('stream', () => {
 
   it('sends a memory limit only where the host sets one', async () => {
     const { engineOf, sent } = counted()
-    const engine = engineOf(documentText(microSBOMOf(randomModules(3))))
+    const engine = engineOf(documentText(factsSBOMOf(randomModules(3))))
     await engine.run(engine.compile(packages))
     await engine.run(engine.compile(packages), { memoryLimit: 1234 })
     const [unset, set] = sent().map(options => JSON.parse(options))
@@ -343,7 +343,7 @@ describe('stream', () => {
 
   it('closes its native cursor as it yields the end', async () => {
     const { engineOf, closed } = counted()
-    const engine = engineOf(documentText(microSBOMOf(randomModules(3))))
+    const engine = engineOf(documentText(factsSBOMOf(randomModules(3))))
     const chunks = engine.stream(engine.compile(packages), { maxChunkBytes: 0 })
     let next = await chunks.next()
     while (!next.done && next.value.chunk !== 'end') {
@@ -356,7 +356,7 @@ describe('stream', () => {
 
   it('holds no other call back while left unread', async () => {
     const doc = randomModules(3, 3)
-    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+    const engine = queryEngine(FACTS_SBOM_SPEC, doc)
     const chunks = engine.stream(engine.compile(groupPaths.all()), { maxChunkBytes: 0 })[Symbol.asyncIterator]()
     const first = await chunks.next()
     expect(first).toMatchObject({ done: false, value: { chunk: 'items' } })
@@ -365,7 +365,7 @@ describe('stream', () => {
     for (let next = await chunks.next(); !next.done; next = await chunks.next()) {
       rest.push(next.value)
     }
-    const fresh = queryEngine(MICRO_SBOM_SPEC, doc)
+    const fresh = queryEngine(FACTS_SBOM_SPEC, doc)
     expect(await collectGraphQuery(replayed(rest))).toEqual({
       ...(await fresh.run(fresh.compile(groupPaths.all()))),
       stats: endOf(rest).stats,
@@ -375,7 +375,7 @@ describe('stream', () => {
   it('closes its native cursor after its end or an early break, and answers later runs', async () => {
     const doc = randomModules(3, 3)
     const { engineOf, started, closed } = counted()
-    const engine = engineOf(documentText(microSBOMOf(doc)))
+    const engine = engineOf(documentText(factsSBOMOf(doc)))
     const plan = engine.compile(groupPaths.all())
     await streamed(engine, groupPaths.all(), { maxChunkBytes: 0 })
     expect([started(), closed()]).toEqual([1, 1])
@@ -384,14 +384,14 @@ describe('stream', () => {
       break
     }
     expect([started(), closed()]).toEqual([2, 2])
-    const fresh = queryEngine(MICRO_SBOM_SPEC, doc)
+    const fresh = queryEngine(FACTS_SBOM_SPEC, doc)
     for (const query of [groupPaths.all(), packages, uses]) {
       expect(await listedResult(await engine.run(engine.compile(query)))).toEqual(
         await listedResult(await fresh.run(fresh.compile(query))),
       )
     }
     expect([started(), closed()]).toEqual([5, 5])
-    const cursor = await new NATIVE.NativeEngine(MICRO_SBOM_SPEC.native, documentText(microSBOMOf(doc)), false, [], {}).start(
+    const cursor = await new NATIVE.NativeEngine(FACTS_SBOM_SPEC.native, documentText(factsSBOMOf(doc)), false, [], {}).start(
       JSON.stringify(packages.node),
       [],
       '{}',
@@ -402,13 +402,13 @@ describe('stream', () => {
 
   it.each([Number.NaN, -1])('refuses %d bytes a chunk as it is asked', maxChunkBytes => {
     const { engineOf, started } = counted()
-    const engine = engineOf(documentText(microSBOMOf(randomModules(3))))
+    const engine = engineOf(documentText(factsSBOMOf(randomModules(3))))
     expect(() => engine.stream(engine.compile(packages), { maxChunkBytes })).toThrow(RangeError)
     expect(started()).toBe(0)
   })
 
   it('stops its clock between chunks', async () => {
-    const engine = queryEngine(MICRO_SBOM_SPEC, randomModules(3, 500))
+    const engine = queryEngine(FACTS_SBOM_SPEC, randomModules(3, 500))
     const timeLimitMs = 100
     const chunks: GraphQueryChunk[] = []
     for await (const chunk of engine.stream(engine.compile(dependencies), { timeLimitMs, maxChunkBytes: 1000 })) {
@@ -426,7 +426,7 @@ describe('stream', () => {
 
   it('names in each chunk its own sets and universes, across streams read in turn', async () => {
     const doc = randomModules(8, 3)
-    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+    const engine = queryEngine(FACTS_SBOM_SPEC, doc)
     const queries = [uses, Q.occurrences('use', dependencies), uses.except(Q.subjects('group', 'name', 'test').under('use')).ends()]
     const streams = queries.map(query => engine.stream(engine.compile(query), { maxChunkBytes: 0 })[Symbol.asyncIterator]())
     const read: GraphQueryChunk[][] = queries.map(() => [])
@@ -440,7 +440,7 @@ describe('stream', () => {
         }
       }
     }
-    const fresh = queryEngine(MICRO_SBOM_SPEC, doc)
+    const fresh = queryEngine(FACTS_SBOM_SPEC, doc)
     for (const [at, query] of queries.entries()) {
       const [value, ...rest] = runsOf(read[at] ?? [])
       expect(rest).toEqual([])
@@ -452,11 +452,11 @@ describe('stream', () => {
   it("runs in the engine's own chunks, as a stream collects", async () => {
     const doc = randomModules(3, 100)
     const { engineOf, asked } = counted()
-    const engine = engineOf(documentText(microSBOMOf(doc)))
+    const engine = engineOf(documentText(factsSBOMOf(doc)))
     const result = await engine.run(engine.compile(groupPaths.graph()))
     expect(asked().length).toBeGreaterThan(2)
     expect(asked().every(size => size === undefined)).toBe(true)
-    const fresh = queryEngine(MICRO_SBOM_SPEC, doc)
+    const fresh = queryEngine(FACTS_SBOM_SPEC, doc)
     const chunks = await streamed(fresh, groupPaths.graph(), {})
     expect(result).toEqual({ ...(await collectGraphQuery(replayed(chunks))), stats: result.stats })
     expect(result.stats.steps).toBe(endOf(chunks).stats.steps)
@@ -464,15 +464,15 @@ describe('stream', () => {
 
   it('throws when not even its failure fits the largest string the host holds', async () => {
     const { engineOf, started, closed } = counted(1)
-    const engine = engineOf(documentText(microSBOMOf(randomModules(3))))
+    const engine = engineOf(documentText(factsSBOMOf(randomModules(3))))
     await expect(engine.run(engine.compile(packages))).rejects.toThrow('The run failed memory, and not even that fits')
     expect([started(), closed()]).toEqual([1, 1])
   })
 
   it('fails memory on an item past the largest string the host holds', async () => {
-    const doc = documentText(microSBOMOf(randomModules(3, 6)))
+    const doc = documentText(factsSBOMOf(randomModules(3, 6)))
     const explained = Q.explain(packages)
-    const whole = new GraphQueryEngine(MICRO_SBOM_SPEC, doc)
+    const whole = new GraphQueryEngine(FACTS_SBOM_SPEC, doc)
     const { problems, ...result } = await whole.run(whole.compile(explained))
     if (!result.ok || result.value.sort !== 'explain') {
       throw new Error('Expected an explain answer')

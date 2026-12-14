@@ -1,13 +1,13 @@
 // Generated from scripts/stress/stress-facts.json; regenerate it rather than edit it.
-import { MicroSBOMBuilder } from '@socketsecurity/micrograph/fact-builder'
+import { FactsSBOMBuilder } from '@socketsecurity/facts/fact-builder'
 import {
-  MICRO_SBOM_DECLARATIONS,
-  MicroSBOMScope,
-  MicroSBOMStatements,
-  microSBOMQueriesOf,
-} from '@socketsecurity/micrograph/micro-sbom-facts'
+  FACTS_SBOM_DECLARATIONS,
+  FactsSBOMScope,
+  FactsSBOMStatements,
+  factsSBOMQueriesOf,
+} from '@socketsecurity/facts/facts-sbom-facts'
 
-import type { MicroSBOMDeclarations, MicroSBOMSubjectFor } from '@socketsecurity/micrograph/fact-builder'
+import type { FactsSBOMDeclarations, FactsSBOMSubjectFor } from '@socketsecurity/facts/fact-builder'
 import type {
   FactBoundSort,
   FactDeclared,
@@ -18,8 +18,8 @@ import type {
   FactValueSlot,
   FactVar,
   FactWordSlot,
-} from '@socketsecurity/micrograph/fact-query'
-import type { MicroSBOMQueries } from '@socketsecurity/micrograph/micro-sbom-facts'
+} from '@socketsecurity/facts/fact-query'
+import type { FactsSBOMQueries } from '@socketsecurity/facts/facts-sbom-facts'
 
 export const DECLARATIONS = {
   "example.license": {"context":["word"],"value":{"type":"string"}},
@@ -31,10 +31,10 @@ export const DECLARATIONS = {
   "maven.scope": {"context":["workspace","word","group","dependency"],"value":{"type":"ref","name":"mavenScope","value":{"type":"enum","values":["compile","provided","runtime","test","system"]}}},
   "socket.dev": {"context":["workspace","word","group","dependency"],"value":{"type":"true"}},
   "socket.unknown": {"context":["word"],"value":{"type":"true"}},
-} as const satisfies MicroSBOMDeclarations
+} as const satisfies FactsSBOMDeclarations
 
-/** A `match`'s patterns over MicroSBOM's predicates and these. */
-export class Scope extends MicroSBOMScope {
+/** A `match`'s patterns over FactsSBOM's predicates and these. */
+export class Scope extends FactsSBOMScope {
   readonly example = {
     /** `example.license(word, value)`, stated. */
     license: <E1 = FactDeclared<typeof DECLARATIONS, 'example.license', 0>>(word?: FactWordSlot, value?: FactValueSlot<FactDeclared<typeof DECLARATIONS, 'example.license', 0>, E1>): readonly [FactVar<'word'>, FactVar<FactValue<FactDeclared<typeof DECLARATIONS, 'example.license', 0>>>] & { readonly graph: FactVar<'graph'> } =>
@@ -69,30 +69,30 @@ export class Scope extends MicroSBOMScope {
   }
 }
 
-/** Statements of MicroSBOM's predicates and these. */
-export class Statements extends MicroSBOMStatements {
+/** Statements of FactsSBOM's predicates and these. */
+export class Statements extends FactsSBOMStatements {
   readonly example = {
-    license: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.license']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.license', 0>): void => this.stated('example.license', subject, [value]),
-    stage: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.stage']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.stage', 0>): void => this.stated('example.stage', subject, [value]),
-    repository: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.repository']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.repository', 0>): void => this.stated('example.repository', subject, [value]),
-    digest: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.digest']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.digest', 0>): void => this.stated('example.digest', subject, [value]),
-    advisory: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['example.advisory']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.advisory', 0>): void => this.stated('example.advisory', subject, [value]),
+    license: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.license']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.license', 0>): void => this.stated('example.license', subject, [value]),
+    stage: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.stage']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.stage', 0>): void => this.stated('example.stage', subject, [value]),
+    repository: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.repository']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.repository', 0>): void => this.stated('example.repository', subject, [value]),
+    digest: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.digest']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.digest', 0>): void => this.stated('example.digest', subject, [value]),
+    advisory: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['example.advisory']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'example.advisory', 0>): void => this.stated('example.advisory', subject, [value]),
   }
 
   readonly maven = {
-    scope: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['maven.scope']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'maven.scope', 0>): void => this.stated('maven.scope', subject, [value]),
+    scope: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['maven.scope']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'maven.scope', 0>): void => this.stated('maven.scope', subject, [value]),
   }
 
   readonly socket = {
-    dev: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['socket.dev']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'socket.dev', 0>): void => this.stated('socket.dev', subject, [value]),
-    unknown: (subject: MicroSBOMSubjectFor<(typeof DECLARATIONS)['socket.unknown']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'socket.unknown', 0>): void => this.stated('socket.unknown', subject, [value]),
+    dev: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['socket.dev']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'socket.dev', 0>): void => this.stated('socket.dev', subject, [value]),
+    unknown: (subject: FactsSBOMSubjectFor<(typeof DECLARATIONS)['socket.unknown']['context']>, value: FactDeclaredValue<typeof DECLARATIONS, 'socket.unknown', 0>): void => this.stated('socket.unknown', subject, [value]),
   }
 }
 
-export function queries(): MicroSBOMQueries<Scope> {
-  return microSBOMQueriesOf((recording) => new Scope(recording))
+export function queries(): FactsSBOMQueries<Scope> {
+  return factsSBOMQueriesOf((recording) => new Scope(recording))
 }
 
-export function builder(): MicroSBOMBuilder<Statements> {
-  return new MicroSBOMBuilder(MICRO_SBOM_DECLARATIONS, DECLARATIONS, (state) => new Statements(state))
+export function builder(): FactsSBOMBuilder<Statements> {
+  return new FactsSBOMBuilder(FACTS_SBOM_DECLARATIONS, DECLARATIONS, (state) => new Statements(state))
 }

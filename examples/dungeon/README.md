@@ -10,7 +10,7 @@ Then open http://127.0.0.1:4964/. Node runs `server.ts` by stripping its types (
 
 ## The dungeon
 
-[`spec.json`](spec.json) declares five kinds; the server generates a micrograph of them from a seed, validates it and builds the engine once.
+[`spec.json`](spec.json) declares five kinds; the server generates a document of them from a seed, validates it and builds the engine once.
 
 | Kind | Slots | Holds |
 |---|---|---|

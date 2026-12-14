@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/micrograph", "crates/micrograph-bench", "crates/micrograph-node"]
+members = ["crates/facts", "crates/facts-bench", "crates/facts-node"]
 resolver = "3"
 
 [workspace.package]
@@ -10,7 +10,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-micrograph = { path = "crates/micrograph" }
+facts = { path = "crates/facts" }
 # Initial-exec TLS may fail to load under dlopen, as Node loads the addon.
 tikv-jemallocator = { version = "0.8", features = ["disable_initial_exec_tls"] }
 

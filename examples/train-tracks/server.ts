@@ -2,16 +2,16 @@ import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
 
-import { GraphQueryEngine } from '@socketsecurity/micrograph/graph-query'
-import { compileGraphSpec } from '@socketsecurity/micrograph/graph-spec'
-import { GraphRecordError, GraphTextError } from '@socketsecurity/micrograph/graph-errors'
-import { validateGraph } from '@socketsecurity/micrograph/graph-validate'
+import { GraphQueryEngine } from '@socketsecurity/facts/graph-query'
+import { compileGraphSpec } from '@socketsecurity/facts/graph-spec'
+import { GraphRecordError, GraphTextError } from '@socketsecurity/facts/graph-errors'
+import { validateGraph } from '@socketsecurity/facts/graph-validate'
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import type { GraphQueryFailure, GraphQueryNode, GraphQueryParams, GraphQueryStats, GraphQueryValue } from '@socketsecurity/micrograph/graph-query'
-import type { GraphSpec } from '@socketsecurity/micrograph/graph-spec'
-import type { GraphProblem } from '@socketsecurity/micrograph/graph-validate'
+import type { GraphQueryFailure, GraphQueryNode, GraphQueryParams, GraphQueryStats, GraphQueryValue } from '@socketsecurity/facts/graph-query'
+import type { GraphSpec } from '@socketsecurity/facts/graph-spec'
+import type { GraphProblem } from '@socketsecurity/facts/graph-validate'
 
 const MEMORY_LIMIT = 64e6
 

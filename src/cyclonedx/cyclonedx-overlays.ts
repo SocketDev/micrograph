@@ -1,4 +1,4 @@
-import { defineMicroSBOMRegistry } from '../overlay/overlay-registry.js'
+import { defineFactsSBOMRegistry } from '../overlay/overlay-registry.js'
 import { CYCLONEDX_OVERLAY_DECLARATIONS } from './cyclonedx-overlays.generated.js'
 
 import type { GraphOverlayRegistry } from '../overlay/overlay-registry.js'
@@ -20,7 +20,7 @@ export type {
 export { CYCLONEDX_OVERLAY_DECLARATIONS }
 
 export const CYCLONEDX_OVERLAYS: GraphOverlayRegistry<CycloneDXOverlayValues> =
-  defineMicroSBOMRegistry(CYCLONEDX_OVERLAY_DECLARATIONS)
+  defineFactsSBOMRegistry(CYCLONEDX_OVERLAY_DECLARATIONS)
 
 /** A component's members, in the schemas' order. */
 export const CYCLONEDX_COMPONENT_ORDER = [

@@ -1,13 +1,13 @@
-import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
-import { MicroSBOMStore } from '../../src/store/store.js'
+import { FACTS_SBOM_SPEC } from '../../src/format/document.js'
+import { FactsSBOMStore } from '../../src/store/store.js'
 import { documentOf } from './test-record-list.js'
 
-import type { MicroSBOM } from '../../src/format/document.js'
+import type { FactsSBOM } from '../../src/format/document.js'
 import type { GraphOverlayStore, GraphOverlays } from '../../src/overlay/overlay.js'
 import type { GraphQueryFailure, GraphQueryResult, GraphQueryValue } from '../../src/query/graph-query.js'
-import type { MicroSBOMBatch, MicroSBOMNodeInput, MicroSBOMNumbering } from '../../src/store/store.js'
+import type { FactsSBOMBatch, FactsSBOMNodeInput, FactsSBOMNumbering } from '../../src/store/store.js'
 
-type Node = MicroSBOMNodeInput<string>
+type Node = FactsSBOMNodeInput<string>
 
 export type Adder = { add(node: Node): number }
 
@@ -50,17 +50,17 @@ export function nameOf(id: string): string {
   return id.slice(id.lastIndexOf('/') + 1)
 }
 
-export function newStore(): MicroSBOMStore<string> {
-  return new MicroSBOMStore(identity)
+export function newStore(): FactsSBOMStore<string> {
+  return new FactsSBOMStore(identity)
 }
 
-/** A store that loads a document once a test has its marks, as `MicroSBOMStore.load` loads one it just made. */
-export class LoadingStore extends MicroSBOMStore<string> {
+/** A store that loads a document once a test has its marks, as `FactsSBOMStore.load` loads one it just made. */
+export class LoadingStore extends FactsSBOMStore<string> {
   constructor() {
     super(identity)
   }
 
-  loadNow(doc: Uint8Array | string): Promise<MicroSBOMNumbering> {
+  loadNow(doc: Uint8Array | string): Promise<FactsSBOMNumbering> {
     return this.loadWritten(doc)
   }
 }
@@ -92,7 +92,7 @@ export const MODULE_A = 'pkg:maven/org.example/a@1.0'
 
 // Modules a and b share a parent. a uses guava, which uses failureaccess,
 // in its main and test groups; b uses guava and module a.
-export function reactor(store: MicroSBOMStore<string>) {
+export function reactor(store: FactsSBOMStore<string>) {
   const failureaccess = store.add(pkg(FAILUREACCESS))
   const guava = store.add(pkg(GUAVA))
   const aPackage = store.add(pkg(MODULE_A))
@@ -177,7 +177,7 @@ export function reactorRecords(): unknown[] {
 }
 
 // Another producer, whose one member uses guava in groups of these names.
-export function guavaUser(store: MicroSBOMStore<string>, groups: string[]) {
+export function guavaUser(store: FactsSBOMStore<string>, groups: string[]) {
   const guava = store.add(pkg(GUAVA))
   const usesGuava = store.add(dep(guava))
   const consumer = store.add({
@@ -202,7 +202,7 @@ export function guavaUser(store: MicroSBOMStore<string>, groups: string[]) {
 }
 
 // A workspace whose members a and b depend on each other as modules.
-export function mutualWorkspace(batch: MicroSBOMBatch<string>) {
+export function mutualWorkspace(batch: FactsSBOMBatch<string>) {
   const a = batch.reserve()
   const b = batch.reserve()
   const usesA = batch.add(moduleDep(a))
@@ -224,7 +224,7 @@ export function mutualWorkspace(batch: MicroSBOMBatch<string>) {
 }
 
 export async function mutualModules(
-  store: MicroSBOMStore<string>,
+  store: FactsSBOMStore<string>,
   source: string,
 ) {
   const batch = store.batch()
@@ -267,7 +267,7 @@ export function app(
 
 // Members app and lib both depend on a, which brings in b, but b brings in
 // c@1 for app and c@2 for lib: lib's group replaces b.
-export function replaced(store: MicroSBOMStore<string>) {
+export function replaced(store: FactsSBOMStore<string>) {
   const a = store.add(pkg('pkg:maven/x/a'))
   const b = store.add(pkg('pkg:maven/x/b'))
   const c1 = store.add(pkg('pkg:maven/x/c@1'))
@@ -353,9 +353,9 @@ export function replacedRecords(): unknown[] {
   ]
 }
 
-/** A record list (`test-record-list.ts`) laid out as a micrograph, or a document as it is. */
-export function microSBOMOf(doc: unknown): unknown {
-  return documentOf(MICRO_SBOM_SPEC, doc)
+/** A record list (`test-record-list.ts`) laid out as text, or a document as it is. */
+export function factsSBOMOf(doc: unknown): unknown {
+  return documentOf(FACTS_SBOM_SPEC, doc)
 }
 
 export function push(doc: unknown[], record: unknown): number {

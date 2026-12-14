@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
 import { LockfileWorkspace, lockfileGraph } from '../../src/lockfile/lockfile.js'
-import { MICRO_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
+import { FACTS_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
 import { newStore, pkg } from '../helpers/test-utils.js'
-import { validateMicroSBOM } from '../../src/format/validate.js'
-import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
+import { validateFactsSBOM } from '../../src/format/validate.js'
+import { FACTS_SBOM_SPEC } from '../../src/format/document.js'
 import { nodeListOf } from '../helpers/test-record-list.js'
-import { MicroSBOMRecordError } from '../../src/store/store.js'
+import { FactsSBOMRecordError } from '../../src/store/store.js'
 import { GraphBuilder } from '../../src/graph/graph-builder.js'
 import { GraphRecordError } from '../../src/graph/graph-errors.js'
 import { GraphSpecError, compileGraphSpec } from '../../src/graph/graph-spec.js'
@@ -33,7 +33,7 @@ describe('LockfileWorkspace', () => {
     batch.add({ kind: 'producer', tool: 'npm', workspaces: [written.workspace] })
     await batch.commit()
     const doc = await store.document()
-    const nodes = nodeListOf(MICRO_SBOM_SPEC, doc)
+    const nodes = nodeListOf(FACTS_SBOM_SPEC, doc)
     expect(nodes.filter(({ type }) => type === 'dependency')).toEqual([
       { type: 'dependency', package: 0 },
       { type: 'dependency', package: 1, dependsOn: [2] },
@@ -42,7 +42,7 @@ describe('LockfileWorkspace', () => {
     expect(nodes.filter(({ type }) => type === 'replacement')).toEqual([
       { type: 'replacement', from: 2, to: 4 },
     ])
-    expect(await validateMicroSBOM(JSON.stringify(doc), MICRO_SBOM_OVERLAYS)).toEqual([])
+    expect(await validateFactsSBOM(JSON.stringify(doc), FACTS_SBOM_OVERLAYS)).toEqual([])
   })
 
   it('refuses a module dependency on a member the workspace does not have', async () => {
@@ -50,7 +50,7 @@ describe('LockfileWorkspace', () => {
     const workspace = new LockfileWorkspace(store)
     await workspace.addMember({ key: 'app', groups: [{ name: 'main', direct: [0] }] }, lockfileGraph([{ member: 'lib' }], [[]]))
     await expect(workspace.commit('app')).rejects.toThrow(
-      new MicroSBOMRecordError('W3b', 'W3b: the workspace has no member lib'),
+      new FactsSBOMRecordError('W3b', 'W3b: the workspace has no member lib'),
     )
     await expect(workspace.commit('app')).rejects.toMatchObject({ rule: 'W3b' })
     expect(store.size).toBe(0)
@@ -91,7 +91,7 @@ describe('LockfileWorkspace', () => {
     const workspace = new LockfileWorkspace(store)
     await workspace.addMember({ key: 'app', groups: [] }, lockfileGraph([], []))
     await expect(workspace.addMember({ key: 'app', groups: [] }, lockfileGraph([], []))).rejects.toThrow(
-      new MicroSBOMRecordError('W3c', 'W3c: the workspace has a member app already'),
+      new FactsSBOMRecordError('W3c', 'W3c: the workspace has a member app already'),
     )
     await expect(workspace.commit('lib')).rejects.toThrow('The workspace has no member lib')
   })

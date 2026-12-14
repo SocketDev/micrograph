@@ -41,6 +41,6 @@ Then open http://127.0.0.1:4956/. `--network small|large`, `--riders` and `--see
 ## The readout
 
 - **Riders per second:** riders routed per second of engine time, summed over the runs.
-- **Queries, engine time, slowest run, steps, held, built:** the runs' own stats ([query language](../../docs/query-language.md) §6 `Stats`; steps B1, held and built B5, the cache B6).
+- **Queries, engine time, slowest run, steps, held, built:** the runs' own stats ([FactsQL](../../docs/query-language.md) §6 `Stats`; steps B1, held and built B5, the cache B6).
 - **Server, round trip:** wall time in the server, and with HTTP and JSON.
 - **Engine:** document size, engine build, the memory limit per run, server RSS and heap.

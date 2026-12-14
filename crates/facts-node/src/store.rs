@@ -1,0 +1,655 @@
+use std::collections::HashMap;
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::{Arc, Mutex, Weak};
+
+use napi::bindgen_prelude::{
+    Int32Array, Int32ArraySlice, ToNapiValue, TypeName, Uint32Array, Utf16String,
+};
+use napi::{Env, Task};
+use napi_derive::napi;
+
+use facts::{
+    Done, Drawn, Fail, HeapBytes, Memory, Numbering, Prefix, Reached, Records, Spec, Store,
+    StoreMark, UnknownParts,
+};
+
+use crate::copied::Copied;
+use crate::held::NativeText;
+use crate::pool::Queued;
+use crate::{
+    BUILD_STEP, NativeEngine, NativeSpec, NativeUnknown, closed, draw, draw_more, drawing, failed,
+    invalid, locked, native_unknown, thrown,
+};
+
+pub(crate) struct Held {
+    pub(crate) store: Store,
+    // A panic mid-write leaves the store neither as it was nor written.
+    pub(crate) broken: bool,
+    pub(crate) closed: bool,
+}
+
+pub(crate) type Shared = Arc<Mutex<Held>>;
+
+pub(crate) fn unbroken(held: &Held) -> napi::Result<()> {
+    if held.closed {
+        return Err(closed("store"));
+    }
+    if held.broken {
+        return Err(thrown(Fail::Error(
+            "The store failed in an earlier write".into(),
+        )));
+    }
+    Ok(())
+}
+
+// `working` stands for what the write takes in until it is written, and
+// passes to what it wrote, so no other draw takes its room in between.
+fn writing<T>(
+    held: &Mutex<Held>,
+    mut working: Drawn,
+    write: impl FnOnce(&mut Store) -> Done<T>,
+) -> napi::Result<T> {
+    let mut held = locked(held);
+    unbroken(&held)?;
+    let undo = held.store.undo_point();
+    match guarded(&mut held, write)? {
+        Ok(value) => {
+            held.store
+                .draw_since(undo, BUILD_STEP, &mut working)
+                .map_err(drawing)?;
+            Ok(value)
+        }
+        Err(fail) => {
+            held.store.failed(undo);
+            Err(thrown(fail))
+        }
+    }
+}
+
+fn guarded<T>(held: &mut Held, write: impl FnOnce(&mut Store) -> T) -> napi::Result<T> {
+    panic::catch_unwind(AssertUnwindSafe(|| write(&mut held.store))).map_err(|cause| {
+        held.broken = true;
+        failed("store", cause)
+    })
+}
+
+// The lock is held only to take the prefix; reading it waits for no write.
+pub(crate) fn prefix(held: &Mutex<Held>, size: u32) -> napi::Result<Prefix> {
+    let held = locked(held);
+    unbroken(&held)?;
+    held.store.prefix(size as usize).map_err(thrown)
+}
+
+// A read's panic is its own: the store it read is as it was.
+fn unwinding<T>(read: impl FnOnce() -> Done<T>) -> napi::Result<T> {
+    match panic::catch_unwind(AssertUnwindSafe(read)) {
+        Ok(done) => done.map_err(thrown),
+        Err(cause) => Err(failed("store", cause)),
+    }
+}
+
+pub(crate) fn drawn(numbering: &Arc<Numbering>) -> napi::Result<()> {
+    numbering
+        .draw(Memory::engine(), BUILD_STEP)
+        .map_err(drawing)
+}
+
+fn numbered(held: &Mutex<Held>, prefix: &Prefix) -> napi::Result<Arc<Numbering>> {
+    let numbering = unwinding(|| prefix.numbering())?;
+    if !prefix.is_numbered() {
+        drawn(&numbering)?;
+        locked(held).store.keep_numbering(prefix, &numbering);
+    }
+    Ok(numbering)
+}
+
+/// A store's nodes, as `Store` holds them, behind a lock the engine's threads share.
+#[napi]
+pub struct NativeStore {
+    held: Shared,
+    // Kept apart from the lock, which a task on the engine's threads may hold.
+    spec: Arc<Spec>,
+}
+
+/// A numbering: the nodes in position order, and each kind's block's count.
+#[napi]
+pub struct NativeNumbering {
+    store: StoreToken,
+    numbering: Arc<Numbering>,
+    size: usize,
+    // The store's roll-backs when it was numbered.
+    cuts: usize,
+    // Built on the engine's threads, not by the getter on the JS thread.
+    order: Vec<i32>,
+}
+
+impl NativeNumbering {
+    /// The numbering, refused unless it numbers `store`'s nodes.
+    pub(crate) fn of_store(&self, store: &Shared) -> napi::Result<&Arc<Numbering>> {
+        if !Weak::ptr_eq(&self.store.0, &Arc::downgrade(store)) {
+            return Err(invalid(
+                "The numbering numbers another store's nodes".into(),
+            ));
+        }
+        Ok(&self.numbering)
+    }
+
+    /// How many nodes it numbers, and the store's roll-backs when it did.
+    pub(crate) fn extent(&self) -> (usize, usize) {
+        (self.size, self.cuts)
+    }
+
+    fn of(store: StoreToken, prefix: &Prefix, numbering: Arc<Numbering>) -> Self {
+        let order = numbering.order(prefix.spec()).collect();
+        NativeNumbering::ordered(store, prefix, numbering, order)
+    }
+
+    fn ordered(
+        store: StoreToken,
+        prefix: &Prefix,
+        numbering: Arc<Numbering>,
+        order: Vec<i32>,
+    ) -> Self {
+        NativeNumbering {
+            store,
+            numbering,
+            size: prefix.size(),
+            cuts: prefix.cuts(),
+            order,
+        }
+    }
+}
+
+#[napi]
+impl NativeNumbering {
+    #[napi(getter)]
+    #[allow(
+        clippy::disallowed_types,
+        reason = "handed to the host, never read from it"
+    )]
+    pub fn order(&self) -> Int32Array {
+        Int32Array::new(self.order.clone())
+    }
+
+    /// By kind index.
+    #[napi(getter)]
+    #[allow(
+        clippy::disallowed_types,
+        reason = "handed to the host, never read from it"
+    )]
+    pub fn counts(&self) -> Uint32Array {
+        Uint32Array::new(
+            self.numbering
+                .tables
+                .iter()
+                .map(|table| table.len() as u32)
+                .collect(),
+        )
+    }
+}
+
+/// What a store held, to roll back to once.
+#[napi]
+pub struct NativeMark {
+    mark: Mutex<Option<StoreMark>>,
+    size: u32,
+    strings: u32,
+}
+
+#[napi]
+impl NativeMark {
+    #[napi(getter)]
+    pub fn size(&self) -> u32 {
+        self.size
+    }
+
+    /// How many strings the store held, the empty one included.
+    #[napi(getter)]
+    pub fn strings(&self) -> u32 {
+        self.strings
+    }
+}
+
+/// Rows added since a size: kinds, forms, each row's kind's string columns as
+/// string ids (0 for none), and each of its form's lists by length and targets.
+#[napi(object, object_from_js = false)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "handed to the host, never read from it"
+)]
+pub struct NativeRows {
+    pub kinds: Int32Array,
+    pub forms: Int32Array,
+    pub strings: Int32Array,
+    pub lists: Int32Array,
+}
+
+/// The records from `from` on as `NativeRows` gives them.
+pub(crate) fn rows_of(spec: &Spec, records: &Records, from: i32) -> napi::Result<Rows> {
+    let (mut kinds, mut forms, mut strings, mut lists) = (vec![], vec![], vec![], vec![]);
+    for node in from..records.size as i32 {
+        let kind = records.kind_of(node);
+        let form = records
+            .form_of(node)
+            .ok_or_else(|| thrown(Fail::Error(format!("No node {node}"))))?;
+        kinds.push(kind);
+        forms.push(form as i32);
+        let declared = spec.kinds[kind as usize].strings.len();
+        strings.extend(
+            records.strings_of(node)[..declared]
+                .iter()
+                .map(|string| string.map_or(0, |symbol| symbol.first_seen() as i32)),
+        );
+        for slot in 0..spec.slots(kind as usize, form).len() {
+            let targets = records.list(node, slot);
+            lists.push(targets.len() as i32);
+            lists.extend_from_slice(targets);
+        }
+    }
+    Ok(Rows {
+        kinds,
+        forms,
+        strings,
+        lists,
+    })
+}
+
+pub struct Rows {
+    kinds: Vec<i32>,
+    forms: Vec<i32>,
+    strings: Vec<i32>,
+    lists: Vec<i32>,
+}
+
+impl From<Rows> for NativeRows {
+    fn from(rows: Rows) -> Self {
+        NativeRows {
+            kinds: rows.kinds.into(),
+            forms: rows.forms.into(),
+            strings: rows.strings.into(),
+            lists: rows.lists.into(),
+        }
+    }
+}
+
+/// What a store's roots reach, to add to another store of its spec.
+#[napi]
+pub struct NativeReached {
+    reached: Arc<Reached>,
+}
+
+#[napi]
+impl NativeReached {
+    /// Each row's node in the store it was read from.
+    #[napi(getter)]
+    #[allow(
+        clippy::disallowed_types,
+        reason = "handed to the host, never read from it"
+    )]
+    pub fn nodes(&self) -> Int32Array {
+        Int32Array::new(self.reached.nodes.clone())
+    }
+
+    /// What of the document its store loaded it leaves out.
+    #[napi(getter)]
+    pub fn dropped(&self) -> Vec<NativeUnknown> {
+        native_unknown(&self.reached.dropped)
+    }
+}
+
+impl NativeStore {
+    pub(crate) fn spec(&self) -> &Arc<Spec> {
+        &self.spec
+    }
+
+    pub(crate) fn shared(&self) -> Shared {
+        self.held.clone()
+    }
+
+    pub(crate) fn token(&self) -> StoreToken {
+        StoreToken(Arc::downgrade(&self.held))
+    }
+
+    pub(crate) fn is(&self, token: &StoreToken) -> bool {
+        Weak::ptr_eq(&token.0, &Arc::downgrade(&self.held))
+    }
+}
+
+/// Which store a value belongs to, without keeping the store alive.
+pub(crate) struct StoreToken(Weak<Mutex<Held>>);
+
+#[napi]
+impl NativeStore {
+    #[napi(constructor)]
+    pub fn new(spec: &NativeSpec) -> Self {
+        NativeStore {
+            held: Arc::new(Mutex::new(Held {
+                store: Store::new(spec.spec.clone()),
+                broken: false,
+                closed: false,
+            })),
+            spec: spec.spec.clone(),
+        }
+    }
+
+    #[napi(getter)]
+    pub fn size(&self) -> u32 {
+        locked(&self.held).store.size() as u32
+    }
+
+    /// Drops every node it holds, once a write or read in flight ends; every
+    /// later write or read refuses.
+    #[napi]
+    pub fn close(&self) {
+        let mut held = locked(&self.held);
+        held.closed = true;
+        held.store = Store::new(self.spec.clone());
+    }
+
+    /// The bytes its nodes, their index and the numberings it keeps hold.
+    #[napi]
+    pub fn held_bytes(&self) -> f64 {
+        locked(&self.held).store.held_bytes() as f64
+    }
+
+    /// One input as `commit` takes it, naming only stored nodes.
+    #[napi(catch_unwind)]
+    pub fn add(&self, input: Int32ArraySlice<'_>, text: Utf16String) -> napi::Result<i32> {
+        let working = draw(size_of_val(&*input) + size_of_val(&*text))?;
+        writing(&self.held, working, |store| store.add(&input, &text))
+    }
+
+    /// Inputs as `Builder::commit` takes them, `~at` for input `at`. Gives each
+    /// input's node; a refused batch leaves the store as it was.
+    #[napi(ts_return_type = "Promise<Int32Array>")]
+    pub fn commit(&self, inputs: Copied<i32>, text: Utf16String) -> Queued<StoreTask<Vec<i32>>> {
+        StoreTask::new(self, move |held| {
+            let working = draw(size_of_val(&*inputs) + size_of_val(&*text))?;
+            writing(held, working, |store| store.commit(&inputs, &text))
+        })
+    }
+
+    /// A task on the engine's threads under the store's lock; a panic in it breaks the store.
+    pub(crate) fn write_task<T: Settled>(
+        &self,
+        write: impl FnOnce(&mut Store) -> Done<T> + Send + 'static,
+    ) -> Queued<StoreTask<T>> {
+        StoreTask::new(self, move |held| {
+            writing(held, Memory::engine().none(), write)
+        })
+    }
+
+    #[napi]
+    pub fn mark(&self) -> NativeMark {
+        let mark = locked(&self.held).store.mark();
+        NativeMark {
+            size: mark.size() as u32,
+            strings: mark.strings() as u32,
+            mark: Mutex::new(Some(mark)),
+        }
+    }
+
+    #[napi(catch_unwind)]
+    pub fn roll_back(&self, mark: &NativeMark) -> napi::Result<()> {
+        let Some(mark) = locked(&mark.mark).take() else {
+            return Err(thrown(Fail::Error("The mark is rolled back to".into())));
+        };
+        let mut held = locked(&self.held);
+        unbroken(&held)?;
+        let store = &held.store;
+        if mark.size() > store.size() || mark.strings() > store.string_count() {
+            return Err(thrown(Fail::Error(
+                "The mark is past what the store holds".into(),
+            )));
+        }
+        guarded(&mut held, |store| store.roll_back(mark))?;
+        held.store.settle();
+        Ok(())
+    }
+
+    /// Into an empty store, a document's JSON text, numbered as it is.
+    #[napi(ts_return_type = "Promise<NativeNumbering>")]
+    pub fn load(&self, document: Copied<u8>) -> Queued<StoreTask<NativeNumbering>> {
+        let spec = self.spec.clone();
+        let token = self.token();
+        StoreTask::new(self, move |held| {
+            let mut drawn = draw(document.len())?;
+            let mut loaded = Store::new(spec.clone());
+            let numbering = unwinding(|| loaded.load(document.into_vec()))?;
+            draw_more(&mut drawn, loaded.held_bytes())?;
+            let order = numbering.order(&spec).collect();
+            writing(held, drawn, |store| {
+                store.take_loaded(loaded)?;
+                let prefix = store.prefix(store.size())?;
+                Ok(NativeNumbering::ordered(token, &prefix, numbering, order))
+            })
+        })
+    }
+
+    /// A document's JSON text, merged with what the store holds; refused
+    /// where it holds node blocks or members the spec does not know, unless
+    /// `drop_unknown`, which gives what it dropped.
+    #[napi(ts_return_type = "Promise<NativeUnknown[]>")]
+    pub fn add_document(
+        &self,
+        document: Copied<u8>,
+        drop_unknown: bool,
+    ) -> Queued<StoreTask<UnknownParts>> {
+        let spec = self.spec.clone();
+        StoreTask::new(self, move |held| {
+            let mut drawn = draw(document.len())?;
+            let (read, dropped) =
+                unwinding(|| Store::read_document(&spec, &document, drop_unknown))?;
+            draw_more(&mut drawn, read.heap_bytes())?;
+            drop(document);
+            writing(held, drawn, |store| store.add_read(read))?;
+            Ok(dropped)
+        })
+    }
+
+    /// What the roots among the first `size` nodes reach; refused where the
+    /// store holds what its spec does not know, unless `drop_unknown`.
+    #[napi(ts_return_type = "Promise<NativeReached>")]
+    pub fn reached(&self, size: u32, drop_unknown: bool) -> Queued<StoreTask<Arc<Reached>>> {
+        StoreTask::new(self, move |held| {
+            let prefix = prefix(held, size)?;
+            unwinding(|| prefix.reached(drop_unknown)).map(Arc::new)
+        })
+    }
+
+    /// What of the document it loaded the spec does not know.
+    #[napi(getter)]
+    pub fn unknown(&self) -> napi::Result<Vec<NativeUnknown>> {
+        let held = locked(&self.held);
+        unbroken(&held)?;
+        Ok(native_unknown(held.store.unknown()))
+    }
+
+    /// Gives each reached row's node here.
+    #[napi(ts_return_type = "Promise<Int32Array>")]
+    pub fn add_store(&self, reached: &NativeReached) -> Queued<StoreTask<Vec<i32>>> {
+        let reached = reached.reached.clone();
+        self.write_task(move |store| store.add_store(&reached))
+    }
+
+    /// The numbering of the first `size` nodes, which no later node changes.
+    #[napi(ts_return_type = "Promise<NativeNumbering>")]
+    pub fn numbering(&self, size: u32) -> Queued<StoreTask<NativeNumbering>> {
+        let token = self.token();
+        StoreTask::new(self, move |held| {
+            let prefix = prefix(held, size)?;
+            let numbering = numbered(held, &prefix)?;
+            Ok(NativeNumbering::of(token, &prefix, numbering))
+        })
+    }
+
+    /// The numbering the first `size` nodes are written in: §6's, which a
+    /// loaded document's own is only when the document is in that order.
+    #[napi(ts_return_type = "Promise<NativeNumbering>")]
+    pub fn written_numbering(&self, size: u32) -> Queued<StoreTask<NativeNumbering>> {
+        let token = self.token();
+        StoreTask::new(self, move |held| {
+            let prefix = prefix(held, size)?;
+            let numbering = unwinding(|| prefix.canonical_numbering())?;
+            drawn(&numbering)?;
+            locked(held).store.keep_canonical(&prefix, &numbering);
+            Ok(NativeNumbering::of(token, &prefix, numbering))
+        })
+    }
+
+    /// A query engine over the first `size` nodes, as over the document
+    /// loaded, unchanged, or else the one they write: its records shared with
+    /// the store where they are its own.
+    #[napi(ts_return_type = "Promise<NativeEngine>")]
+    pub fn engine(
+        &self,
+        size: u32,
+        has_overlays: bool,
+        unresolved_overlays: Vec<String>,
+        unresolved_kinds: HashMap<String, String>,
+    ) -> Queued<StoreTask<NativeEngine>> {
+        StoreTask::new(self, move |held| {
+            let prefix = prefix(held, size)?;
+            let numbering = numbered(held, &prefix)?;
+            let records = unwinding(|| prefix.numbered_records(&numbering))?;
+            let spec = prefix.shared_spec().clone();
+            drop(prefix);
+            panic::catch_unwind(AssertUnwindSafe(|| {
+                NativeEngine::numbered(
+                    spec,
+                    records,
+                    numbering,
+                    has_overlays,
+                    unresolved_overlays,
+                    unresolved_kinds,
+                )
+            }))
+            .unwrap_or_else(|cause| Err(failed("engine", cause)))
+        })
+    }
+
+    /// The text a numbering of this store writes, as text to read in pieces.
+    #[napi]
+    pub fn text(&self, numbering: &NativeNumbering) -> napi::Result<NativeText> {
+        let own = numbering.of_store(&self.held)?.clone();
+        let held = locked(&self.held);
+        unbroken(&held)?;
+        let pieces = held.store.pieces(own).map_err(thrown)?;
+        drop(held);
+        let (size, cuts) = numbering.extent();
+        Ok(NativeText::of(self.held.clone(), size, cuts, pieces))
+    }
+
+    #[napi(catch_unwind)]
+    pub fn rows(&self, from: u32) -> napi::Result<NativeRows> {
+        let held = locked(&self.held);
+        unbroken(&held)?;
+        rows_of(held.store.spec(), held.store.records(), from as i32).map(NativeRows::from)
+    }
+
+    /// The texts of the string ids from `from` on; ids start at 1, the empty string's.
+    #[napi(catch_unwind)]
+    pub fn texts(&self, from: u32) -> napi::Result<Vec<String>> {
+        let held = locked(&self.held);
+        unbroken(&held)?;
+        Ok(held
+            .store
+            .texts(from as usize)
+            .map(str::to_string)
+            .collect())
+    }
+}
+
+/// What a store's task gives, as the wrapper takes it.
+pub trait Settled: Send + Sized + 'static {
+    type Js: ToNapiValue + TypeName;
+    fn settled(self) -> Self::Js;
+}
+
+impl Settled for () {
+    type Js = ();
+    fn settled(self) {}
+}
+
+#[expect(
+    clippy::disallowed_types,
+    reason = "handed to the host, never read from it"
+)]
+impl Settled for Vec<i32> {
+    type Js = Int32Array;
+    fn settled(self) -> Int32Array {
+        Int32Array::new(self)
+    }
+}
+
+impl Settled for NativeNumbering {
+    type Js = NativeNumbering;
+    fn settled(self) -> NativeNumbering {
+        self
+    }
+}
+
+impl Settled for NativeEngine {
+    type Js = NativeEngine;
+    fn settled(self) -> NativeEngine {
+        self
+    }
+}
+
+impl Settled for UnknownParts {
+    type Js = Vec<NativeUnknown>;
+    fn settled(self) -> Vec<NativeUnknown> {
+        native_unknown(&self)
+    }
+}
+
+impl Settled for Arc<Reached> {
+    type Js = NativeReached;
+    fn settled(self) -> NativeReached {
+        NativeReached { reached: self }
+    }
+}
+
+type Work<T> = Box<dyn FnOnce(&Mutex<Held>) -> napi::Result<T> + Send>;
+
+/// A store's write or read, on the engine's threads.
+pub struct StoreTask<T: Settled> {
+    held: Shared,
+    work: Option<Work<T>>,
+}
+
+impl<T: Settled> StoreTask<T> {
+    fn new(
+        store: &NativeStore,
+        work: impl FnOnce(&Mutex<Held>) -> napi::Result<T> + Send + 'static,
+    ) -> Queued<StoreTask<T>> {
+        StoreTask::of(store.held.clone(), work)
+    }
+
+    pub(crate) fn of(
+        held: Shared,
+        work: impl FnOnce(&Mutex<Held>) -> napi::Result<T> + Send + 'static,
+    ) -> Queued<StoreTask<T>> {
+        Queued::new(StoreTask {
+            held,
+            work: Some(Box::new(work)),
+        })
+    }
+}
+
+impl<T: Settled> Task for StoreTask<T> {
+    type Output = T;
+    type JsValue = T::Js;
+
+    fn compute(&mut self) -> napi::Result<T> {
+        let work = self
+            .work
+            .take()
+            .ok_or_else(|| thrown(Fail::Error("The store's task ran twice".into())))?;
+        work(&self.held)
+    }
+
+    fn resolve(&mut self, _: Env, output: T) -> napi::Result<T::Js> {
+        Ok(output.settled())
+    }
+}

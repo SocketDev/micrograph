@@ -10,19 +10,19 @@ import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import { constants, createBrotliCompress } from 'node:zlib'
 
-import { MICRO_SBOM_SPEC } from '@socketsecurity/micrograph/document'
-import { graphDocumentOverlays } from '@socketsecurity/micrograph/document-overlays'
-import { GraphQueryEngine, Q } from '@socketsecurity/micrograph/graph-query'
-import { MICRO_SBOM_BUILT_INS } from '@socketsecurity/micrograph/micro-sbom-built-ins'
-import { exportMicroSBOM } from '@socketsecurity/micrograph/micro-sbom-export'
-import { importMicroSBOM } from '@socketsecurity/micrograph/micro-sbom-import'
-import { microSBOMQueryEngine, microSBOMStoreQueryEngine } from '@socketsecurity/micrograph/micro-sbom-query'
-import { MicroSBOMOverlays, composeMicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
-import { SOCKET_UNRESOLVED_OVERLAYS } from '@socketsecurity/micrograph/socket-overlays'
-import { MicroSBOMStore } from '@socketsecurity/micrograph/store'
-import { GraphBudgetError } from '@socketsecurity/micrograph/graph-errors'
-import { GraphTreeMeter } from '@socketsecurity/micrograph/subject-index'
-import { validateMicroSBOM } from '@socketsecurity/micrograph/validate'
+import { FACTS_SBOM_SPEC } from '@socketsecurity/facts/document'
+import { graphDocumentOverlays } from '@socketsecurity/facts/document-overlays'
+import { GraphQueryEngine, Q } from '@socketsecurity/facts/graph-query'
+import { FACTS_SBOM_BUILT_INS } from '@socketsecurity/facts/facts-sbom-built-ins'
+import { exportFactsSBOM } from '@socketsecurity/facts/facts-sbom-export'
+import { importFactsSBOM } from '@socketsecurity/facts/facts-sbom-import'
+import { factsSBOMQueryEngine, factsSBOMStoreQueryEngine } from '@socketsecurity/facts/facts-sbom-query'
+import { FactsSBOMOverlays, composeFactsSBOMOverlays } from '@socketsecurity/facts/overlay'
+import { SOCKET_UNRESOLVED_OVERLAYS } from '@socketsecurity/facts/socket-overlays'
+import { FactsSBOMStore } from '@socketsecurity/facts/store'
+import { GraphBudgetError } from '@socketsecurity/facts/graph-errors'
+import { GraphTreeMeter } from '@socketsecurity/facts/subject-index'
+import { validateFactsSBOM } from '@socketsecurity/facts/validate'
 
 import { STRESS_REGISTRY, buildStressFacts, buildStressGraph, stressShape, stressTargets } from './stress-graph.js'
 import {
@@ -40,14 +40,14 @@ import {
   stressStats,
 } from './stress-queries.js'
 
-import type { GraphListOptions } from '@socketsecurity/micrograph/graph-query'
-import type { MicroSBOMEncoding } from '@socketsecurity/micrograph/micro-sbom-export'
+import type { GraphListOptions } from '@socketsecurity/facts/graph-query'
+import type { FactsSBOMEncoding } from '@socketsecurity/facts/facts-sbom-export'
 import type { StressValueSet, StressValues } from './stress-graph.js'
 import type { StressLimits, StressParams, StressQuery, StressRun } from './stress-queries.js'
 
-type Stage = 'build' | 'facts' | 'brotli' | 'listing' | 'read' | 'rewrite' | 'compose' | 'macrograph' | 'validate' | 'queries'
+type Stage = 'build' | 'facts' | 'brotli' | 'listing' | 'read' | 'rewrite' | 'compose' | 'readable' | 'validate' | 'queries'
 
-const STAGES: readonly Stage[] = ['build', 'facts', 'brotli', 'listing', 'read', 'rewrite', 'compose', 'macrograph', 'validate', 'queries']
+const STAGES: readonly Stage[] = ['build', 'facts', 'brotli', 'listing', 'read', 'rewrite', 'compose', 'readable', 'validate', 'queries']
 
 type Options = {
   readonly size: number
@@ -142,7 +142,7 @@ function parseOptions(argv: readonly string[]): Options & { readonly stage?: Sta
   if (!Number.isInteger(seed) || seed > 0xffff_ffff) {
     throw new Error(`--seed takes an integer below 2^32, not ${seed}`)
   }
-  const out = args.get('out') ?? join(tmpdir(), 'micrograph-stress')
+  const out = args.get('out') ?? join(tmpdir(), 'facts-stress')
   const stage = args.get('stage')
   const values = args.get('values') ?? 'all'
   if (values !== 'all' && values !== 'members') {
@@ -273,8 +273,8 @@ async function buildStage(meter: Meter, options: Options): Promise<void> {
     return
   }
   mkdirSync(options.out, { recursive: true })
-  await meter.phase('write', () => written(overlays, 'micrograph', options.doc), writtenDetail)
-  await meter.phase('engine (store)', () => microSBOMStoreQueryEngine(overlays, { unresolvedOverlays: SOCKET_UNRESOLVED_OVERLAYS }))
+  await meter.phase('write', () => written(overlays, 'text', options.doc), writtenDetail)
+  await meter.phase('engine (store)', () => factsSBOMStoreQueryEngine(overlays, { unresolvedOverlays: SOCKET_UNRESOLVED_OVERLAYS }))
 }
 
 async function factsStage(meter: Meter, options: Options): Promise<void> {
@@ -294,17 +294,17 @@ async function factsStage(meter: Meter, options: Options): Promise<void> {
 
 type Written = { readonly bytes: number; readonly digest: string }
 
-type StressOverlays = MicroSBOMOverlays<string, StressValues>
+type StressOverlays = FactsSBOMOverlays<string, StressValues>
 
-// Past `kept` bytes the file is dropped: a stress run's macrograph may not fit on the disk.
+// Past `kept` bytes the file is dropped: a stress run's readable form may not fit on the disk.
 async function written<P, Values>(
-  overlays: MicroSBOMOverlays<P, Values>,
-  encoding: MicroSBOMEncoding,
+  overlays: FactsSBOMOverlays<P, Values>,
+  encoding: FactsSBOMEncoding,
   path?: string,
   kept = Infinity,
 ): Promise<Written> {
   async function* chunks(): AsyncGenerator<Uint8Array> {
-    for await (const text of exportMicroSBOM(overlays, { encoding, size: 1 << 20 })) {
+    for await (const text of exportFactsSBOM(overlays, { encoding, size: 1 << 20 })) {
       yield Buffer.from(text)
     }
   }
@@ -368,10 +368,10 @@ async function loadedDocument<T>(
   return loaded && { document, loaded }
 }
 
-const loadOverlays = (doc: Uint8Array) => MicroSBOMOverlays.load(doc, identity, STRESS_REGISTRY)
+const loadOverlays = (doc: Uint8Array) => FactsSBOMOverlays.load(doc, identity, STRESS_REGISTRY)
 
 async function rewritten(meter: Meter, overlays: StressOverlays, document: Written): Promise<void> {
-  await meter.phase('micrograph write', () => written(overlays, 'micrograph'), sameDetail(document))
+  await meter.phase('text write', () => written(overlays, 'text'), sameDetail(document))
   overlays.close()
 }
 
@@ -396,7 +396,7 @@ async function composeStage(meter: Meter, options: Options): Promise<void> {
     return
   }
   const parts = read.loaded
-  const composed = (await meter.phase('compose', () => composeMicroSBOMOverlays(STRESS_REGISTRY, identity, parts))).value
+  const composed = (await meter.phase('compose', () => composeFactsSBOMOverlays(STRESS_REGISTRY, identity, parts))).value
   for (const part of parts) {
     part.close()
   }
@@ -405,30 +405,30 @@ async function composeStage(meter: Meter, options: Options): Promise<void> {
   }
 }
 
-async function macrographStage(meter: Meter, options: Options): Promise<void> {
+async function readableStage(meter: Meter, options: Options): Promise<void> {
   const read = await loadedDocument(meter, options, 'overlays load', loadOverlays)
   if (!read) {
     return
   }
   const overlays = read.loaded
-  const macrograph = join(options.out, 'stress.macrograph.json')
-  const out = (await meter.phase('macrograph write', () => written(overlays, 'macrograph', macrograph, IMPORTED_BYTES), writtenDetail)).value
+  const readable = join(options.out, 'stress.readable.json')
+  const out = (await meter.phase('readable write', () => written(overlays, 'readable', readable, IMPORTED_BYTES), writtenDetail)).value
   overlays.close()
   if (!out) {
     return
   }
   const imported = (
-    await meter.phase('macrograph import', async () => {
+    await meter.phase('readable import', async () => {
       if (out.bytes > IMPORTED_BYTES) {
-        throw new Error(`The macrograph is past ${IMPORTED_BYTES} bytes, more than the string importMicroSBOM takes`)
+        throw new Error(`The readable form is past ${IMPORTED_BYTES} bytes, more than the string importFactsSBOM takes`)
       }
       let text: string
       try {
-        text = readFileSync(macrograph, 'utf8')
+        text = readFileSync(readable, 'utf8')
       } finally {
-        rmSync(macrograph, { force: true })
+        rmSync(readable, { force: true })
       }
-      return importMicroSBOM(text, identity, STRESS_REGISTRY)
+      return importFactsSBOM(text, identity, STRESS_REGISTRY)
     })
   ).value
   if (imported) {
@@ -472,7 +472,7 @@ async function listingStage(meter: Meter, options: Options): Promise<void> {
   const doc = bytes.value
   await meter.phase(
     'overlay listing',
-    () => graphDocumentOverlays(MICRO_SBOM_SPEC, doc, STRESS_REGISTRY, MICRO_SBOM_BUILT_INS),
+    () => graphDocumentOverlays(FACTS_SBOM_SPEC, doc, STRESS_REGISTRY, FACTS_SBOM_BUILT_INS),
     listed => ({ detail: `${listed.overlays.length} overlays, ${listed.types.length} types` }),
   )
 }
@@ -507,11 +507,11 @@ async function readStage(meter: Meter, options: Options): Promise<void> {
   if (!value) {
     return
   }
-  await meter.phase('store load (bytes)', async () => (await MicroSBOMStore.load(value, identity)).store.size, size => ({ detail: `${size} nodes` }))
+  await meter.phase('store load (bytes)', async () => (await FactsSBOMStore.load(value, identity)).store.size, size => ({ detail: `${size} nodes` }))
   const trees = new GraphTreeMeter()
   // Only the outcome is kept, so the tight loads below start without these overlays held.
   const { outcome } = (
-    await meter.phase('overlays load', () => MicroSBOMOverlays.load(value, identity, STRESS_REGISTRY, { meter: trees }), () => ({
+    await meter.phase('overlays load', () => FactsSBOMOverlays.load(value, identity, STRESS_REGISTRY, { meter: trees }), () => ({
       detail: `${trees.used} dependencies read for lists`,
     }))
   ).phase
@@ -521,11 +521,11 @@ async function readStage(meter: Meter, options: Options): Promise<void> {
   const treeBudget = Math.floor(trees.used / STRESS_TIGHT_DIVISOR)
   if (treeBudget > 0) {
     await tightLoad(meter, `overlays load, treeBudget ${treeBudget}`, 'treeBudget', true, () =>
-      MicroSBOMOverlays.load(value, identity, STRESS_REGISTRY, { treeBudget }),
+      FactsSBOMOverlays.load(value, identity, STRESS_REGISTRY, { treeBudget }),
     )
   }
   await tightLoad(meter, 'overlays load, itemBudget 1000', 'itemBudget', false, () =>
-    MicroSBOMOverlays.load(value, identity, STRESS_REGISTRY, { itemBudget: 1000 }),
+    FactsSBOMOverlays.load(value, identity, STRESS_REGISTRY, { itemBudget: 1000 }),
   )
 }
 
@@ -539,9 +539,9 @@ async function validateStage(meter: Meter, options: Options): Promise<void> {
     detail: `${found.length} problems${found.length ? `: ${found.slice(0, 3).map(({ rule, detail }) => `${rule} ${detail}`).join('; ')}` : ''}`,
     ...(found.length ? { findings: ['the generated document breaks the spec'] } : {}),
   })
-  await meter.phase('validate (no lockfile form)', () => validateMicroSBOM(doc, STRESS_REGISTRY, { lockfileForm: false }), problems)
-  await meter.phase('validate', () => validateMicroSBOM(doc, STRESS_REGISTRY), problems)
-  await tightLoad(meter, 'validate, itemBudget 1000', 'itemBudget', false, () => validateMicroSBOM(doc, STRESS_REGISTRY, { lockfileForm: false, itemBudget: 1000 }))
+  await meter.phase('validate (no lockfile form)', () => validateFactsSBOM(doc, STRESS_REGISTRY, { lockfileForm: false }), problems)
+  await meter.phase('validate', () => validateFactsSBOM(doc, STRESS_REGISTRY), problems)
+  await tightLoad(meter, 'validate, itemBudget 1000', 'itemBudget', false, () => validateFactsSBOM(doc, STRESS_REGISTRY, { lockfileForm: false, itemBudget: 1000 }))
 }
 
 type Measured = { run: StressRun; rssStartMb: number; peakMb: number; wallMs: number }
@@ -592,12 +592,12 @@ async function queriesStage(meter: Meter, options: Options): Promise<void> {
     return
   }
   const doc = bytes.value
-  const loaded = await meter.phase('overlays load (bytes)', async () => MicroSBOMOverlays.load(doc, identity, STRESS_REGISTRY))
-  const overlays: MicroSBOMOverlays<string, StressValues> | undefined = loaded.value
+  const loaded = await meter.phase('overlays load (bytes)', async () => FactsSBOMOverlays.load(doc, identity, STRESS_REGISTRY))
+  const overlays: FactsSBOMOverlays<string, StressValues> | undefined = loaded.value
   const built = await meter.phase('engine (bytes)', async () =>
     overlays
-      ? microSBOMQueryEngine(doc, overlays, { unresolvedOverlays: SOCKET_UNRESOLVED_OVERLAYS })
-      : new GraphQueryEngine(MICRO_SBOM_SPEC, doc),
+      ? factsSBOMQueryEngine(doc, overlays, { unresolvedOverlays: SOCKET_UNRESOLVED_OVERLAYS })
+      : new GraphQueryEngine(FACTS_SBOM_SPEC, doc),
   )
   const engine = built.value
   if (!engine) {
@@ -675,8 +675,8 @@ async function runStage(stage: Stage, options: Options): Promise<void> {
       return rewriteStage(meter, options)
     case 'compose':
       return composeStage(meter, options)
-    case 'macrograph':
-      return macrographStage(meter, options)
+    case 'readable':
+      return readableStage(meter, options)
     case 'validate':
       return validateStage(meter, options)
     case 'queries':

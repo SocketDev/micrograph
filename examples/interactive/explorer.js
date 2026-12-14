@@ -63,7 +63,7 @@ function strip() {
   $('#last').innerHTML = a
     ? `${esc(clip(a.name, 30))} ${bytes(a.bytes)}: compose <em>${ms(a.composeMs)} ms</em> · read ${ms(a.readMs)} · write ${ms(a.writeMs)} · view ${ms(a.viewMs)} ms · RSS ${signed(a.rssAfter - a.rssBefore)}${a.changed ? '' : ' · <em>no change</em>'}`
     : 'nothing composed yet';
-  $('#raw').innerHTML = w ? `${bytes(w.bytes)}<small>micrograph</small>` : '–';
+  $('#raw').innerHTML = w ? `${bytes(w.bytes)}<small>text</small>` : '–';
   $('#brotli').innerHTML = w ? `brotli <em>${bytes(w.brotli)}</em> · inputs ${bytes(sum(S.inputs, (i) => i.bytes))}` : '&nbsp;';
   $('#digest').innerHTML = w ? `sha256 <em title="${w.digest}">${w.digest.slice(0, 16)}</em>` : '&nbsp;';
   $('#digest').title = 'Same files in any order, or a file added twice, give the same document and digest (§6)';
@@ -72,7 +72,7 @@ function strip() {
   $('#src').textContent = S.inputs.length ? (S.inputs.length === 1 ? S.inputs[0].name : `${S.inputs.length} files composed`) : 'nothing loaded';
   $('#clear').disabled = !S.inputs.length;
   const rows = S.adds.map((x, i) => `<tr><td>${i + 1}</td><td title="${esc(x.name)}">${esc(clip(x.name, 44))}</td><td>${bytes(x.bytes)}</td><td>${ms(x.readMs)}</td><td>${ms(x.composeMs)}</td><td>${ms(x.writeMs)}</td><td>${x.viewMs ? ms(x.viewMs) : '–'}</td><td>${bytes(x.rssAfter)}</td><td>${signed(x.rssAfter - x.rssBefore)}</td><td>${bytes(x.rssPeak)}</td><td class="${x.changed ? '' : 'same'}">${x.digest.slice(0, 12)}${x.changed ? '' : ' (same)'}</td></tr>`).join('');
-  $('#adds').innerHTML = `<table><thead><tr><th>#</th><th>file</th><th>size</th><th>read ms</th><th>compose ms</th><th>write ms</th><th>view ms</th><th>RSS</th><th>Δ RSS</th><th>peak RSS</th><th>document sha256</th></tr></thead><tbody>${rows}<tr class="note-row"><td colspan="11">Read: parse the file into its own model. Compose: union it into what is loaded (§6). Write: the composed micrograph text and its digest. View: index it, build the engine over it and run the startup queries; a batch builds the view once, at its last file.</td></tr></tbody></table>`;
+  $('#adds').innerHTML = `<table><thead><tr><th>#</th><th>file</th><th>size</th><th>read ms</th><th>compose ms</th><th>write ms</th><th>view ms</th><th>RSS</th><th>Δ RSS</th><th>peak RSS</th><th>document sha256</th></tr></thead><tbody>${rows}<tr class="note-row"><td colspan="11">Read: parse the file into its own model. Compose: union it into what is loaded (§6). Write: the composed text and its digest. View: index it, build the engine over it and run the startup queries; a batch builds the view once, at its last file.</td></tr></tbody></table>`;
 }
 
 async function refresh() {

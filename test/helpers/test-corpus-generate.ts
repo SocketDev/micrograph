@@ -1,9 +1,9 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
+import { FACTS_SBOM_SPEC } from '../../src/format/document.js'
 import { Q, V } from '../../src/query/graph-query.js'
-import { MicroSBOMStore } from '../../src/store/store.js'
+import { FactsSBOMStore } from '../../src/store/store.js'
 import { canonicalJson } from '../../src/util/canonical-json.js'
 import { ATLAS, FAR_STEPS, WIDE_STEPS, atlas } from './test-atlas-docs.js'
 import { CORPUS_REGISTRIES, CORPUS_REGISTRY_DIR, CORPUS_SPECS, corpusSpec, documentLines } from './test-corpus.js'
@@ -16,11 +16,11 @@ import { chainedPaths, referenceComponents, referenceDominators, referencePaths 
 import { corpusCount, referenceAnswer } from './test-query-reference.js'
 import { type SubjectKind, type SubjectPath, SUBJECT_KINDS, referenceSubjects } from './test-subjects-reference.js'
 import { laidOut, nodeListOf } from './test-record-list.js'
-import { dependencyLayers, identity, memberLayers, microSBOMOf, shortBesideLong } from './test-utils.js'
+import { dependencyLayers, identity, memberLayers, factsSBOMOf, shortBesideLong } from './test-utils.js'
 import { fieldsAt, routeWalk } from './test-walk-reference.js'
 import { specSource } from './test-spec-source.js'
 import { child, engineDescription } from './test-spec-corpus.js'
-import { validateMicroSBOM } from '../../src/format/validate.js'
+import { validateFactsSBOM } from '../../src/format/validate.js'
 import { RECORD_EXAMPLE } from './test-record-example.js'
 
 import type {
@@ -192,9 +192,9 @@ type Fields = ReturnType<typeof fieldsAt>
 
 // The builder's document of `doc`'s graph: canonical, unreachable records left out.
 async function rebuilt(doc: readonly unknown[]): Promise<unknown[]> {
-  const store = new MicroSBOMStore(identity)
-  await store.addDocument(JSON.stringify(microSBOMOf(doc)))
-  return nodeListOf(MICRO_SBOM_SPEC, await store.document())
+  const store = new FactsSBOMStore(identity)
+  await store.addDocument(JSON.stringify(factsSBOMOf(doc)))
+  return nodeListOf(FACTS_SBOM_SPEC, await store.document())
 }
 
 // RS §10 with b's main group unresolved, a's test group incomplete and failureaccess 1.0.1 unresolved.
@@ -256,7 +256,7 @@ class Cases {
   readonly lines: string[] = []
   constructor(
     readonly document: Document,
-    readonly spec = 'micro-sbom',
+    readonly spec = 'facts-sbom',
     readonly allowGiveUp = false,
     readonly streamed = false,
   ) {}
@@ -589,15 +589,15 @@ function operatorCases(cases: Cases, first: string, second = first): void {
   cases.reference('why/members-and-groups', Q.why(named(second), 1000, { sources: Q.nodes('member', 'key', 'm0').union(Q.nodes('dependencyGroup', 'name', 'test')), total: true }))
   cases.reference('dependents/depth-2', Q.dependents(packages, 2))
   cases.reference('dependencies/depth-2', Q.dependencies(packages, 2))
-  cases.reference('dependents/without-unreached', Q.dependents(packages), { spec: 'micro-sbom-without-unreached' })
+  cases.reference('dependents/without-unreached', Q.dependents(packages), { spec: 'facts-sbom-without-unreached' })
   cases.reference('dependencies/without-unreached', Q.dependencies(packages), {
-    spec: 'micro-sbom-without-unreached',
+    spec: 'facts-sbom-without-unreached',
   })
   cases.reference('variants/all', Q.variants())
   cases.reference('variants/marked', Q.variants(Q.subjects('workspace').where(Q.overlay('test.workspace').exists())))
-  cases.reference('variants/reading-direct/all', Q.variants(), { spec: 'micro-sbom-reading-direct' })
+  cases.reference('variants/reading-direct/all', Q.variants(), { spec: 'facts-sbom-reading-direct' })
   cases.reference('variants/reading-direct/marked', Q.variants(Q.subjects('workspace').where(Q.overlay('test.workspace').exists())), {
-    spec: 'micro-sbom-reading-direct',
+    spec: 'facts-sbom-reading-direct',
   })
   cases.reference('explain/none', Q.explain(named('nothing')))
 
@@ -775,13 +775,13 @@ function exampleCases(cases: Cases): void {
   cases.refused('c1/where-via-same-kind', Q.subjects('member').where(Q.overlay('definedAt').exists().on('member')), 'spec')
   cases.refused('c1/count-by-via', Q.countBy(Q.subjects('workspace'), 'definedAt', { via: 'member' }), 'spec')
   for (const [spec, query] of [
-    ['micro-sbom-without-uses', Q.introducedBy('use', packages)],
-    ['micro-sbom-without-workspace', Q.variants()],
-    ['micro-sbom-without-reads', Q.variants()],
+    ['facts-sbom-without-uses', Q.introducedBy('use', packages)],
+    ['facts-sbom-without-workspace', Q.variants()],
+    ['facts-sbom-without-reads', Q.variants()],
   ] as const) {
     cases.refused(`c1/${spec}`, query, 'spec', { spec })
   }
-  cases.refused('c1/micro-sbom-without-uses/by-package', Q.introducedByPackage(packages), 'spec', { spec: 'micro-sbom-without-uses' })
+  cases.refused('c1/facts-sbom-without-uses/by-package', Q.introducedByPackage(packages), 'spec', { spec: 'facts-sbom-without-uses' })
   cases.refused('c2/field-only', { op: 'nodes', kind: 'package', field: 'id' }, 'sort')
   cases.refused('c2/match-only', { op: 'nodes', kind: 'package', match: { arg: 'literal', value: 'x' } }, 'sort')
   cases.refused('c2/subjects-field-only', { op: 'subjects', kind: 'use', field: 'name' }, 'sort')
@@ -1149,7 +1149,7 @@ export async function generatedCorpus(scale = 1, seeds = CORPUS_SEEDS): Promise<
     second?: string,
     streamed = false,
   ) => {
-    const cases = new Cases(document(name, doc, false, testOverlays(doc, seed), written), 'micro-sbom', scale > 1, streamed)
+    const cases = new Cases(document(name, doc, false, testOverlays(doc, seed), written), 'facts-sbom', scale > 1, streamed)
     operatorCases(cases, first, second)
     return cases.lines
   }
@@ -1163,7 +1163,7 @@ export async function generatedCorpus(scale = 1, seeds = CORPUS_SEEDS): Promise<
   layerCases(big, bigDoc, 70)
   suite('shapes', big.lines)
   const smallDoc = await rebuilt(dependencyLayers(8))
-  const small = new Cases(document('layers-8', smallDoc), 'micro-sbom', false, true)
+  const small = new Cases(document('layers-8', smallDoc), 'facts-sbom', false, true)
   layerCases(small, smallDoc, 8)
   budgetCases(small, 8)
   small.reference('all', Q.paths('group', groups, dependenciesOf(named('x@1'))).all())
@@ -1179,9 +1179,9 @@ export async function generatedCorpus(scale = 1, seeds = CORPUS_SEEDS): Promise<
     files.push({ path: `specs/${name}.json`, text: `${JSON.stringify(JSON.parse(specSource(spec())), undefined, 2)}\n` })
   }
   for (const { name, atlas: ofAtlas, doc, overlays, written: given } of documents) {
-    const written = given ?? laidOut(ofAtlas ? ATLAS : MICRO_SBOM_SPEC, doc)
+    const written = given ?? laidOut(ofAtlas ? ATLAS : FACTS_SBOM_SPEC, doc)
     if (!ofAtlas) {
-      const problems = await validateMicroSBOM(JSON.stringify(written), CORPUS_REGISTRIES['micro-sbom'])
+      const problems = await validateFactsSBOM(JSON.stringify(written), CORPUS_REGISTRIES['facts-sbom'])
       if (problems.length) {
         throw new Error(`Document ${name} breaks ${problems.map(problem => problem.rule).join(', ')}`)
       }

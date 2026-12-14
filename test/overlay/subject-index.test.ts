@@ -1,24 +1,24 @@
 import { describe, expect, it } from 'vitest'
 
-import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
+import { FACTS_SBOM_SPEC } from '../../src/format/document.js'
 import { compileGraphSpec } from '../../src/graph/graph-spec.js'
 import { ATLAS, atlasRandom, atlasStore } from '../helpers/test-atlas-docs.js'
 import atlasJson from '../helpers/test-atlas-spec.json' with { type: 'json' }
 import {
-  MICRO_SBOM_SUBJECT_PATHS,
+  FACTS_SBOM_SUBJECT_PATHS,
   GraphSubjectIndex,
   GraphTreeMeter,
-  MicroSBOMBudgetError,
-  MicroSBOMSubjectIndex,
-  MicroSBOMTreeMeter,
+  FactsSBOMBudgetError,
+  FactsSBOMSubjectIndex,
+  FactsSBOMTreeMeter,
   storeSubjectGraph,
 } from '../../src/overlay/subject-index.js'
 import { newStore, reactor, replaced } from '../helpers/test-utils.js'
 
 import type { GraphSubjectGraph } from '../../src/overlay/subject-index.js'
-import type { MicroSBOMSubjectKind } from '../../src/overlay/overlay-registry.js'
+import type { FactsSBOMSubjectKind } from '../../src/overlay/overlay-registry.js'
 
-const KINDS: readonly MicroSBOMSubjectKind[] = [
+const KINDS: readonly FactsSBOMSubjectKind[] = [
   'producer',
   'workspace',
   'member',
@@ -36,12 +36,12 @@ describe('GraphSubjectIndex', () => {
       const { store } = fixture(newStore())
       const graph = storeSubjectGraph(store, await store.numbering())
       for (const kind of KINDS) {
-        const index = new GraphSubjectIndex(graph, new GraphTreeMeter(), MICRO_SBOM_SPEC)
+        const index = new GraphSubjectIndex(graph, new GraphTreeMeter(), FACTS_SBOM_SPEC)
         const paths: number[][] = []
         await index.forEach(kind, path => {
           paths.push([...path])
         })
-        const depth = MICRO_SBOM_SUBJECT_PATHS[kind].length
+        const depth = FACTS_SBOM_SUBJECT_PATHS[kind].length
         for (const path of paths) {
           for (let length = 0; length < depth; length++) {
             const prefix = path.slice(0, length)
@@ -59,14 +59,14 @@ describe('GraphSubjectIndex', () => {
   it('charges its meter for the trees it walks, past the limit with a typed error', async () => {
     const { store } = reactor(newStore())
     const graph = storeSubjectGraph(store, await store.numbering())
-    const meter = new MicroSBOMTreeMeter()
-    await new MicroSBOMSubjectIndex(graph, meter).forEach('use', () => undefined)
+    const meter = new FactsSBOMTreeMeter()
+    await new FactsSBOMSubjectIndex(graph, meter).forEach('use', () => undefined)
     expect(meter.used).toBeGreaterThan(0)
-    const limited = new MicroSBOMSubjectIndex(
+    const limited = new FactsSBOMSubjectIndex(
       graph,
-      new MicroSBOMTreeMeter(meter.used - 1),
+      new FactsSBOMTreeMeter(meter.used - 1),
     )
-    await expect(limited.forEach('use', () => undefined)).rejects.toThrow(MicroSBOMBudgetError)
+    await expect(limited.forEach('use', () => undefined)).rejects.toThrow(FactsSBOMBudgetError)
   })
 })
 

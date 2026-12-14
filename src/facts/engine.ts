@@ -3,8 +3,8 @@ import { GraphRecordError, engineError } from '../graph/graph-errors.js'
 import { isJsonValue } from '../util/canonical-json.js'
 
 import type { NativeFactEngine } from '../query/graph-query-native.js'
-import type { MicroSBOMDocument } from './document.js'
-import type { MicroSBOMDeclarations } from './builder.js'
+import type { FactsSBOMDocument } from './document.js'
+import type { FactsSBOMDeclarations } from './builder.js'
 import type { FactAnyRows, FactDecode, FactFlagged, FactItem, FactParamsOf, FactRunnable, FactVar } from './query.js'
 
 /** The host's limits on a query's nesting, nodes and param values (C6). */
@@ -226,12 +226,12 @@ export class FactEngine {
 type OptionsFor<Q, O> = FactParamsOf<Q> extends undefined ? [options?: O] : [options: O]
 
 /**
- * `document`'s fact query engine, over MicroSBOM's predicates and those `predicates` declares;
+ * `document`'s fact query engine, over FactsSBOM's predicates and those `predicates` declares;
  * `marks`, dependencies the host could not resolve, count as unresolved (§7).
  */
 export async function factEngine(
-  document: MicroSBOMDocument,
-  options: { readonly predicates?: MicroSBOMDeclarations; readonly marks?: FactAnyRows<readonly [FactVar<'dependency'>]> } = {},
+  document: FactsSBOMDocument,
+  options: { readonly predicates?: FactsSBOMDeclarations; readonly marks?: FactAnyRows<readonly [FactVar<'dependency'>]> } = {},
 ): Promise<FactEngine> {
   const marks = options.marks === undefined ? undefined : written(options.marks.json)
   const predicates = JSON.stringify(Object.entries(options.predicates ?? {}))

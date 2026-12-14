@@ -1,7 +1,7 @@
 import { LockfileWorkspace, lockfileGraph } from '../../src/lockfile/lockfile.js'
-import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
-import { MICRO_SBOM_SPEC, microSBOMListFlags } from '../../src/format/document.js'
-import { MicroSBOMStore } from '../../src/store/store.js'
+import { FactsSBOMOverlays } from '../../src/overlay/overlay.js'
+import { FACTS_SBOM_SPEC, factsSBOMListFlags } from '../../src/format/document.js'
+import { FactsSBOMStore } from '../../src/store/store.js'
 import { nodeListOf } from './test-record-list.js'
 import { CORPUS_REGISTRIES } from './test-corpus.js'
 import { exportedText } from './test-generated-values.js'
@@ -47,7 +47,7 @@ const GROUP_NAMES = ['main', 'test', 'build']
 
 // Recorded through the lockfile encoder, RS §4's precondition for W13; `shared` adds a second workspace
 // and a second producer that shares the first.
-/** A lockfile's micrograph as written, and its node records as a record list. */
+/** A lockfile's text as written, and its node records as a record list. */
 export async function lockfileDocument(
   seed: number,
   scale: number,
@@ -55,7 +55,7 @@ export async function lockfileDocument(
 ): Promise<{ doc: unknown[]; written: unknown }> {
   const plans = memberPlans(seed, scale)
   const next = random(seed + 1000)
-  const store = new MicroSBOMStore(identity)
+  const store = new FactsSBOMStore(identity)
   const packages = store.batch()
   const refs = [0, 1, 2].map(at => packages.add({ kind: 'package', id: `p${at}@1` }))
   const packageNode = await packages.commit()
@@ -81,15 +81,15 @@ export async function lockfileDocument(
       const plan = plans[member]
       const subjects = (plan?.subjects ?? []).map((subject): LockfileSubject =>
         'member' in subject
-          ? { member: `m${subject.member}`, ...microSBOMListFlags(subject) }
-          : { package: packageNode(refs[subject.package] ?? 0), ...microSBOMListFlags(subject) },
+          ? { member: `m${subject.member}`, ...factsSBOMListFlags(subject) }
+          : { package: packageNode(refs[subject.package] ?? 0), ...factsSBOMListFlags(subject) },
       )
       const groups = (plan?.groups ?? []).map((direct, index) => {
         const roll = below(next, 8)
         return {
           name: GROUP_NAMES[index] ?? `g${index}`,
           direct,
-          ...microSBOMListFlags({ unresolved: roll <= 1, incomplete: roll === 1 }),
+          ...factsSBOMListFlags({ unresolved: roll <= 1, incomplete: roll === 1 }),
         }
       })
       added.push(
@@ -114,7 +114,7 @@ export async function lockfileDocument(
   const producer = batch.add({ kind: 'producer', tool: 't', workspaces: written })
   const other = shared ? batch.add({ kind: 'producer', tool: 'u', workspaces: [written[0] ?? -1] }) : undefined
   const node = await batch.commit()
-  const overlays = new MicroSBOMOverlays(store, CORPUS_REGISTRIES['micro-sbom'])
+  const overlays = new FactsSBOMOverlays(store, CORPUS_REGISTRIES['facts-sbom'])
   for (const { workspace, member, key, dependency } of declared) {
     for (const holder of other === undefined || workspace > 0 ? [producer] : [producer, other]) {
       overlays.set(
@@ -124,6 +124,6 @@ export async function lockfileDocument(
       )
     }
   }
-  const doc: unknown = JSON.parse(await exportedText(overlays, { encoding: 'micrograph' }))
-  return { doc: nodeListOf(MICRO_SBOM_SPEC, doc), written: doc }
+  const doc: unknown = JSON.parse(await exportedText(overlays, { encoding: 'text' }))
+  return { doc: nodeListOf(FACTS_SBOM_SPEC, doc), written: doc }
 }

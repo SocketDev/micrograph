@@ -5,9 +5,9 @@ import { build as replacement } from '../../examples/replacement/build.js'
 import { build as sharedType } from '../../examples/shared-type/build.js'
 import { build as singleProject } from '../../examples/single-project/build.js'
 import { build as workspaceModules } from '../../examples/workspace-modules/build.js'
-import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
+import { FACTS_SBOM_SPEC } from '../../src/format/document.js'
 import { nodeListOf } from './test-record-list.js'
-import { microSBOMOf, newStore, randomModules } from './test-utils.js'
+import { factsSBOMOf, newStore, randomModules } from './test-utils.js'
 
 import type { SBOMCompleteness } from '../../src/projection/sbom-projection.js'
 
@@ -29,7 +29,7 @@ function numbers(value: unknown): number[] {
 }
 
 function nodesIn(doc: unknown): readonly unknown[] {
-  return Array.isArray(doc) ? doc : nodeListOf(MICRO_SBOM_SPEC, doc)
+  return Array.isArray(doc) ? doc : nodeListOf(FACTS_SBOM_SPEC, doc)
 }
 
 export function referenceProjection(written: unknown, workspaceAt: number): ReferenceProjection {
@@ -147,8 +147,8 @@ export async function randomDocuments(
   for (let seed = 1; seed <= 10 * count && docs.length < count; seed++) {
     const store = newStore()
     const doc = await store
-      .addDocument(JSON.stringify(microSBOMOf(vary(randomModules(seed, 1 + (seed % 2)), seed))))
-      .then(async () => nodeListOf(MICRO_SBOM_SPEC, await store.document()))
+      .addDocument(JSON.stringify(factsSBOMOf(vary(randomModules(seed, 1 + (seed % 2)), seed))))
+      .then(async () => nodeListOf(FACTS_SBOM_SPEC, await store.document()))
       .catch(() => undefined)
     if (doc && store.size) {
       docs.push(doc)
@@ -178,7 +178,7 @@ function completenessOf(record: Fields): SBOMCompleteness {
 
 /** Each record's dependencies as a reader of one member and one group gives them. */
 export function dependenciesIn(doc: unknown, nameOf: (idOrKey: string) => string): Map<string, ReadBack> {
-  const fields: readonly Fields[] = nodeListOf(MICRO_SBOM_SPEC, doc)
+  const fields: readonly Fields[] = nodeListOf(FACTS_SBOM_SPEC, doc)
   const nameAt = (at: number) => {
     const record = fields[at]
     const target = record?.['package'] ?? record?.['member']

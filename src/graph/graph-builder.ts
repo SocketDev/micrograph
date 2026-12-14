@@ -678,7 +678,7 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
     return this.settled(() => this.engine(this.native.reached(this.size, dropUnknown)))
   }
 
-  /** The store's micrograph text, in pieces of `size` UTF-16 code units, none ending inside a surrogate pair. */
+  /** The store's text, in pieces of `size` UTF-16 code units, none ending inside a surrogate pair. */
   async *chunks(size = CHUNK_SIZE): AsyncGenerator<string> {
     const pieces = new TextChunks(size)
     for await (const read of this.reads()) {
@@ -687,7 +687,7 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
     yield* pieces.end()
   }
 
-  /** The store's micrograph text whole. */
+  /** The store's text whole. */
   async text(): Promise<string> {
     let text = ''
     for await (const read of this.reads()) {

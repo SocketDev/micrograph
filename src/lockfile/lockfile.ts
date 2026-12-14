@@ -1,22 +1,22 @@
 import { engine } from '../engine/engine.js'
-import { microSBOMListFlags } from '../format/document.js'
+import { factsSBOMListFlags } from '../format/document.js'
 import { GraphRecordError, engineError } from '../graph/graph-errors.js'
 import { flatLists, listStarts, splitLists } from '../util/arrays.js'
 import { canonicalJson, compareCodeUnits, inCanonicalOrder, refuseNonIJsonString } from '../util/canonical-json.js'
 
-import type { MicroSBOMListFlags } from '../format/document.js'
+import type { FactsSBOMListFlags } from '../format/document.js'
 import type { GraphBuilder, GraphBuilderInput } from '../graph/graph-builder.js'
 import type { NativeLockfileWriter } from '../query/graph-query-native.js'
-import type { MicroSBOMStore } from '../store/store.js'
+import type { FactsSBOMStore } from '../store/store.js'
 
 /** A position's package, a stored node, or a member of the workspace, by key; with its flags. */
-export type LockfileSubject = ({ readonly package: number } | { readonly member: string }) & MicroSBOMListFlags
+export type LockfileSubject = ({ readonly package: number } | { readonly member: string }) & FactsSBOMListFlags
 
 export type LockfileGroup = {
   readonly name: string
   // Positions of the member's graph.
   readonly direct: readonly number[]
-} & MicroSBOMListFlags
+} & FactsSBOMListFlags
 
 export type LockfileMemberInput = {
   readonly key: string
@@ -45,9 +45,9 @@ function bitsOf(flags: Flags): number {
   return LOCKFILE_FLAGS.reduce((bits, flag, bit) => (flags[flag] ? bits | (1 << bit) : bits), 0)
 }
 
-function flagsOf(bits: number): MicroSBOMListFlags {
+function flagsOf(bits: number): FactsSBOMListFlags {
   const has = (flag: LockfileFlag) => (bits & (1 << LOCKFILE_FLAGS.indexOf(flag))) !== 0
-  return microSBOMListFlags({ unresolved: has('unresolved'), incomplete: has('incomplete') })
+  return factsSBOMListFlags({ unresolved: has('unresolved'), incomplete: has('incomplete') })
 }
 
 function storedNode(node: number, what: string): number {
@@ -187,7 +187,7 @@ export class LockfileWorkspace<Kind extends string, Input, Stored extends GraphB
 /** One reading of a document's element: what it lists, and whether more may exist or do. */
 export type SingleMemberDependencies = {
   readonly dependsOn: readonly string[]
-} & MicroSBOMListFlags
+} & FactsSBOMListFlags
 
 /** The document itself as the root member: its key, and the readings of its groups. */
 export type SingleMemberDocumentRoot = { readonly key: string; readonly readings: readonly SingleMemberDependencies[] }
@@ -208,7 +208,7 @@ export type SingleMemberDocument = {
 }
 
 export type SingleMemberOverlays = {
-  readonly store: MicroSBOMStore<string>
+  readonly store: FactsSBOMStore<string>
   atomically(write: () => undefined): void
 }
 
@@ -316,7 +316,7 @@ function workspaceOf(
         several.set(at, stated.length)
       }
       for (const reading of stated) {
-        subjects.push({ ...subject, ...microSBOMListFlags(reading) })
+        subjects.push({ ...subject, ...factsSBOMListFlags(reading) })
         listed.push(reading.dependsOn)
       }
     }
@@ -351,7 +351,7 @@ function workspaceOf(
   }
   const groups = rootReadings.map((reading, at) => ({
     name: singleMemberGroupName(doc.group, at),
-    ...microSBOMListFlags(reading),
+    ...factsSBOMListFlags(reading),
     direct: positionsOf(byId(reading.dependsOn)),
   }))
   const children: number[][] = []
@@ -381,7 +381,7 @@ export type SingleMemberGraph = {
   readonly packages: ReadonlyMap<string, SingleMemberPackage>
 }
 
-export function packageIdOf<P>(store: MicroSBOMStore<P>, node: number, unwritable: (message: string) => never): string {
+export function packageIdOf<P>(store: FactsSBOMStore<P>, node: number, unwritable: (message: string) => never): string {
   const id = store.kindOf(node) === 'package' ? store.identity(node, 'id') : undefined
   return id ?? unwritable(`Node ${node} is not a package`)
 }
@@ -410,7 +410,7 @@ export function sameReadings(x: readonly SingleMemberDependencies[], y: readonly
  * `document`, refusing any other shape.
  */
 export async function singleMemberGraph<P>(
-  store: MicroSBOMStore<P>,
+  store: FactsSBOMStore<P>,
   producer: number,
   group: string,
   document: SingleMemberDocumentRoot,

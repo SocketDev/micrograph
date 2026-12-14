@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
-import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
+import { FACTS_SBOM_SPEC } from '../../src/format/document.js'
 import { type GraphOverlayView, Q } from '../../src/query/graph-query.js'
-import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
-import { MICRO_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
+import { FactsSBOMOverlays } from '../../src/overlay/overlay.js'
+import { FACTS_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
 import { ATLAS, atlas } from '../helpers/test-atlas-docs.js'
 import { FAILUREACCESS, dependenciesOf, exampleDoc } from '../helpers/test-domain.js'
 import { referencePaths } from '../helpers/test-paths-reference.js'
@@ -20,8 +20,8 @@ const PACKAGE = Q.nodes('package', 'id', FAILUREACCESS)
 async function example() {
   const text = RECORD_EXAMPLE
   const doc = JSON.parse(text)
-  const overlays = await MicroSBOMOverlays.load(text, identity, MICRO_SBOM_OVERLAYS)
-  return queryEngine(MICRO_SBOM_SPEC, doc, { overlays })
+  const overlays = await FactsSBOMOverlays.load(text, identity, FACTS_SBOM_OVERLAYS)
+  return queryEngine(FACTS_SBOM_SPEC, doc, { overlays })
 }
 
 describe('explain', () => {
@@ -54,7 +54,7 @@ describe('explain', () => {
   })
 
   it('needs overlays only when it names one', async () => {
-    const engine = queryEngine(MICRO_SBOM_SPEC, exampleDoc())
+    const engine = queryEngine(FACTS_SBOM_SPEC, exampleDoc())
     expect(refusal(() => engine.compile(Q.explain(PACKAGE, ['definedAt'])))).toBe('overlay')
     const [listing] = (await valueOf(engine, Q.explain(PACKAGE), 'explain')).value.listings
     expect(listing?.states).toEqual([[12, 5], [12, 6], [14, 5], [14, 6]])
@@ -151,7 +151,7 @@ describe('explain, against brute force', () => {
   it.each(seeds)('lists the states on paths and the overlays agreeing with them, modules %i', async seed => {
     const doc = withUnresolved(randomModules(seed))
     const type = (at: number) => fieldsAt(doc, at)['type']
-    const plain = queryEngine(MICRO_SBOM_SPEC, doc)
+    const plain = queryEngine(FACTS_SBOM_SPEC, doc)
     const values: Values = new Map()
     const ranks = new Map<string, Map<string, number>>()
     for (const [name, kind] of Object.entries(KINDS)) {
@@ -167,7 +167,7 @@ describe('explain, against brute force', () => {
         ...strays,
       ])
     }
-    const engine = queryEngine(MICRO_SBOM_SPEC, doc, { overlays: overlayView(values) })
+    const engine = queryEngine(FACTS_SBOM_SPEC, doc, { overlays: overlayView(values) })
     const isUnresolved = (node: number) => fieldsAt(doc, node)['unresolved'] === true
     const walk = groupWalk(doc)
     const of = (kind: string, field?: string, value?: string) =>
@@ -276,7 +276,7 @@ describe('explain, on values that hold no JSON', () => {
 
   it('fails at the first in attribution order, and ignores those on no subject', async () => {
     const doc = withUnresolved(randomModules(3))
-    const plain = queryEngine(MICRO_SBOM_SPEC, doc)
+    const plain = queryEngine(FACTS_SBOM_SPEC, doc)
     const overlays = ['test.use', 'test.member']
     const texts = new Map<string, (readonly [readonly number[], string])[]>()
     for (const name of overlays) {
@@ -287,7 +287,7 @@ describe('explain, on values that hold no JSON', () => {
       )
     }
     const query = Q.explain(Q.nodes('package'), overlays)
-    const valid = await valueOf(queryEngine(MICRO_SBOM_SPEC, doc, { overlays: textView(texts) }), query, 'explain')
+    const valid = await valueOf(queryEngine(FACTS_SBOM_SPEC, doc, { overlays: textView(texts) }), query, 'explain')
     const attributions = valid.value.listings.flatMap(listing => listing.attributions)
     const [first] = attributions
     const later = attributions.find(each => each.overlay !== first?.overlay)
@@ -299,7 +299,7 @@ describe('explain, on values that hold no JSON', () => {
       const stray = (texts.get(name) ?? []).map(([path]) => [[-1, ...path.slice(1)], '{'] as const)
       strays.set(name, [...(texts.get(name) ?? []), ...stray])
     }
-    const tolerant = queryEngine(MICRO_SBOM_SPEC, doc, { overlays: textView(strays) })
+    const tolerant = queryEngine(FACTS_SBOM_SPEC, doc, { overlays: textView(strays) })
     expect((await valueOf(tolerant, query, 'explain')).value.listings).toEqual(valid.value.listings)
     const malformed = new Map(texts)
     for (const each of [later, first]) {
@@ -307,7 +307,7 @@ describe('explain, on values that hold no JSON', () => {
         malformed.set(each.overlay, [...(malformed.get(each.overlay) ?? []), broken(each)])
       }
     }
-    const failing = queryEngine(MICRO_SBOM_SPEC, doc, { overlays: textView(malformed) })
+    const failing = queryEngine(FACTS_SBOM_SPEC, doc, { overlays: textView(malformed) })
     await expect(failing.run(failing.compile(query))).rejects.toThrow(`Overlay ${first?.overlay} holds no JSON`)
   })
 })

@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
-import { isJsonObject } from '@socketsecurity/micrograph/canonical-json'
+import { isJsonObject } from '@socketsecurity/facts/canonical-json'
 
 import { SHAPES, syntheticBom } from './bom.ts'
 import { xray } from './server.ts'
 
-import type { JsonValue } from '@socketsecurity/micrograph/canonical-json'
+import type { JsonValue } from '@socketsecurity/facts/canonical-json'
 
 function refsOf(list: JsonValue | undefined, key: string): string[] {
   return Array.isArray(list) ? list.flatMap(item => (isJsonObject(item) && typeof item[key] === 'string' ? [item[key]] : [])) : []
@@ -45,7 +45,7 @@ describe('the synthetic BOMs', () => {
     }
   })
 
-  it('read into a micrograph smaller than the BOM written back from it', async () => {
+  it('read into a FactsSBOM smaller than the BOM written back from it', async () => {
     const [shape] = SHAPES
     if (shape === undefined) {
       throw new Error('No BOM shapes')

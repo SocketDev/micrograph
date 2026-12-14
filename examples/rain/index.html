@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>μgraph rain → rivers</title>
+<title>Socket Facts rain → rivers</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -55,7 +55,7 @@
       <li><b>The terrain</b> is generated from a seed. Each land cell drains to its one steepest lower neighbour, so every drop has exactly one way to the sea and the drainage is a forest: no cycles, no splits.</li>
       <li><b>The document</b> lists, for each cell, the cells that drain into it (<code>up</code>). A cell where rain falls also lists the <code>cloud</code> cell; the cells that drain into the sea are listed by the <code>sea</code> cell.</li>
       <li><b>Painting rain</b> changes the document: the painted cells list the cloud, and the engine is rebuilt. The page shows the rebuild time for each edit beside the query times.</li>
-      <li><b>River size</b> is the engine's exact <code>count</code> of paths from a cell up to the cloud (query language §4.4). On a forest that is the number of wet cells whose rain passes the cell: how much rain arrives there. Nothing is drawn by hand.</li>
+      <li><b>River size</b> is the engine's exact <code>count</code> of paths from a cell up to the cloud (FactsQL §4.4). On a forest that is the number of wet cells whose rain passes the cell: how much rain arrives there. Nothing is drawn by hand.</li>
       <li><b>Drops</b> run down the downhill steps of the engine's <code>graph</code> answer from the sea up to the wet cells (§6).</li>
       <li><b>Look</b> asks three queries: the catchment (<code>steps</code> up, with the cell), the way to the sea (<code>reverseSteps</code>), and the wet cells whose rain reaches the cell.</li>
       <li><b>A dam</b> asks <code>dropped</code> (§5): the cells whose way to the sea passes the dam. They lose their only outlet, so a lake forms there; the page does not raise the water to a spill height. The dam then changes the document: the dammed cells pass no water on, and the rivers below them shrink.</li>

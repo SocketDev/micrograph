@@ -1,5 +1,5 @@
-import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
-import { MICRO_SBOM_BUILT_INS } from '../../src/format/micro-sbom-built-ins.js'
+import { FACTS_SBOM_SPEC, isObject } from '../../src/format/document.js'
+import { FACTS_SBOM_BUILT_INS } from '../../src/format/facts-sbom-built-ins.js'
 import { graphMemberKey } from '../../src/graph/graph-spec.js'
 import { GraphOverlayOwners, graphKeyedRecord } from '../../src/overlay/overlay-declarations.js'
 import { graphDeclarationsOf } from '../../src/overlay/overlay.js'
@@ -13,19 +13,19 @@ export function declaredIn<Values>(
   registry: GraphOverlayRegistry<Values>,
   given: readonly unknown[],
 ): unknown[] {
-  const owners = GraphOverlayOwners.of(registry, MICRO_SBOM_BUILT_INS)
+  const owners = GraphOverlayOwners.of(registry, FACTS_SBOM_BUILT_INS)
   const doc = given.flatMap(record => {
     if (!isObject(record)) {
       return [record]
     }
-    if (record['type'] === MICRO_SBOM_SPEC.declarations.name) {
+    if (record['type'] === FACTS_SBOM_SPEC.declarations.name) {
       return []
     }
     const { declaration: _, ...rest } = record
     return [rest]
   })
   const isOverlay = (record: unknown) =>
-    isObject(record) && record['type'] === MICRO_SBOM_SPEC.overlays.name
+    isObject(record) && record['type'] === FACTS_SBOM_SPEC.overlays.name
   const found = doc.findIndex(isOverlay)
   const start = found < 0 ? doc.length : found
   const ownerOf = (record: unknown) => {
@@ -41,11 +41,11 @@ export function declaredIn<Values>(
       keys.add(owner.key)
     }
   }
-  const placed = graphDeclarationsOf(MICRO_SBOM_SPEC, owners, keys)
+  const placed = graphDeclarationsOf(FACTS_SBOM_SPEC, owners, keys)
   return [
     ...doc.slice(0, start),
     ...placed.records.map(({ uses, ...record }) => ({
-      type: MICRO_SBOM_SPEC.declarations.name,
+      type: FACTS_SBOM_SPEC.declarations.name,
       ...record,
       ...(uses ? { uses: uses.map(use => start + use) } : {}),
     })),
@@ -58,16 +58,16 @@ export function declaredIn<Values>(
   ]
 }
 
-export function macrographDeclarations<Values>(
+export function readableDeclarations<Values>(
   registry: GraphOverlayRegistry<Values>,
   names: Iterable<string>,
 ): readonly GraphDeclarationRecord[] {
-  const owners = GraphOverlayOwners.of(registry, MICRO_SBOM_BUILT_INS)
+  const owners = GraphOverlayOwners.of(registry, FACTS_SBOM_BUILT_INS)
   const keys = [...names].filter(name => owners.owner(name)?.declared)
-  return graphDeclarationsOf(MICRO_SBOM_SPEC, owners, keys).records
+  return graphDeclarationsOf(FACTS_SBOM_SPEC, owners, keys).records
 }
 
-/** A micrograph's declarations written anew, as a writer of `registry` declares its records. */
+/** A document's declarations written anew, as a writer of `registry` declares its records. */
 export function declaredDocument<Values>(
   registry: GraphOverlayRegistry<Values>,
   doc: unknown,
@@ -75,8 +75,8 @@ export function declaredDocument<Values>(
   if (!isObject(doc)) {
     throw new TypeError('The document is no object')
   }
-  const spec = MICRO_SBOM_SPEC
-  const owners = GraphOverlayOwners.of(registry, MICRO_SBOM_BUILT_INS)
+  const spec = FACTS_SBOM_SPEC
+  const owners = GraphOverlayOwners.of(registry, FACTS_SBOM_BUILT_INS)
   const records = (key: string): unknown[] => {
     const block = doc[key]
     return Array.isArray(block) ? block : []

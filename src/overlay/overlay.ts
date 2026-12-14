@@ -1,4 +1,4 @@
-import { MICRO_SBOM_SPEC, isObject } from '../format/document.js'
+import { FACTS_SBOM_SPEC, isObject } from '../format/document.js'
 import {
   TextChunks,
   addUnknownParts,
@@ -20,21 +20,21 @@ import {
   isGraphSharedSpec,
   isGraphOverlayName,
 } from './overlay-registry.js'
-import { MICRO_SBOM_BUILT_INS } from '../format/micro-sbom-built-ins.js'
-import { MicroSBOMStore } from '../store/store.js'
+import { FACTS_SBOM_BUILT_INS } from '../format/facts-sbom-built-ins.js'
+import { FactsSBOMStore } from '../store/store.js'
 import { engine } from '../engine/engine.js'
 import { graphOverlayEngineError, nativeOverlayRegistries } from './document-overlays.js'
 import { GRAPH_MAX_DEPTH, isPlainArray, isPlainObject } from '../util/i-json.js'
 import { GraphTreeMeter, storeSubjectGraph } from './subject-index.js'
 import { IntColumn } from '../util/int-column.js'
 
-import type { MicroSBOM } from '../format/document.js'
+import type { FactsSBOM } from '../format/document.js'
 import type {
   NativeHeld,
   NativeLoaded,
   NativeNumbering,
   NativeOverlayValues,
-  NativeMacrograph,
+  NativeReadable,
   NativeStore,
   NativeText,
 } from '../query/graph-query-native.js'
@@ -54,7 +54,7 @@ import type {
   GraphPlacedDeclarations,
 } from './overlay-declarations.js'
 
-const SPEC = MICRO_SBOM_SPEC
+const SPEC = FACTS_SBOM_SPEC
 
 /** Where each node of a store falls in the document it writes. */
 export type GraphOverlayNumbering = {
@@ -100,9 +100,9 @@ export { storeSubjectGraph }
 
 export {
   GraphOverlayError,
-  GraphOverlayError as MicroSBOMOverlayError,
+  GraphOverlayError as FactsSBOMOverlayError,
   type GraphOverlayRule,
-  type GraphOverlayRule as MicroSBOMOverlayRule,
+  type GraphOverlayRule as FactsSBOMOverlayRule,
 } from './overlay-forms.js'
 
 export function graphDeclarationsOf(
@@ -663,12 +663,12 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     }
   }
 
-  /** The store's micrograph text, in pieces of `size` UTF-16 code units, none ending inside a surrogate pair. */
+  /** The store's text, in pieces of `size` UTF-16 code units, none ending inside a surrogate pair. */
   chunks(size = 1 << 16): AsyncGenerator<string> {
-    return this.written(size, () => this.micrograph())
+    return this.written(size, () => this.nativeText())
   }
 
-  private micrograph(): Promise<NativeText> {
+  private nativeText(): Promise<NativeText> {
     return this.writtenOver((native, loaded, overlays) => native.write(loaded, overlays))
   }
 
@@ -1019,14 +1019,14 @@ function graphOverlayValueText(value: unknown): string {
   return JSON.stringify(value)
 }
 
-/** The overlays of a MicroSBOM store. */
-export class MicroSBOMOverlays<P, Values> extends GraphOverlays<
-  MicroSBOMStore<P>,
+/** The overlays of a FactsSBOM store. */
+export class FactsSBOMOverlays<P, Values> extends GraphOverlays<
+  FactsSBOMStore<P>,
   Values
 > {
-  /** Every CycloneDX, SPDX and MicroSBOM overlay is built in (§8 Registry). */
-  constructor(store: MicroSBOMStore<P>, registry: GraphOverlayRegistry<Values>) {
-    super(store, registry, MICRO_SBOM_BUILT_INS)
+  /** Every CycloneDX, SPDX and FactsSBOM overlay is built in (§8 Registry). */
+  constructor(store: FactsSBOMStore<P>, registry: GraphOverlayRegistry<Values>) {
+    super(store, registry, FACTS_SBOM_BUILT_INS)
   }
 
   /** A document's JSON text, whose bytes must not change until it settles. */
@@ -1035,43 +1035,43 @@ export class MicroSBOMOverlays<P, Values> extends GraphOverlays<
     idOf: (id: P) => string,
     registry: GraphOverlayRegistry<Values>,
     options: GraphOverlayLoadOptions = {},
-  ): Promise<MicroSBOMOverlays<P, Values>> {
+  ): Promise<FactsSBOMOverlays<P, Values>> {
     const bytes = graphTextBytes(doc)
-    const { store } = await MicroSBOMStore.load(bytes, idOf)
-    const overlays = new MicroSBOMOverlays(store, registry)
+    const { store } = await FactsSBOMStore.load(bytes, idOf)
+    const overlays = new FactsSBOMOverlays(store, registry)
     await overlays.readDocument(bytes, options)
     return overlays
   }
 
-  override async document(): Promise<MicroSBOM> {
-    const doc: MicroSBOM = JSON.parse(await this.text())
+  override async document(): Promise<FactsSBOM> {
+    const doc: FactsSBOM = JSON.parse(await this.text())
     return doc
   }
 
   /**
-   * The macrograph's text (§3a), as `chunks` gives the micrograph's,
+   * The readable form's text (§3a), as `chunks` gives the text's,
    * charging the trees it reads to find subjects to `meter`.
    */
-  macrographChunks(size = 1 << 16, meter?: GraphTreeMeter): AsyncGenerator<string> {
-    return this.written(size, () => this.writtenMacrograph(meter))
+  readableChunks(size = 1 << 16, meter?: GraphTreeMeter): AsyncGenerator<string> {
+    return this.written(size, () => this.writtenReadable(meter))
   }
 
-  /** The macrograph as `macrographChunks` writes it, to read a part at a time; close it once read. */
-  writtenMacrograph(meter?: GraphTreeMeter): Promise<NativeMacrograph> {
-    return this.writtenOver((native, loaded, overlays) => macrographOf(native, loaded, overlays, meter))
+  /** The readable form as `readableChunks` writes it, to read a part at a time; close it once read. */
+  writtenReadable(meter?: GraphTreeMeter): Promise<NativeReadable> {
+    return this.writtenOver((native, loaded, overlays) => readableOf(native, loaded, overlays, meter))
   }
 }
 
-async function macrographOf(
+async function readableOf(
   native: NativeHeld,
   loaded: NativeLoaded | null,
   overlays: number[],
   meter: GraphTreeMeter | undefined,
-): Promise<NativeMacrograph> {
+): Promise<NativeReadable> {
   const limit = meter && meter.limit - meter.used
-  let text: NativeMacrograph
+  let text: NativeReadable
   try {
-    text = await engine().macrographOf(native, loaded, overlays, limit ?? null)
+    text = await engine().readableOf(native, loaded, overlays, limit ?? null)
   } catch (error) {
     const refused = graphOverlayEngineError(error)
     if (limit !== undefined && refused instanceof GraphBudgetError && refused.budget === 'treeBudget') {
@@ -1089,13 +1089,13 @@ async function macrographOf(
 }
 
 /** Refuses parts holding what their spec or registry does not know (E8), unless `dropUnknown`; the result lists what it dropped. */
-export async function composeMicroSBOMOverlays<P, Values>(
+export async function composeFactsSBOMOverlays<P, Values>(
   registry: GraphOverlayRegistry<Values>,
   idOf: (id: P) => string,
-  parts: readonly MicroSBOMOverlays<P, Values>[],
+  parts: readonly FactsSBOMOverlays<P, Values>[],
   options: GraphRewriteOptions = {},
-): Promise<MicroSBOMOverlays<P, Values>> {
-  const composed = new MicroSBOMOverlays(new MicroSBOMStore(idOf), registry)
+): Promise<FactsSBOMOverlays<P, Values>> {
+  const composed = new FactsSBOMOverlays(new FactsSBOMStore(idOf), registry)
   for (const part of parts) {
     part.copyTo(composed, await composed.store.addStore(part.store, options), options)
   }
@@ -1103,17 +1103,17 @@ export async function composeMicroSBOMOverlays<P, Values>(
 }
 // In `from`'s document: the dependencies cut out of each workspace, by their
 // indices in the dependency block, by the workspace's in the workspace block.
-export type MicroSBOMCut = ReadonlyMap<number, readonly number[]>
+export type FactsSBOMCut = ReadonlyMap<number, readonly number[]>
 
-export type MicroSBOMRebinding = GraphRebound
+export type FactsSBOMRebinding = GraphRebound
 
 /** `to`'s store must be `from`'s graph with `cut` cut out (§6). */
-export async function rebindMicroSBOMOverlays<P, Q, Values>(
-  from: MicroSBOMOverlays<P, Values>,
-  to: MicroSBOMOverlays<Q, Values>,
-  cut: MicroSBOMCut,
+export async function rebindFactsSBOMOverlays<P, Q, Values>(
+  from: FactsSBOMOverlays<P, Values>,
+  to: FactsSBOMOverlays<Q, Values>,
+  cut: FactsSBOMCut,
   options: GraphOverlayLoadOptions & GraphRewriteOptions = {},
-): Promise<MicroSBOMRebinding> {
+): Promise<FactsSBOMRebinding> {
   const numbering = await from.store.numbering()
   const positionOf = (kind: 'workspace' | 'dependency', at: number) => {
     const index = SPEC.kindIndex.get(kind) ?? -1
@@ -1132,4 +1132,4 @@ export async function rebindMicroSBOMOverlays<P, Q, Values>(
   return rebindGraphOverlays(from, to, positions, options)
 }
 
-export type MicroSBOMLoadOptions = GraphOverlayLoadOptions
+export type FactsSBOMLoadOptions = GraphOverlayLoadOptions

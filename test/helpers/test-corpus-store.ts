@@ -1,4 +1,4 @@
-import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
+import { FACTS_SBOM_SPEC, isObject } from '../../src/format/document.js'
 import { GraphBuilder, graphBuilderSpec, graphInputKind } from '../../src/graph/graph-builder.js'
 import { GraphRecordError, GraphTextError } from '../../src/graph/graph-errors.js'
 import { compactDocument, corpusFiles, corpusSpec, field, readCorpus, text } from './test-corpus.js'
@@ -222,8 +222,8 @@ function listBatch(spec: GraphSpec, list: readonly unknown[]): Input[] {
   })
 }
 
-function microSBOMText(list: readonly unknown[]): string {
-  return JSON.stringify(laidOut(MICRO_SBOM_SPEC, list))
+function factsSBOMText(list: readonly unknown[]): string {
+  return JSON.stringify(laidOut(FACTS_SBOM_SPEC, list))
 }
 
 function withRecord(list: readonly unknown[], index: number, record: unknown): unknown[] {
@@ -232,7 +232,7 @@ function withRecord(list: readonly unknown[], index: number, record: unknown): u
   return changed
 }
 
-const REACTOR = microSBOMText(reactorRecords())
+const REACTOR = factsSBOMText(reactorRecords())
 
 // App's group brings in a module dependency on lib, a member of another workspace.
 const OTHER_WORKSPACE = [
@@ -270,7 +270,7 @@ const ALIKE_GROUPS = [
   { type: 'producer', tool: 'npm', workspaces: [5] },
 ]
 
-const SELF_DEPENDENCY = microSBOMText([
+const SELF_DEPENDENCY = factsSBOMText([
   { type: 'package', id: 'pkg:npm/a@1' },
   { type: 'dependency', package: 0, dependsOn: [1] },
   { type: 'dependencyGroup', name: 'main', direct: [1] },
@@ -307,24 +307,24 @@ const ALIKE_CYCLIC_GROUPS_MERGED = cyclicApp([cyclicDep(0, 3)], [cyclicGroup('ma
 
 function refusedLoads(): { name: string; text: string }[] {
   const records = reactorRecords()
-  const laid = laidOut(MICRO_SBOM_SPEC, records)
+  const laid = laidOut(FACTS_SBOM_SPEC, records)
   const { k, ...rest } = laid
   const header = (change: Record<string, unknown>) => JSON.stringify({ ...laid, ...change })
   return [
-    { name: 'repeated', text: microSBOMText(withRecord(records, 1, { type: 'package', id: field(at(records, 0), 'id') })) },
-    { name: 'target-past-block', text: microSBOMText(withRecord(records, 3, { type: 'dependency', package: 99 })) },
+    { name: 'repeated', text: factsSBOMText(withRecord(records, 1, { type: 'package', id: field(at(records, 0), 'id') })) },
+    { name: 'target-past-block', text: factsSBOMText(withRecord(records, 3, { type: 'dependency', package: 99 })) },
     {
       name: 'set-out-of-order',
-      text: microSBOMText(withRecord(records, 12, { type: 'workspace', root: 9, members: [9, 10, 11], unreached: [4, 3] })),
+      text: factsSBOMText(withRecord(records, 12, { type: 'workspace', root: 9, members: [9, 10, 11], unreached: [4, 3] })),
     },
-    { name: 'list-repeats', text: microSBOMText(withRecord(records, 12, { type: 'workspace', root: 9, members: [9, 10, 10, 11] })) },
+    { name: 'list-repeats', text: factsSBOMText(withRecord(records, 12, { type: 'workspace', root: 9, members: [9, 10, 10, 11] })) },
     { name: 'blocks-out-of-order', text: JSON.stringify({ ...rest, k }) },
-    { name: 'empty-list', text: microSBOMText(withRecord(records, 12, { type: 'workspace', root: 9, members: [9, 10, 11], unreached: [] })) },
-    { name: 'rootless', text: microSBOMText(withRecord(records, 12, { type: 'workspace', root: 9, members: [10, 11] })) },
-    { name: 'no-form', text: microSBOMText(withRecord(records, 3, { type: 'dependency', package: 0, member: 10 })) },
-    { name: 'no-member', text: microSBOMText(withRecord(records, 9, { type: 'member' })) },
-    { name: 'member-no-string', text: microSBOMText(withRecord(records, 9, { type: 'member', key: 7 })) },
-    { name: 'incomplete-module', text: microSBOMText(withRecord(records, 5, { type: 'dependency', member: 10, incomplete: true })) },
+    { name: 'empty-list', text: factsSBOMText(withRecord(records, 12, { type: 'workspace', root: 9, members: [9, 10, 11], unreached: [] })) },
+    { name: 'rootless', text: factsSBOMText(withRecord(records, 12, { type: 'workspace', root: 9, members: [10, 11] })) },
+    { name: 'no-form', text: factsSBOMText(withRecord(records, 3, { type: 'dependency', package: 0, member: 10 })) },
+    { name: 'no-member', text: factsSBOMText(withRecord(records, 9, { type: 'member' })) },
+    { name: 'member-no-string', text: factsSBOMText(withRecord(records, 9, { type: 'member', key: 7 })) },
+    { name: 'incomplete-module', text: factsSBOMText(withRecord(records, 5, { type: 'dependency', member: 10, incomplete: true })) },
     { name: 'other-spec', text: header({ spec: 'atlas' }) },
     { name: 'other-version', text: header({ version: 2 }) },
     { name: 'version-text', text: header({ version: '1' }) },
@@ -332,7 +332,7 @@ function refusedLoads(): { name: string; text: string }[] {
     { name: 'record-no-object', text: JSON.stringify({ ...laid, k: [...(Array.isArray(k) ? k : []), 7] }) },
     { name: 'lone-surrogate', text: REACTOR.replace('com.google.guava', 'com.google.\\ud800') },
     { name: 'noncharacter', text: REACTOR.replace('com.google.guava', 'com.google.\\uffff') },
-    { name: 'module-of-another-workspace', text: microSBOMText(OTHER_WORKSPACE) },
+    { name: 'module-of-another-workspace', text: factsSBOMText(OTHER_WORKSPACE) },
     { name: 'no-json', text: REACTOR.slice(0, REACTOR.lastIndexOf('}')) },
   ]
 }
@@ -360,15 +360,15 @@ function refusedBatches(): { name: string; spec: string; batches: Input[][] }[] 
       spec: 'atlas',
       batches: [[{ of: 'place', code: 'Q' }, { of: 'stop', place: 0, next: [2] }, { of: 'stop', place: 0, next: [1] }, { of: 'map', title: 'M' }]],
     },
-    { name: 'producer-without-workspace', spec: 'micro-sbom', batches: [[{ kind: 'producer', tool: 'npm' }]] },
+    { name: 'producer-without-workspace', spec: 'facts-sbom', batches: [[{ kind: 'producer', tool: 'npm' }]] },
     {
       name: 'root-no-member',
-      spec: 'micro-sbom',
+      spec: 'facts-sbom',
       batches: [[{ kind: 'member', key: 'a' }, { kind: 'member', key: 'b' }, { kind: 'workspace', root: 0, members: [1] }]],
     },
     {
       name: 'two-members-one-key',
-      spec: 'micro-sbom',
+      spec: 'facts-sbom',
       batches: [
         [
           { kind: 'member', key: 'a' },
@@ -378,7 +378,7 @@ function refusedBatches(): { name: string; spec: string; batches: Input[][] }[] 
         ],
       ],
     },
-    { name: 'unnumbered-dependency', spec: 'micro-sbom', batches: [listBatch(MICRO_SBOM_SPEC, UNNUMBERED)] },
+    { name: 'unnumbered-dependency', spec: 'facts-sbom', batches: [listBatch(FACTS_SBOM_SPEC, UNNUMBERED)] },
   ]
 }
 
@@ -433,22 +433,22 @@ export async function storeCases(): Promise<StoreCase[]> {
     }
   }
   for (const { name, text: doc } of refusedLoads()) {
-    await add(`load-${name}`, 'micro-sbom', [{ load: doc }], refused)
-    await add(`add-${name}`, 'micro-sbom', [{ documents: [doc] }])
+    await add(`load-${name}`, 'facts-sbom', [{ load: doc }], refused)
+    await add(`add-${name}`, 'facts-sbom', [{ documents: [doc] }])
   }
-  await add('self-dependency-loaded', 'micro-sbom', [{ load: SELF_DEPENDENCY }], await addedAnswer('micro-sbom', SELF_DEPENDENCY))
-  await add('loaded-unnumbered-dependency', 'micro-sbom', [{ load: microSBOMText(UNNUMBERED) }], refused)
-  await add('added-alike-groups', 'micro-sbom', [{ documents: [microSBOMText(ALIKE_GROUPS)] }])
+  await add('self-dependency-loaded', 'facts-sbom', [{ load: SELF_DEPENDENCY }], await addedAnswer('facts-sbom', SELF_DEPENDENCY))
+  await add('loaded-unnumbered-dependency', 'facts-sbom', [{ load: factsSBOMText(UNNUMBERED) }], refused)
+  await add('added-alike-groups', 'facts-sbom', [{ documents: [factsSBOMText(ALIKE_GROUPS)] }])
   await add(
     'added-alike-cyclic-groups',
-    'micro-sbom',
-    [{ documents: [microSBOMText(ALIKE_CYCLIC_GROUPS)] }],
-    await addedAnswer('micro-sbom', microSBOMText(ALIKE_CYCLIC_GROUPS_MERGED)),
+    'facts-sbom',
+    [{ documents: [factsSBOMText(ALIKE_CYCLIC_GROUPS)] }],
+    await addedAnswer('facts-sbom', factsSBOMText(ALIKE_CYCLIC_GROUPS_MERGED)),
   )
-  const reactor = await addedAnswer('micro-sbom', REACTOR)
+  const reactor = await addedAnswer('facts-sbom', REACTOR)
   await add(
     'loaded-takes-a-cycle',
-    'micro-sbom',
+    'facts-sbom',
     [
       {
         load: REACTOR,
@@ -465,15 +465,15 @@ export async function storeCases(): Promise<StoreCase[]> {
   )
   await add(
     'loaded-merges-added',
-    'micro-sbom',
-    [{ load: REACTOR, batches: [listBatch(MICRO_SBOM_SPEC, reactorRecords())] }],
+    'facts-sbom',
+    [{ load: REACTOR, batches: [listBatch(FACTS_SBOM_SPEC, reactorRecords())] }],
     reactor,
   )
   for (const { name, spec, batches } of refusedBatches()) {
     await add(name, spec, [{ batches }], refused)
   }
-  await add('module-of-another-workspace-built', 'micro-sbom', [{ batches: [listBatch(MICRO_SBOM_SPEC, OTHER_WORKSPACE)] }])
-  await add('micro-sbom-reactor-batch', 'micro-sbom', [{ batches: [listBatch(MICRO_SBOM_SPEC, reactorRecords())] }])
+  await add('module-of-another-workspace-built', 'facts-sbom', [{ batches: [listBatch(FACTS_SBOM_SPEC, OTHER_WORKSPACE)] }])
+  await add('facts-sbom-reactor-batch', 'facts-sbom', [{ batches: [listBatch(FACTS_SBOM_SPEC, reactorRecords())] }])
   return cases
 }
 

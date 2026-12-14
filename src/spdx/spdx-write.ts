@@ -5,7 +5,7 @@ import { SPDX_PACKAGE_VALUE_MEMBERS, spdxPackageOverlay } from './spdx-overlays.
 import { SPDX_GROUP, spdxDocumentRoot, spdxPackageId } from './spdx-read.js'
 
 import type { SingleMemberDependencies } from '../lockfile/lockfile.js'
-import type { MicroSBOMOverlays } from '../overlay/overlay.js'
+import type { FactsSBOMOverlays } from '../overlay/overlay.js'
 import type {
   SPDXDependencies,
   SPDXDocument,
@@ -21,7 +21,7 @@ function unwritable(message: string): never {
 
 /** The SPDX JSON document `addSPDX` read as `producer`. */
 export async function writeSPDX<P, Values extends SPDXOverlayValues>(
-  overlays: MicroSBOMOverlays<P, Values>,
+  overlays: FactsSBOMOverlays<P, Values>,
   producer: number,
 ): Promise<SPDXJsonObject> {
   if (overlays.store.kindOf(producer) !== 'producer') {
@@ -100,7 +100,7 @@ function statingTheGraph(doc: SPDXDocument, readings: ReadonlyMap<string, readon
 }
 
 async function packageValues<P, Values extends SPDXOverlayValues>(
-  overlays: MicroSBOMOverlays<P, Values>,
+  overlays: FactsSBOMOverlays<P, Values>,
   producer: number,
 ): Promise<{
   members: Map<number, SPDXJsonObject>

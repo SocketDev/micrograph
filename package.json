@@ -1,8 +1,8 @@
 {
-  "name": "@socketsecurity/micrograph",
+  "name": "@socketsecurity/facts",
   "version": "0.0.1",
   "private": true,
-  "description": "Socket μgraph: a spec language and engine for lightweight, information-rich graphs such as SBOMs",
+  "description": "Socket Facts: a spec language and engine for graphs as facts, such as SBOMs",
   "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@10.33.0",
@@ -74,6 +74,26 @@
       "types": "./dist/facts/query.d.ts",
       "default": "./dist/facts/query.js"
     },
+    "./facts-sbom-built-ins": {
+      "types": "./dist/format/facts-sbom-built-ins.d.ts",
+      "default": "./dist/format/facts-sbom-built-ins.js"
+    },
+    "./facts-sbom-export": {
+      "types": "./dist/format/facts-sbom-export.d.ts",
+      "default": "./dist/format/facts-sbom-export.js"
+    },
+    "./facts-sbom-facts": {
+      "types": "./dist/facts/facts-sbom-facts.generated.d.ts",
+      "default": "./dist/facts/facts-sbom-facts.generated.js"
+    },
+    "./facts-sbom-import": {
+      "types": "./dist/format/facts-sbom-import.d.ts",
+      "default": "./dist/format/facts-sbom-import.js"
+    },
+    "./facts-sbom-query": {
+      "types": "./dist/query/facts-sbom-query.d.ts",
+      "default": "./dist/query/facts-sbom-query.js"
+    },
     "./graph-builder": {
       "types": "./dist/graph/graph-builder.d.ts",
       "default": "./dist/graph/graph-builder.js"
@@ -126,30 +146,6 @@
       "types": "./dist/lockfile/lockfile.d.ts",
       "default": "./dist/lockfile/lockfile.js"
     },
-    "./macrograph": {
-      "types": "./dist/format/macrograph.d.ts",
-      "default": "./dist/format/macrograph.js"
-    },
-    "./micro-sbom-built-ins": {
-      "types": "./dist/format/micro-sbom-built-ins.d.ts",
-      "default": "./dist/format/micro-sbom-built-ins.js"
-    },
-    "./micro-sbom-export": {
-      "types": "./dist/format/micro-sbom-export.d.ts",
-      "default": "./dist/format/micro-sbom-export.js"
-    },
-    "./micro-sbom-facts": {
-      "types": "./dist/facts/micro-sbom-facts.generated.d.ts",
-      "default": "./dist/facts/micro-sbom-facts.generated.js"
-    },
-    "./micro-sbom-import": {
-      "types": "./dist/format/micro-sbom-import.d.ts",
-      "default": "./dist/format/micro-sbom-import.js"
-    },
-    "./micro-sbom-query": {
-      "types": "./dist/query/micro-sbom-query.d.ts",
-      "default": "./dist/query/micro-sbom-query.js"
-    },
     "./overlay": {
       "types": "./dist/overlay/overlay.d.ts",
       "default": "./dist/overlay/overlay.js"
@@ -173,6 +169,10 @@
     "./overlay-type-declarations": {
       "types": "./dist/overlay/overlay-type-declarations.d.ts",
       "default": "./dist/overlay/overlay-type-declarations.js"
+    },
+    "./readable": {
+      "types": "./dist/format/readable.d.ts",
+      "default": "./dist/format/readable.js"
     },
     "./refine-in-order": {
       "types": "./dist/util/refine-in-order.d.ts",
@@ -241,8 +241,8 @@
     "test": "vitest run",
     "examples": "vitest run examples --update",
     "generate": "vitest run test/graph/spec-codegen --update && tsc -b && node scripts/fact-generate/fact-generate.ts",
-    "corpus": "MICROGRAPH_CORPUS_OUT=${MICROGRAPH_CORPUS_OUT:-corpus} vitest run test/helpers/test-corpus-generate",
-    "sizes": "MICROGRAPH_SIZES=1 vitest run scripts/sizes",
+    "corpus": "FACTS_CORPUS_OUT=${FACTS_CORPUS_OUT:-corpus} vitest run test/helpers/test-corpus-generate",
+    "sizes": "FACTS_SIZES=1 vitest run scripts/sizes",
     "host-build": "tsc -b && node --expose-gc scripts/host-build/host-build.ts",
     "stress": "tsc -b && tsc --ignoreConfig --noCheck --module nodenext --target esnext --rootDir scripts/stress --outDir out/stress scripts/stress/stress.ts && node --expose-gc out/stress/stress.js",
     "concurrency": "tsc -b && tsc --ignoreConfig --noCheck --module nodenext --target esnext --rootDir scripts --outDir out/concurrency scripts/concurrency/concurrency.ts && node out/concurrency/concurrency/concurrency.js"

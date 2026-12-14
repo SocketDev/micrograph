@@ -90,16 +90,16 @@ export type NativeUnknown = {
   readonly at?: number
 }
 
-// What a document's text read: a macrograph's micrograph and the parts its reader skipped; or,
-// for a micrograph, no document and its text if kept.
+// What a document's text read: for a readable form, the text it writes and the parts its reader skipped;
+// for the text, no document, and the text as `kept` if kept.
 export type NativeImported = {
   readonly document?: Uint8Array
-  readonly micrograph?: Uint8Array
+  readonly kept?: Uint8Array
   readonly unknown: NativeUnknown[]
 }
 
 // A document's text, given a piece at a time; `push` settles once the reader takes the piece.
-// `treeReads` counts the dependencies read to compare a macrograph with the one its graph writes,
+// `treeReads` counts the dependencies read to compare a readable form with the one its graph writes,
 // refused or not.
 export type NativeTextReader = {
   read(): Promise<NativeImported>
@@ -258,8 +258,8 @@ export type NativeFactCursor = {
 
 // Rows of 5: predicate, subject shape, two subject numbers, value count. Shapes: 0 the producer
 // or workspace, 1 a package or member, 2 a group, 3 a group's entry, 4 a member's entry, 5 `b`
-// terms from `a` in `terms`, each (tag, a, b): 0 word `a`, 1 the workspace, 2 group `a`, 3 group
-// `a`'s entry `b`, 4 member `a`'s entry `b`. Rows take their values in row order: JSON texts in
+// terms from `a` in `terms`, each (tag, a, b): 0 word `a`, 1 the workspace, 2 group `a`, 3 member
+// `a`'s entry `b`, 4 group `a`'s entry `b`. Rows take their values in row order: JSON texts in
 // `texts` as UTF-8, value `i` ending at `ends[i]`.
 export type NativeFactWriter = {
   // Each declared predicate's id, in the order of the declarations.
@@ -390,7 +390,7 @@ export type NativeHeld = {
     into: number,
     nodes: Int32Array,
   ): void
-  // The micrograph, with `loaded`'s values where none set stand for them; `overlays` pairs each
+  // The text, with `loaded`'s values where none set stand for them; `overlays` pairs each
   // written overlay with its index in `loaded`'s.
   write(loaded: NativeLoaded | null, overlays: number[]): Promise<NativeText>
 }
@@ -456,12 +456,12 @@ export type NativeLoaded = {
   ): Promise<NativeOverlayValues>
 }
 
-// A micrograph's text in pieces of `size` UTF-16 code units, one fewer where a surrogate pair would
+// A document's text in pieces of `size` UTF-16 code units, one fewer where a surrogate pair would
 // straddle the end; null past the end. Refuses with `error:` once the store drops nodes it wrote.
 export type NativeText = { next(size: number): Promise<string | null>; close(): void }
 
-// A macrograph's text, read as `NativeText` is. Refuses with `error:` once the values it writes change.
-export type NativeMacrograph = NativeText & {
+// A readable form's text, read as `NativeText` is. Refuses with `error:` once the values it writes change.
+export type NativeReadable = NativeText & {
   // The dependencies read to find the subjects of its values.
   treeReads(): number
   // Its own members' names, in order.
@@ -562,20 +562,20 @@ export type GraphQueryNative = {
     builtIns: NativeRegistry,
     options: NativeLoadOptions,
   ): Promise<NativeLoaded>
-  // The macrograph of the values held and their store (§3a), with `loaded`'s values where none
+  // The readable form of the values held and their store (§3a), with `loaded`'s values where none
   // held stand for them, reading at most `treeLimit` dependencies to find subjects. `overlays`
   // pairs as `NativeHeld.write` takes them. Refuses as that does, with `budget:treeBudget` and
   // the limit past it, and with `error:` for an overlay named as another's namespace.
-  macrographOf(
+  readableOf(
     held: NativeHeld,
     loaded: NativeLoaded | null,
     overlays: number[],
     treeLimit: number | null,
-  ): Promise<NativeMacrograph>
-  // A document's text, refused with `text:` unless I-JSON or, for a micrograph, JSON. A
-  // micrograph's is kept if `keep`; a macrograph is read into a graph and its values, reading at
-  // most `treeLimit` dependencies to compare it with the macrograph they write. Refuses with
-  // `macrograph:<rule>`, and as `NativeHeld.write` and a store's commit do. Holds a piece of the
+  ): Promise<NativeReadable>
+  // A document's text, refused with `text:` unless I-JSON or, for the text, JSON. The
+  // text is kept if `keep`; a readable form is read into a graph and its values, reading at
+  // most `treeLimit` dependencies to compare it with the readable form they write. Refuses with
+  // `readable:<rule>`, and as `NativeHeld.write` and a store's commit do. Holds a piece of the
   // text at a time and, if `keep`, all of it until its object names an encoding.
   textReader(
     spec: NativeSpec,
@@ -585,8 +585,8 @@ export type GraphQueryNative = {
     treeLimit: number | null,
     keep: boolean,
   ): NativeTextReader
-  // A JSON value's text laid out as a macrograph is; throws `type:` past `GRAPH_MAX_DEPTH`.
-  layOutMacrographText(text: string): string
+  // A JSON value's text laid out as a readable form is; throws `type:` past `GRAPH_MAX_DEPTH`.
+  layOutReadableText(text: string): string
 }
 
 // A set or universe of a native answer, by its index in the run's handles.

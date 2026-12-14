@@ -1,4 +1,4 @@
-import { defineMicroSBOMRegistry } from '../overlay/overlay-registry.js'
+import { defineFactsSBOMRegistry } from '../overlay/overlay-registry.js'
 import { SPDX_OVERLAY_DECLARATIONS } from './spdx-overlays.generated.js'
 
 import type { GraphOverlayRegistry } from '../overlay/overlay-registry.js'
@@ -8,7 +8,7 @@ export type { SPDXOverlayValues } from './spdx-overlays.generated.js'
 export { SPDX_OVERLAY_DECLARATIONS }
 
 export const SPDX_OVERLAYS: GraphOverlayRegistry<SPDXOverlayValues> =
-  defineMicroSBOMRegistry(SPDX_OVERLAY_DECLARATIONS)
+  defineFactsSBOMRegistry(SPDX_OVERLAY_DECLARATIONS)
 
 export const SPDX_PACKAGE_MEMBERS = [
   'SPDXID',

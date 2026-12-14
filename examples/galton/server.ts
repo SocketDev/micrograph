@@ -3,14 +3,14 @@ import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
-import { GraphQueryEngine } from '@socketsecurity/micrograph/graph-query'
-import { compileGraphSpec } from '@socketsecurity/micrograph/graph-spec'
-import { validateGraph } from '@socketsecurity/micrograph/graph-validate'
+import { GraphQueryEngine } from '@socketsecurity/facts/graph-query'
+import { compileGraphSpec } from '@socketsecurity/facts/graph-spec'
+import { validateGraph } from '@socketsecurity/facts/graph-validate'
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import type { GraphChain, GraphQueryNode, GraphQueryParams, GraphQueryPlan, GraphQueryResult, GraphQueryStats } from '@socketsecurity/micrograph/graph-query'
-import type { GraphSpec } from '@socketsecurity/micrograph/graph-spec'
+import type { GraphChain, GraphQueryNode, GraphQueryParams, GraphQueryPlan, GraphQueryResult, GraphQueryStats } from '@socketsecurity/facts/graph-query'
+import type { GraphSpec } from '@socketsecurity/facts/graph-spec'
 
 const HERE = new URL('./', import.meta.url)
 

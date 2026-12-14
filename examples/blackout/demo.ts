@@ -30,7 +30,7 @@ export const demo: Demo = {
       }
     }
     const order = shuffled([...c.stations.keys()], randomOf(SEED))
-    // A first run builds the engine's cache (query language §8, B6); doing it here keeps it out of a tick's time limit.
+    // A first run builds the engine's cache (FactsQL §8, B6); doing it here keeps it out of a tick's time limit.
     const first = c.stations[order[0] ?? 0]?.name
     if (first === undefined) throw new Error('The city has no station')
     await found.engine.queries.run(found.engine.trip, { ...TILE_LIMITS, params: { stations: [first] } })

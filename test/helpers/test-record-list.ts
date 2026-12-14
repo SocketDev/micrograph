@@ -164,7 +164,7 @@ export class RecordList {
   }
 }
 
-/** The micrograph a record list lays out. */
+/** The text a record list lays out. */
 export function laidOut(spec: GraphSpec, list: readonly unknown[]): { [member: string]: unknown } {
   return new RecordList(spec, list).document()
 }

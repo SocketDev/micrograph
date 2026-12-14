@@ -6,22 +6,22 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
 
-import { microSBOMListFlags } from '@socketsecurity/micrograph/document'
-import { LockfileWorkspace, lockfileGraph } from '@socketsecurity/micrograph/lockfile'
-import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
-import { MICRO_SBOM_OVERLAY_DECLARATIONS, defineGraphOverlayRegistry } from '@socketsecurity/micrograph/overlay-registry'
-import { MicroSBOMStore } from '@socketsecurity/micrograph/store'
+import { factsSBOMListFlags } from '@socketsecurity/facts/document'
+import { LockfileWorkspace, lockfileGraph } from '@socketsecurity/facts/lockfile'
+import { FactsSBOMOverlays } from '@socketsecurity/facts/overlay'
+import { FACTS_SBOM_OVERLAY_DECLARATIONS, defineGraphOverlayRegistry } from '@socketsecurity/facts/overlay-registry'
+import { FactsSBOMStore } from '@socketsecurity/facts/store'
 
 import { builder } from './host-facts.generated.ts'
 import { Scan, scanShape, walkGroup } from './host-graph.ts'
 
-import type { LockfileMember, LockfileSubject, LockfileWritten } from '@socketsecurity/micrograph/lockfile'
-import type { GraphOverlayValues } from '@socketsecurity/micrograph/overlay-registry'
-import type { MicroSBOMDependency, MicroSBOMEntry, MicroSBOMProducer } from '@socketsecurity/micrograph/fact-builder'
+import type { LockfileMember, LockfileSubject, LockfileWritten } from '@socketsecurity/facts/lockfile'
+import type { GraphOverlayValues } from '@socketsecurity/facts/overlay-registry'
+import type { FactsSBOMDependency, FactsSBOMEntry, FactsSBOMProducer } from '@socketsecurity/facts/fact-builder'
 import type { ScannedWorkspace } from './host-graph.ts'
 
 export const HOST_REGISTRY = defineGraphOverlayRegistry({
-  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
+  ...FACTS_SBOM_OVERLAY_DECLARATIONS,
   'example.scope': {
     subject: 'use',
     repeatable: false,
@@ -174,7 +174,7 @@ export async function hostBuild(
     const b = builder()
     const host = b.producer({ generatedBy: { name: 'example-advisories', version: '1.0.0' } })
     const advised = new Set<string>()
-    const producers: MicroSBOMProducer[] = []
+    const producers: FactsSBOMProducer[] = []
     const inFlight: Promise<void>[] = []
     const counted = () => {
       counts.values++
@@ -195,7 +195,7 @@ export async function hostBuild(
           const members = scanned.members.map(member => workspace.member(member.key))
           const byKey = new Map(scanned.members.map((member, j) => [member.key, members[j]]))
           members[0]?.root()
-          const entries: MicroSBOMEntry[][] = scanned.members.map((member, j) => {
+          const entries: FactsSBOMEntry[][] = scanned.members.map((member, j) => {
             const handle = members[j]
             if (handle === undefined) {
               throw new Error(`No member ${j}`)
@@ -205,7 +205,7 @@ export async function hostBuild(
             }
             b.state.definedAt(handle, { file: member.manifest })
             counted()
-            const nodes: MicroSBOMDependency[] = member.nodes.map(node => {
+            const nodes: FactsSBOMDependency[] = member.nodes.map(node => {
               if ('package' in node) {
                 const entry = workspace.dependency(scanned.packages[node.package]?.id ?? '')
                 if (node.unresolved) {
@@ -307,8 +307,8 @@ export async function hostBuild(
       return timedAsync('write', () => writtenTo(out, document.pieces()))
     }
   } else {
-    const store = new MicroSBOMStore((id: string) => id)
-    const overlays = new MicroSBOMOverlays(store, HOST_REGISTRY)
+    const store = new FactsSBOMStore((id: string) => id)
+    const overlays = new FactsSBOMOverlays(store, HOST_REGISTRY)
     const set = <Name extends keyof HostValues & string>(name: Name, path: readonly number[], value: HostValues[Name]) => {
       overlays.set(name, path, value)
       counts.values++
@@ -325,10 +325,10 @@ export async function hostBuild(
           const added: LockfileMember[] = []
           for (const member of scanned.members) {
             const subjects: LockfileSubject[] = member.nodes.map(node =>
-              'package' in node ? { package: packages[node.package] ?? -1, ...microSBOMListFlags(node) } : { member: node.member },
+              'package' in node ? { package: packages[node.package] ?? -1, ...factsSBOMListFlags(node) } : { member: node.member },
             )
             const graph = lockfileGraph(subjects, member.nodes.map(node => node.dependsOn))
-            const groups = member.groups.map(({ name, direct, unresolved, incomplete }) => ({ name, direct, ...microSBOMListFlags({ unresolved, incomplete }) }))
+            const groups = member.groups.map(({ name, direct, unresolved, incomplete }) => ({ name, direct, ...factsSBOMListFlags({ unresolved, incomplete }) }))
             const input = member.package === undefined ? { key: member.key, groups } : { key: member.key, package: packages[member.package] ?? -1, groups }
             added.push(await lockfile.addMember(input, graph, member.declared.map(([node]) => node), Array.from(member.nodes.keys())))
           }
@@ -514,7 +514,7 @@ async function main(argv: readonly string[]): Promise<void> {
   if (!Number.isInteger(seed) || seed < 0 || seed > 0xffff_ffff) {
     throw new Error(`--seed takes an integer from 0 to 2^32 - 1, not ${args.get('seed')}`)
   }
-  const dir = args.get('out') ?? join(tmpdir(), 'micrograph-host-build')
+  const dir = args.get('out') ?? join(tmpdir(), 'facts-host-build')
   const mode = args.get('mode') ?? 'both'
   if (mode === 'baseline' || mode === 'record' || mode === 'facts') {
     mkdirSync(dir, { recursive: true })

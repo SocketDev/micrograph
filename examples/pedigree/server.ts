@@ -3,15 +3,15 @@ import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
-import { GraphQueryEngine, Q } from '@socketsecurity/micrograph/graph-query'
-import { GraphOverlays } from '@socketsecurity/micrograph/overlay'
+import { GraphQueryEngine, Q } from '@socketsecurity/facts/graph-query'
+import { GraphOverlays } from '@socketsecurity/facts/overlay'
 
 import { PEDIGREE, PEDIGREE_BUILT_INS, PEDIGREE_OVERLAYS, extract, loadedPedigree } from './extract.ts'
 import { ERAS, HOUSES, lineage } from './realm.ts'
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import type { GraphChain, GraphQueryParams, GraphQueryPlan, GraphQueryProblem, GraphQueryResult, GraphQueryStats } from '@socketsecurity/micrograph/graph-query'
+import type { GraphChain, GraphQueryParams, GraphQueryPlan, GraphQueryProblem, GraphQueryResult, GraphQueryStats } from '@socketsecurity/facts/graph-query'
 import type { Role } from './realm.ts'
 import type { ExtractReport } from './extract.ts'
 
@@ -235,7 +235,7 @@ export function lines(found: Pedigree, person: number, ancestor: number, run: Ru
   })
 }
 
-// Chain ids run across a value's listings (query language §6).
+// Chain ids run across a value's listings (FactsQL §6).
 function chained(chains: readonly GraphChain[], id: number): number[] {
   const nodes: number[] = []
   for (let at: number | undefined = id; at !== undefined; ) {

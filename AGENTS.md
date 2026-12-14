@@ -36,7 +36,7 @@
   - `docs/design.md` holds the design principles; every change keeps
     them. A change to what a document states or how it is read is a
     maintainer decision: stop and ask, never make it in passing.
-  - `docs/micro-sbom.md` is the spec. A change to the format changes the
+  - `docs/facts-sbom.md` is the spec. A change to the format changes the
     spec in the same commit.
   - Model from the spec; never widen a type, fall back to a default or
     drop structure to make something fit.

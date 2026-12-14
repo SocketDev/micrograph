@@ -10,7 +10,7 @@ Then open http://127.0.0.1:4951/. Node runs `server.ts` by stripping its types (
 
 ## The sky
 
-[`spec.json`](spec.json) declares four kinds; the server generates a micrograph of them from a seed, validates it and builds the engine once.
+[`spec.json`](spec.json) declares four kinds; the server generates a document of them from a seed, validates it and builds the engine once.
 
 | Kind | Slots | Holds |
 |---|---|---|
@@ -42,7 +42,7 @@ shortest(k: 1, paths(strike,
 - **Strike, server:** wall time for the whole burst; **round trip** adds HTTP and JSON.
 - **Per query** and **queries per second**, from the same burst.
 - **Along the paths:** distinct cells and edges on every path the strike's queries found; the table splits them per bolt.
-- **Engine held, built:** the most one query held (query language §8 B5) against its memory limit, and the cache the strike built (B6).
+- **Engine held, built:** the most one query held (FactsQL §8 B5) against its memory limit, and the cache the strike built (B6).
 - **Server RSS** and heap.
 - **Whole graph:** every record of the document and its `down` edges; **Document:** its size.
 - **Startup:** validating the document and building the engine.

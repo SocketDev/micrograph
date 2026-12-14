@@ -110,7 +110,7 @@ function bars(brotli) {
   const row = (label, size, cls) =>
     `<span>${label}</span><span><span class="size ${cls}" style="display:block;width:${((100 * size) / most).toFixed(2)}%"></span></span><span class="num">${text(bytes(size))}</span>`
   const packed = brotli ? `${text(bytes(brotli.micro))} / ${text(bytes(brotli.bom))} brotli 11` : 'brotli 11 sizes coming'
-  $('bars').innerHTML = row('micrograph', micro.bytes, '') + row('CycloneDX JSON', bom.bytes, 'cdx') + `<span></span><span class="s">${packed}</span><span></span>`
+  $('bars').innerHTML = row('FactsSBOM', micro.bytes, '') + row('CycloneDX JSON', bom.bytes, 'cdx') + `<span></span><span class="s">${packed}</span><span></span>`
 }
 
 function readout() {
@@ -118,15 +118,15 @@ function readout() {
   const lit = state.lit
   const ratio = (bom.bytes / micro.bytes).toFixed(2)
   const tiles = [
-    tile('micrograph', ...bytes(micro.bytes), `${packages.length} packages`),
-    tile('CycloneDX JSON', ...bytes(bom.bytes), `${ratio}× the micrograph`),
+    tile('FactsSBOM', ...bytes(micro.bytes), `${packages.length} packages`),
+    tile('CycloneDX JSON', ...bytes(bom.bytes), `${ratio}× the FactsSBOM`),
   ]
   if (lit && lit.ok) {
     tiles.push(
       tile('why, engine time', ms(lit.stats.ms), 'ms', `${lit.stats.steps.toLocaleString('en')} steps`, true),
       tile('engine held', ...bytes(lit.stats.held), `built ${text(bytes(lit.stats.built))}`),
       tile('paths', lit.total, '', `${lit.paths} listed, k = ${state.start.k}`),
-      tile('micrograph bytes read', ...bytes(lit.microBytes), `${lit.micro.length} runs`, true),
+      tile('FactsSBOM bytes read', ...bytes(lit.microBytes), `${lit.micro.length} runs`, true),
       tile('CycloneDX bytes read', ...bytes(lit.bomBytes), `${lit.bom.length} runs`),
       tile('server RSS', ...bytes(lit.memory.rss), `heap ${text(bytes(lit.memory.heapUsed))}`),
     )

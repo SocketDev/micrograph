@@ -1,6 +1,6 @@
-import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
+import { FACTS_SBOM_SPEC, isObject } from '../../src/format/document.js'
 import { lockfileFormProblems, lockfileEncoding } from './test-lockfile.js'
-import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
+import { FactsSBOMOverlays } from '../../src/overlay/overlay.js'
 import { CORPUS_REGISTRIES } from './test-corpus.js'
 import { lockfileDocument } from './test-corpus-documents.js'
 import { valueCoreProblems } from './test-corpus-core.js'
@@ -150,10 +150,10 @@ async function encoderCases(): Promise<LockfileCase[]> {
 type Doc = Record<string, unknown>[]
 
 async function declaredPaths(written: unknown): Promise<number[][]> {
-  if ((await valueCoreProblems(MICRO_SBOM_SPEC, written)).length) {
+  if ((await valueCoreProblems(FACTS_SBOM_SPEC, written)).length) {
     throw new Error('A generated document breaks the core rules')
   }
-  const loaded = await MicroSBOMOverlays.load(JSON.stringify(written), identity, CORPUS_REGISTRIES['micro-sbom'])
+  const loaded = await FactsSBOMOverlays.load(JSON.stringify(written), identity, CORPUS_REGISTRIES['facts-sbom'])
   if (!loaded.keys.includes('declarations')) {
     throw new Error('A generated document has no declarations')
   }
@@ -247,7 +247,7 @@ async function formCases(): Promise<LockfileFormCase[]> {
   const cases: LockfileFormCase[] = []
   const add = async (name: string, from: CorpusFrom, document: unknown, paths: number[][] | undefined) => {
     const declared = paths && { name: 'declarations', subject: 'memberDependency', paths }
-    const expected = (await valueCoreProblems(MICRO_SBOM_SPEC, document)).length ? undefined : await lockfileFormProblems(document, declared)
+    const expected = (await valueCoreProblems(FACTS_SBOM_SPEC, document)).length ? undefined : await lockfileFormProblems(document, declared)
     if (from === 'construction' && expected?.length !== 0) {
       throw new Error(`${name} is not in lockfile form, though built through the encoder`)
     }
@@ -261,20 +261,20 @@ async function formCases(): Promise<LockfileFormCase[]> {
       const doc: Doc = listed.filter(isObject)
       const base = `${shared ? 'workspaces' : 'modules'}-${seed}`
       const paths = await declaredPaths(written)
-      await add(base, 'construction', laidOut(MICRO_SBOM_SPEC, doc), paths)
+      await add(base, 'construction', laidOut(FACTS_SBOM_SPEC, doc), paths)
       const next = random(seed * 2 + (shared ? 1 : 0))
       for (let turn = 0; turn < MUTATIONS_PER_DOCUMENT; turn++) {
         const mutated: Doc = structuredClone(doc)
         const mutation = MUTATIONS[below(next, MUTATIONS.length)]
         const named = mutation?.(mutated, next)
         if (named !== undefined) {
-          await add(`${base}, ${named} (${turn})`, 'snapshot', laidOut(MICRO_SBOM_SPEC, mutated), paths)
+          await add(`${base}, ${named} (${turn})`, 'snapshot', laidOut(FACTS_SBOM_SPEC, mutated), paths)
         }
         if (named === UNREACHED_ADDED) {
-          await add(`${base}, ${named} (${turn}), no declarations overlay`, 'snapshot', laidOut(MICRO_SBOM_SPEC, mutated), undefined)
+          await add(`${base}, ${named} (${turn}), no declarations overlay`, 'snapshot', laidOut(FACTS_SBOM_SPEC, mutated), undefined)
         }
       }
-      await add(`${base}, no declarations overlay`, 'construction', laidOut(MICRO_SBOM_SPEC, doc), undefined)
+      await add(`${base}, no declarations overlay`, 'construction', laidOut(FACTS_SBOM_SPEC, doc), undefined)
     }
   }
   return cases

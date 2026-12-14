@@ -1,21 +1,21 @@
 import { canonicalJson } from '../../src/util/canonical-json.js'
-import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
+import { FACTS_SBOM_SPEC, isObject } from '../../src/format/document.js'
 import {
   GraphOverlayError,
-  MicroSBOMOverlays,
-  composeMicroSBOMOverlays,
+  FactsSBOMOverlays,
+  composeFactsSBOMOverlays,
 } from '../../src/overlay/overlay.js'
 import {
-  MicroSBOMRecordError,
-  MicroSBOMStore,
-  composeMicroSBOMs,
+  FactsSBOMRecordError,
+  FactsSBOMStore,
+  composeFactsSBOMs,
 } from '../../src/store/store.js'
 import { LockfileWorkspace, lockfileGraph } from '../../src/lockfile/lockfile.js'
 import { identity, push } from './test-utils.js'
 import { HOST } from './test-host.js'
 import { declaredIn } from './test-declarations.js'
 import { laidOut } from './test-record-list.js'
-import { microSBOMValidation, validateMicroSBOM } from '../../src/format/validate.js'
+import { factsSBOMValidation, validateFactsSBOM } from '../../src/format/validate.js'
 import { GraphTextError } from '../../src/graph/graph-errors.js'
 
 import type { LockfileSubject } from '../../src/lockfile/lockfile.js'
@@ -497,16 +497,16 @@ async function composed(input: unknown, dropUnknown: boolean) {
     : Array.from({ length: numberAt(input, 'times') ?? 2 }, () =>
         textOf(input),
       )
-  const parts: MicroSBOMOverlays<string, HostValues>[] = []
+  const parts: FactsSBOMOverlays<string, HostValues>[] = []
   for (const doc of docs) {
-    parts.push(await MicroSBOMOverlays.load(doc, identity, HOST))
+    parts.push(await FactsSBOMOverlays.load(doc, identity, HOST))
   }
-  const whole = await composeMicroSBOMOverlays(HOST, identity, parts, { dropUnknown })
+  const whole = await composeFactsSBOMOverlays(HOST, identity, parts, { dropUnknown })
   const written = await text(whole)
   const problems =
     isObject(input) && input['check'] === false
       ? undefined
-      : await validateMicroSBOM(written, HOST)
+      : await validateFactsSBOM(written, HOST)
   return {
     nodes: whole.store.size,
     rules: problems && rulesOf(problems),
@@ -518,7 +518,7 @@ async function composed(input: unknown, dropUnknown: boolean) {
 // A document as JSON text, a shape to build, or the input itself.
 function documentOf(input: unknown): unknown {
   if (Array.isArray(input)) {
-    return laidOut(MICRO_SBOM_SPEC, input)
+    return laidOut(FACTS_SBOM_SPEC, input)
   }
   const text = isObject(input) ? input['text'] : undefined
   if (typeof text === 'string') {
@@ -529,7 +529,7 @@ function documentOf(input: unknown): unknown {
     throw new TypeError('No document to read')
   }
   return laidOut(
-    MICRO_SBOM_SPEC,
+    FACTS_SBOM_SPEC,
     declaredIn(HOST, SHAPES[shape](numberAt(input, 'n') ?? 1, numberAt(input, 'chars'))),
   )
 }
@@ -571,14 +571,14 @@ export function below(next: Random, n: number): number {
 
 // A producer of random cyclic graphs, through the builder.
 function located(
-  store: MicroSBOMStore<string>,
+  store: FactsSBOMStore<string>,
   next: Random,
   node: (ref: number) => number,
   producer: number,
   workspace: number,
   members: readonly number[],
-): MicroSBOMOverlays<string, HostValues> {
-  const overlays = new MicroSBOMOverlays(store, HOST)
+): FactsSBOMOverlays<string, HostValues> {
+  const overlays = new FactsSBOMOverlays(store, HOST)
   overlays.set('producer', [node(producer)], { name: 'example' })
   for (const member of members) {
     if (next() < 0.7) {
@@ -596,8 +596,8 @@ function located(
 // lockfile encoder would.
 async function randomRecords(
   next: Random,
-): Promise<MicroSBOMOverlays<string, HostValues>> {
-  const store = new MicroSBOMStore(identity)
+): Promise<FactsSBOMOverlays<string, HostValues>> {
+  const store = new FactsSBOMStore(identity)
   const batch = store.batch()
   const pick = (n: number) => below(next, n)
   const packageCount = 1 + pick(4)
@@ -660,8 +660,8 @@ async function randomRecords(
 
 async function randomLockfile(
   next: Random,
-): Promise<MicroSBOMOverlays<string, HostValues>> {
-  const store = new MicroSBOMStore(identity)
+): Promise<FactsSBOMOverlays<string, HostValues>> {
+  const store = new FactsSBOMStore(identity)
   const pick = (n: number) => below(next, n)
   const packageCount = 1 + pick(4)
   const memberCount = 1 + pick(3)
@@ -754,7 +754,7 @@ const HOSTILE_VALUES: readonly unknown[] = [
   true,
 ]
 
-const SPEC = MICRO_SBOM_SPEC
+const SPEC = FACTS_SBOM_SPEC
 const kindKey = (kind: string, member: string) =>
   SPEC.kinds[SPEC.kindIndex.get(kind) ?? -1]?.keys.get(member) ?? member
 const FORM_MEMBERS = [
@@ -812,7 +812,7 @@ function mutate(next: Random, doc: { [member: string]: unknown }): void {
 const OVERLAY_RULES = new Set(['O1', 'O2', 'O3', 'O4'])
 
 export function ruleOf(error: unknown): string | undefined {
-  return error instanceof MicroSBOMRecordError ||
+  return error instanceof FactsSBOMRecordError ||
     error instanceof GraphOverlayError
     ? error.rule
     : undefined
@@ -826,22 +826,22 @@ function describeError(error: unknown): string {
 
 export const SCENARIOS = {
   async validate(input: unknown) {
-    const problems = await validateMicroSBOM(textOf(input), HOST, {
+    const problems = await validateFactsSBOM(textOf(input), HOST, {
       lockfileForm: !(isObject(input) && input['lockfileForm'] === false),
     })
     return { rules: rulesOf(problems) }
   },
   async load(input: unknown) {
-    const { store } = await MicroSBOMStore.load(textOf(input), identity)
+    const { store } = await FactsSBOMStore.load(textOf(input), identity)
     return { size: store.size }
   },
   async addDocument(input: unknown) {
-    const store = new MicroSBOMStore(identity)
+    const store = new FactsSBOMStore(identity)
     await store.addDocument(textOf(input))
     return { size: store.size }
   },
   async loadOverlays(input: unknown) {
-    const overlays = await MicroSBOMOverlays.load(
+    const overlays = await FactsSBOMOverlays.load(
       textOf(input),
       identity,
       HOST,
@@ -877,14 +877,14 @@ export const SCENARIOS = {
       const b = await generate(next)
       const textA = await text(a)
       const docA: unknown = JSON.parse(textA)
-      const rules = carried(rulesOf(await validateMicroSBOM(textA, HOST)))
+      const rules = carried(rulesOf(await validateFactsSBOM(textA, HOST)))
       if (rules.length) {
         failures.push(`written document breaks ${rules.join()}`)
         continue
       }
-      const loaded = await MicroSBOMOverlays.load(JSON.stringify(docA), identity, HOST)
-      const compose = (...parts: MicroSBOMOverlays<string, HostValues>[]) =>
-        composeMicroSBOMOverlays(HOST, identity, parts).then(composed =>
+      const loaded = await FactsSBOMOverlays.load(JSON.stringify(docA), identity, HOST)
+      const compose = (...parts: FactsSBOMOverlays<string, HostValues>[]) =>
+        composeFactsSBOMOverlays(HOST, identity, parts).then(composed =>
           text(composed),
         )
       if ((await compose(loaded)) !== textA) {
@@ -898,15 +898,15 @@ export const SCENARIOS = {
         failures.push('composing a document with itself changes it')
       }
       const composedRules = carried(
-        rulesOf(await validateMicroSBOM(ab, HOST)),
+        rulesOf(await validateFactsSBOM(ab, HOST)),
       )
       if (composedRules.length) {
         failures.push(`a composed document breaks ${composedRules.join()}`)
       }
-      const stores = await composeMicroSBOMs(identity, [a.store, b.store])
+      const stores = await composeFactsSBOMs(identity, [a.store, b.store])
       if (
         (await text(stores)) !==
-        (await text(await composeMicroSBOMs(identity, [b.store, a.store])))
+        (await text(await composeFactsSBOMs(identity, [b.store, a.store])))
       ) {
         failures.push('store composition is not commutative')
       }
@@ -932,7 +932,7 @@ export const SCENARIOS = {
       for (let times = 1 + below(next, 3); times > 0; times--) {
         mutate(next, doc)
       }
-      const validation = await microSBOMValidation(JSON.stringify(doc), HOST).catch(
+      const validation = await factsSBOMValidation(JSON.stringify(doc), HOST).catch(
         (error: unknown) => {
           if (error instanceof GraphTextError) {
             return undefined
@@ -942,7 +942,7 @@ export const SCENARIOS = {
       )
       if (!validation) {
         refused++
-        const loadError = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, HOST).then(
+        const loadError = await FactsSBOMOverlays.load(JSON.stringify(doc), identity, HOST).then(
           () => new Error('accepts a document that is not I-JSON'),
           (thrown: unknown) => thrown,
         )
@@ -952,9 +952,9 @@ export const SCENARIOS = {
         continue
       }
       const rules = rulesOf(validation.problems)
-      let overlays: MicroSBOMOverlays<string, HostValues> | undefined
+      let overlays: FactsSBOMOverlays<string, HostValues> | undefined
       try {
-        overlays = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, HOST)
+        overlays = await FactsSBOMOverlays.load(JSON.stringify(doc), identity, HOST)
         loaded++
         const broken = rules.filter(rule => OVERLAY_RULES.has(rule))
         if (broken.length) {
@@ -976,14 +976,14 @@ export const SCENARIOS = {
       const carriesW13 = rules.some(rule => !OVERLAY_RULES.has(rule)) || validation.unchecked.length > 0
       if (overlays) {
         try {
-          const composed = await composeMicroSBOMOverlays(
+          const composed = await composeFactsSBOMOverlays(
             HOST,
             identity,
             [overlays, overlays],
             { dropUnknown: true },
           )
           const after = rulesOf(
-            await validateMicroSBOM(await text(composed), HOST),
+            await validateFactsSBOM(await text(composed), HOST),
           ).filter(rule => rule !== 'W13' || !carriesW13)
           if (after.length) {
             note('composition', new Error(`breaks ${after.join()}`))

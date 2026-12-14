@@ -1,8 +1,8 @@
-import { MICRO_SBOM_SPEC, isMicroSBOMKind } from '../format/document.js'
+import { FACTS_SBOM_SPEC, isFactsSBOMKind } from '../format/document.js'
 import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 import { GraphBudgetError } from '../graph/graph-errors.js'
 
-import type { MicroSBOMKind } from '../format/document.js'
+import type { FactsSBOMKind } from '../format/document.js'
 import type {
   GraphPathTrie,
   GraphSpec,
@@ -14,25 +14,25 @@ import type {
   GraphOverlayNumbering,
   GraphOverlayStore,
 } from './overlay.js'
-import type { MicroSBOMSubjectKind } from '../format/micro-sbom.generated.js'
+import type { FactsSBOMSubjectKind } from '../format/facts-sbom.generated.js'
 
-const SPEC = MICRO_SBOM_SPEC
+const SPEC = FACTS_SBOM_SPEC
 
-function subjectKinds(name: MicroSBOMSubjectKind): readonly MicroSBOMKind[] {
+function subjectKinds(name: FactsSBOMSubjectKind): readonly FactsSBOMKind[] {
   const subject = SPEC.subjects.get(name)
   if (!subject) {
     throw new Error(`The spec has no subject kind ${name}`)
   }
   return subject.kinds.map(kind => {
-    if (!isMicroSBOMKind(kind)) {
+    if (!isFactsSBOMKind(kind)) {
       throw new Error(`The spec has a kind ${kind} the types do not name`)
     }
     return kind
   })
 }
 
-export const MICRO_SBOM_SUBJECT_PATHS: {
-  readonly [Kind in MicroSBOMSubjectKind]: readonly MicroSBOMKind[]
+export const FACTS_SBOM_SUBJECT_PATHS: {
+  readonly [Kind in FactsSBOMSubjectKind]: readonly FactsSBOMKind[]
 } = {
   producer: subjectKinds('producer'),
   workspace: subjectKinds('workspace'),
@@ -558,9 +558,9 @@ export class GraphSubjectIndex {
 }
 
 /** `path` is reused: it is valid during its visit only. */
-export function forEachMicroSBOMSubject(
+export function forEachFactsSBOMSubject(
   graph: GraphSubjectGraph,
-  kind: MicroSBOMSubjectKind,
+  kind: FactsSBOMSubjectKind,
   visit: (path: readonly number[]) => void,
 ): Promise<number> {
   return forEachGraphSubject(SPEC, graph, kind, visit)
@@ -578,15 +578,15 @@ export function forEachGraphSubject(
   )
 }
 
-export type MicroSBOMSubjectGraph = GraphSubjectGraph
+export type FactsSBOMSubjectGraph = GraphSubjectGraph
 
 export {
-  GraphBudgetError as MicroSBOMBudgetError,
-  GraphTreeMeter as MicroSBOMTreeMeter,
+  GraphBudgetError as FactsSBOMBudgetError,
+  GraphTreeMeter as FactsSBOMTreeMeter,
 }
 
-export class MicroSBOMSubjectIndex extends GraphSubjectIndex {
+export class FactsSBOMSubjectIndex extends GraphSubjectIndex {
   constructor(graph: GraphSubjectGraph, meter = new GraphTreeMeter()) {
-    super(graph, meter, MICRO_SBOM_SPEC)
+    super(graph, meter, FACTS_SBOM_SPEC)
   }
 }

@@ -3,9 +3,9 @@ import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
-import { GraphQueryEngine, Q } from '@socketsecurity/micrograph/graph-query'
-import { compileGraphSpec } from '@socketsecurity/micrograph/graph-spec'
-import { graphCoreProblems } from '@socketsecurity/micrograph/graph-validate'
+import { GraphQueryEngine, Q } from '@socketsecurity/facts/graph-query'
+import { compileGraphSpec } from '@socketsecurity/facts/graph-spec'
+import { graphCoreProblems } from '@socketsecurity/facts/graph-validate'
 
 import { chargeOf } from '../demos/demo.ts'
 import { SEA_OUTLET, terrain } from './terrain.ts'
@@ -20,8 +20,8 @@ import type {
   GraphQueryPlan,
   GraphQueryResult,
   GraphQueryStats,
-} from '@socketsecurity/micrograph/graph-query'
-import type { GraphSpec } from '@socketsecurity/micrograph/graph-spec'
+} from '@socketsecurity/facts/graph-query'
+import type { GraphSpec } from '@socketsecurity/facts/graph-spec'
 import type { Charge } from '../demos/demo.ts'
 import type { Terrain } from './terrain.ts'
 

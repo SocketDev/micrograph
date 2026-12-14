@@ -10,6 +10,6 @@ export class GraphOverlayError extends Error {
   }
 }
 
-export type MicroSBOMOverlayRule = GraphOverlayRule
+export type FactsSBOMOverlayRule = GraphOverlayRule
 
-export { GraphOverlayError as MicroSBOMOverlayError }
+export { GraphOverlayError as FactsSBOMOverlayError }

@@ -6,14 +6,14 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs, promisify } from 'node:util'
 import { brotliCompress } from 'node:zlib'
 
-import { MICRO_SBOM_SPEC, isObject } from '@socketsecurity/micrograph/document'
-import { GraphQueryEngine, Q } from '@socketsecurity/micrograph/graph-query'
-import { LockfileWorkspace, lockfileGraph } from '@socketsecurity/micrograph/lockfile'
-import { exportMicroSBOM } from '@socketsecurity/micrograph/micro-sbom-export'
-import { importMicroSBOM } from '@socketsecurity/micrograph/micro-sbom-import'
-import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
-import { MICRO_SBOM_OVERLAY_DECLARATIONS, defineGraphOverlayRegistry } from '@socketsecurity/micrograph/overlay-registry'
-import { MicroSBOMStore, microSBOMNodesOf } from '@socketsecurity/micrograph/store'
+import { FACTS_SBOM_SPEC, isObject } from '@socketsecurity/facts/document'
+import { GraphQueryEngine, Q } from '@socketsecurity/facts/graph-query'
+import { LockfileWorkspace, lockfileGraph } from '@socketsecurity/facts/lockfile'
+import { exportFactsSBOM } from '@socketsecurity/facts/facts-sbom-export'
+import { importFactsSBOM } from '@socketsecurity/facts/facts-sbom-import'
+import { FactsSBOMOverlays } from '@socketsecurity/facts/overlay'
+import { FACTS_SBOM_OVERLAY_DECLARATIONS, defineGraphOverlayRegistry } from '@socketsecurity/facts/overlay-registry'
+import { FactsSBOMStore, factsSBOMNodesOf } from '@socketsecurity/facts/store'
 
 import type { AddressInfo } from 'node:net'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -27,16 +27,16 @@ import type {
   GraphListOptions,
   QueryExpr,
   GraphQuerySort,
-} from '@socketsecurity/micrograph/graph-query'
-import type { LockfileSubject } from '@socketsecurity/micrograph/lockfile'
-import type { MicroSBOMNodeInput } from '@socketsecurity/micrograph/store'
+} from '@socketsecurity/facts/graph-query'
+import type { LockfileSubject } from '@socketsecurity/facts/lockfile'
+import type { FactsSBOMNodeInput } from '@socketsecurity/facts/store'
 
 const MEMORY_LIMIT = 64e6
 
 export const DEVELOPMENT = 'example.development'
 
 export const REGISTRY = defineGraphOverlayRegistry({
-  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
+  ...FACTS_SBOM_OVERLAY_DECLARATIONS,
   [DEVELOPMENT]: {
     subject: 'group',
     repeatable: false,
@@ -206,7 +206,7 @@ export async function syntheticDocument(seed: number, scale = 1): Promise<string
   const graphs = plans.map(plan => memberGraph(world, plan))
   const used = [...new Set(graphs.flatMap(graph => graph.order))].sort((a, b) => a - b)
 
-  const store = new MicroSBOMStore((id: string) => id)
+  const store = new FactsSBOMStore((id: string) => id)
   const packages = store.batch()
   const refs = new Map(used.map(release => [release, packages.add({ kind: 'package', id: at(world.releases, release).id })]))
   const packageNode = await packages.commit()
@@ -234,18 +234,18 @@ export async function syntheticDocument(seed: number, scale = 1): Promise<string
   const batch = store.batch()
   const producer = batch.add({ kind: 'producer', tool: 'interactive-example', workspaces: [lockfile.workspace] })
   const node = await batch.commit()
-  const overlays = new MicroSBOMOverlays(store, REGISTRY)
+  const overlays = new FactsSBOMOverlays(store, REGISTRY)
   for (const [member, group] of devGroups) {
     overlays.set(DEVELOPMENT, [node(producer), lockfile.workspace, at(lockfile.members, member), at(at(lockfile.groups, member), group)], true)
   }
   const chunks: string[] = []
-  for await (const chunk of exportMicroSBOM(overlays, { encoding: 'micrograph' })) {
+  for await (const chunk of exportFactsSBOM(overlays, { encoding: 'text' })) {
     chunks.push(chunk)
   }
   return chunks.join('')
 }
 
-type Node = MicroSBOMNodeInput<string>
+type Node = FactsSBOMNodeInput<string>
 
 export type DocumentIndex = {
   // By position: a node is its record's place among the node blocks, in block order.
@@ -264,7 +264,7 @@ function edgesOf(node: Node): number {
 }
 
 export async function indexDocument(document: Uint8Array): Promise<DocumentIndex> {
-  const nodes = await microSBOMNodesOf(document)
+  const nodes = await factsSBOMNodesOf(document)
   return {
     nodes,
     packages: nodes.flatMap(node => (node.kind === 'package' ? [node.id] : [])),
@@ -624,7 +624,7 @@ export async function explorer({ document, source, ran = () => undefined }: Expl
   const loadStarted = performance.now()
   const bytes = document.length
   const index = await indexDocument(document)
-  const overlays = await MicroSBOMOverlays.load(document, (id: string) => id, REGISTRY)
+  const overlays = await FactsSBOMOverlays.load(document, (id: string) => id, REGISTRY)
   const numbering = await overlays.store.numbering()
   const names = new Set<string>(overlays.names)
   const has = new Set<Needs>()
@@ -636,7 +636,7 @@ export async function explorer({ document, source, ran = () => undefined }: Expl
   }
   const loadMs = performance.now() - loadStarted
   const engineStarted = performance.now()
-  const explorer = new Explorer(new GraphQueryEngine(MICRO_SBOM_SPEC, document, { overlays }), has, ran)
+  const explorer = new Explorer(new GraphQueryEngine(FACTS_SBOM_SPEC, document, { overlays }), has, ran)
   const engineMs = performance.now() - engineStarted
   const labels = labeller(index)
   const { band, rank, dependsOn } = topology(index)
@@ -845,7 +845,7 @@ type Written = { readonly bytes: number; readonly digest: string; brotli: number
 export class RefusedInput extends Error {}
 
 function emptyComposition() {
-  return new MicroSBOMOverlays(new MicroSBOMStore((id: string) => id), REGISTRY)
+  return new FactsSBOMOverlays(new FactsSBOMStore((id: string) => id), REGISTRY)
 }
 
 async function readInput(bytes: Uint8Array) {
@@ -853,12 +853,12 @@ async function readInput(bytes: Uint8Array) {
   try {
     text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
   } catch {
-    throw new RefusedInput('The file is not UTF-8 text, so no MicroSBOM')
+    throw new RefusedInput('The file is not UTF-8 text, so no FactsSBOM')
   }
   try {
-    return await importMicroSBOM(text, (id: string) => id, REGISTRY)
+    return await importFactsSBOM(text, (id: string) => id, REGISTRY)
   } catch (error) {
-    throw new RefusedInput(`Not a MicroSBOM this explorer reads: ${error instanceof Error ? error.message : String(error)}`)
+    throw new RefusedInput(`Not a FactsSBOM this explorer reads: ${error instanceof Error ? error.message : String(error)}`)
   }
 }
 
@@ -982,7 +982,7 @@ export class Scan {
     const encoder = new TextEncoder()
     const pieces: Uint8Array[] = []
     let length = 0
-    for await (const chunk of exportMicroSBOM(this.composed, { encoding: 'micrograph' })) {
+    for await (const chunk of exportFactsSBOM(this.composed, { encoding: 'text' })) {
       const piece = encoder.encode(chunk)
       pieces.push(piece)
       length += piece.length
@@ -1182,7 +1182,7 @@ async function main(args: string[]): Promise<void> {
   for (const add of scan.state().adds) {
     console.log(`${add.name}: ${add.bytes} bytes, composed in ${Math.round(add.composeMs)} ms`)
   }
-  console.log(`micrograph explorer on ${url}`)
+  console.log(`Socket Facts explorer on ${url}`)
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
