@@ -370,9 +370,8 @@ impl FactEngine {
         })
     }
 
-    /// What reading the walk reads, by source (§7).
-    pub fn reads(&self, walk: usize, work: &mut Work) -> Done<Reads> {
-        let model = Arc::new(self.model(walk, None, work)?);
+    /// What reading the walk reads, by source (§7), over `model`, the walk's with any owners.
+    pub fn reads(&self, walk: usize, model: Arc<Model>, work: &mut Work) -> Done<Reads> {
         let unresolved = self.unresolved(walk, &model, work)?;
         let reaching = match unresolved.nodes.is_empty() {
             true => None,

@@ -40,7 +40,7 @@ fn domain(engine: &FactEngine) -> &SpecDomain {
 /// answer's source.
 struct Walked {
     walk: usize,
-    model: Model,
+    model: Arc<Model>,
     // The owners' sources, each owner's list in turn, then where each list starts.
     owners: Vec<i32>,
     _owners: Ticket,
@@ -108,7 +108,7 @@ impl Walked {
         };
         Ok(Walked {
             walk,
-            model,
+            model: Arc::new(model),
             owners: owned,
             _owners: owned_held,
             from: engine.catalog.walks[walk].from.clone(),
@@ -219,7 +219,7 @@ impl Walked {
             narrowed: None,
             through: within.map(|within| within.iter().collect()),
         };
-        if !self.partition.is_empty() || within.is_some() || span == Span::Whole {
+        if within.is_some() || span == Span::Whole {
             let reading = engine.walk_reading(&self.model, &key, within, work)?;
             return self.build(run, reading, targets, within, work);
         }
@@ -228,7 +228,7 @@ impl Walked {
         let asked = (Arc::new(key.sources), self.walk);
         let relation = Relation::narrowed(reading, targets, asked, work)?;
         if caveat {
-            let reads = engine.reads(self.walk, work)?;
+            let reads = engine.reads(self.walk, self.model.clone(), work)?;
             let (read, _held) = reads.caveat(&self.sources, work)?;
             for position in read {
                 run.read(&self.lists, position)?;
@@ -618,7 +618,7 @@ fn select(
         }
         Selector::Reaches => {
             let reads = match relation.narrowed_walk() {
-                Some(walk) => Some(run.engine.reads(walk, work)?),
+                Some(walk) => Some(run.engine.reads(walk, walked.model.clone(), work)?),
                 None => None,
             };
             let split = |caveat| split(&walked, caveat);
