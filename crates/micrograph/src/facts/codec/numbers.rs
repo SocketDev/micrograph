@@ -183,41 +183,53 @@ impl Numeral {
     }
 }
 
-/// How many numbers `text` holds, runs charged to `ticket`; what it cannot
-/// read is left to `parse` to refuse.
+/// How many numbers `text` holds, their bytes charged to `ticket`; what it
+/// cannot read is left to `parse` to refuse.
 fn count(text: &str, ticket: &mut Ticket) -> Done<usize> {
     let mut total = 0usize;
     let mut run: Option<Numeral> = None;
+    let mut inside = false;
     for byte in text.bytes() {
         if byte == REPEAT {
+            if run.is_some() || inside || total == 0 {
+                break;
+            }
             run = Some(Numeral::default());
             continue;
         }
         let Some((last, digit)) = digit_of(byte) else {
             break;
         };
-        match &mut run {
-            None => total += usize::from(last),
-            Some(numeral) => {
-                if let Some(more) = numeral.digit(last, digit)? {
-                    let Some(bytes) = usize::try_from(more)
-                        .ok()
-                        .and_then(|more| more.checked_mul(size_of::<Nat>()))
-                    else {
-                        return error("A run is too long");
-                    };
-                    ticket.add(bytes)?;
-                    total = total.saturating_add(bytes / size_of::<Nat>());
-                    run = None;
-                }
+        let more = match &mut run {
+            None => {
+                inside = !last;
+                Some(usize::from(last))
             }
-        }
+            Some(numeral) => match numeral.digit(last, digit)? {
+                Some(more) => {
+                    run = None;
+                    usize::try_from(more).ok()
+                }
+                None => Some(0),
+            },
+        };
+        let Some(sum) = more.and_then(|more| total.checked_add(more)) else {
+            return error("A run is too long");
+        };
+        total = sum;
+    }
+    match total.checked_mul(size_of::<Nat>()) {
+        Some(bytes) => ticket.add(bytes)?,
+        None => return error("A run is too long"),
     }
     Ok(total)
 }
 
 fn parse(text: &str, ticket: &mut Ticket) -> Done<Vec<Nat>> {
-    let mut out: Vec<Nat> = Vec::with_capacity(count(text, ticket)?);
+    let mut out: Vec<Nat> = Vec::new();
+    if out.try_reserve_exact(count(text, ticket)?).is_err() {
+        return error("Numbers are past what memory holds");
+    }
     let mut numeral = Numeral::default();
     let mut repeat = false;
     for byte in text.bytes() {
@@ -257,15 +269,19 @@ pub fn tuples_json(
 ) {
     out.push('"');
     out.extend(marker);
+    let shared: Vec<usize> = (1..len)
+        .map(|at| {
+            (0..width)
+                .position(|column| number(at - 1, column) != number(at, column))
+                .unwrap_or(width)
+        })
+        .collect();
     let mut runs = Runs::new(out);
     for column in 0..width {
         for at in 0..len {
             let value = number(at, column);
             runs.push(match at.checked_sub(1) {
-                Some(before) if column == 0 => value - number(before, 0),
-                Some(before) if (0..column).all(|c| number(before, c) == number(at, c)) => {
-                    value - number(before, column)
-                }
+                Some(before) if shared[before] >= column => value - number(before, column),
                 _ => value,
             });
         }
@@ -289,14 +305,13 @@ pub fn numbers_to_tuples(numbers: &mut [Nat], width: usize) -> Done<usize> {
     let count = numbers.len() / width;
     for at in 1..count {
         for column in 0..width {
-            let same = (0..column)
-                .all(|earlier| numbers[earlier * count + at] == numbers[earlier * count + at - 1]);
-            if same {
-                let here = column * count + at;
-                let Some(value) = numbers[here].checked_add(numbers[here - 1]) else {
-                    return error("A number is out of range");
-                };
-                numbers[here] = value;
+            let here = column * count + at;
+            let Some(value) = numbers[here].checked_add(numbers[here - 1]) else {
+                return error("A number is out of range");
+            };
+            numbers[here] = value;
+            if numbers[here] != numbers[here - 1] {
+                break;
             }
         }
     }

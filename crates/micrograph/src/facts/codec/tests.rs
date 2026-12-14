@@ -7,7 +7,7 @@ use crate::facts::{Builder, Document, Place, Sort, Term, Union};
 use crate::work::unmetered;
 
 fn text_of(document: &Document) -> String {
-    super::write::text(document).unwrap()
+    super::write::text(document, &mut unmetered()).unwrap()
 }
 
 fn read_back(text: &str) -> Document {
@@ -1092,4 +1092,156 @@ fn the_spec_shows_its_example_as_written() {
     let text = text_of(&spec_example());
     assert_eq!(shown, text);
     assert_eq!(shape(&read_back(&text)), shape(&spec_example()));
+}
+
+fn read_metered(text: &str, budget: f64, memory_limit: f64) -> crate::work::Done<Document> {
+    let mut work = crate::work::Work::new(
+        "test",
+        &crate::work::Meter {
+            budget,
+            time_limit_ms: f64::INFINITY,
+            memory_limit,
+            asked: std::time::Instant::now(),
+        },
+    );
+    super::read(text.as_bytes(), &mut work)
+}
+
+fn refused_for(read: crate::work::Done<Document>, budget: crate::work::Budget) -> bool {
+    matches!(read, Err(crate::work::Fail::Budget { budget: found, .. }) if found == budget)
+}
+
+/// `rows` of two columns as a `Numbers` string after `marker`.
+fn pairs(marker: Option<char>, rows: &[[u128; 2]]) -> String {
+    let mut out = String::new();
+    super::numbers::tuples_json(
+        marker,
+        rows.len(),
+        2,
+        |at, column| rows[at][column],
+        &mut out,
+    );
+    out
+}
+
+#[test]
+fn positions_cost_the_walks_they_take() {
+    let (dependencies, groups) = (2000u128, 2000u128);
+    let depends_on: Vec<[u128; 2]> = (1..=dependencies).map(|child| [0, child]).collect();
+    let packages: Vec<[u128; 2]> = (0..=dependencies).map(|node| [node, 0]).collect();
+    let direct: Vec<[u128; 2]> = (0..groups).map(|group| [group, 0]).collect();
+    let text = format!(
+        r#"{{"spec":"micro-sbom","version":1,"w":["a"],"e":[{{"c":["group","dependency"],"n":"test.uses"}}],"f":{{"d":{},"i":{},"p":{}}},"g":[{{"test.uses":{}}}]}}"#,
+        pairs(None, &depends_on),
+        pairs(None, &direct),
+        pairs(None, &packages),
+        pairs(Some('&'), &direct),
+    );
+    assert!(refused_for(
+        read_metered(&text, 1e6, f64::INFINITY),
+        crate::work::Budget::Steps
+    ));
+    let read = read_metered(&text, f64::INFINITY, 64e6).unwrap();
+    assert_eq!(text_of(&read), text_of(&read_back(&text_of(&read))));
+}
+
+#[test]
+fn counts_past_memory_are_refused_not_panics() {
+    let object = r#"{"spec":"micro-sbom","version":1,"w":[],"f":{},"g":[{"generatedBy":["",[2305843009213693952,{}]]}]}"#;
+    assert!(read_text(object).is_err());
+    let mut run = String::new();
+    super::numbers::numeral(1 << 59, &mut run);
+    let runs = format!(
+        r#"{{"spec":"micro-sbom","version":1,"w":["a"],"f":{{}},"g":[{{"t":"0.{run}"}}]}}"#
+    );
+    assert!(read_text(&runs).is_err());
+    let unled = runs.replace("\"0.", "\".");
+    let read = read_metered(&unled, f64::INFINITY, 1e6);
+    assert!(read.is_err() && !refused_for(read, crate::work::Budget::Memory));
+    let units = format!(
+        r#"{{"spec":"micro-sbom","version":1,"w":["a"],"e":[{{"c":["word",{{"type":"list","items":{{"type":"true"}}}}],"n":"test.units"}}],"f":{{}},"g":[{{"test.units":["0",["{run}",""]]}}]}}"#
+    );
+    assert!(read_text(&units).is_err());
+}
+
+#[test]
+fn every_number_read_is_charged() {
+    let numerals = "0".repeat(200_000);
+    let text = format!(
+        r#"{{"spec":"micro-sbom","version":1,"w":["a"],"f":{{}},"g":[{{"t":"0{numerals}"}}]}}"#
+    );
+    assert!(refused_for(
+        read_metered(&text, f64::INFINITY, 1e6),
+        crate::work::Budget::Memory
+    ));
+    read_metered(&text, f64::INFINITY, 16e6).unwrap();
+}
+
+/// Types `t0` … `t{count-1}`, each a list of the next, the last a string,
+/// declared from the last back so each follows what it uses.
+fn type_chain(count: usize) -> Vec<String> {
+    (0..count)
+        .map(|back| {
+            let name = count - 1 - back;
+            match back {
+                0 => format!(r#"{{"n":"t{name}","v":{{"type":"string"}}}}"#),
+                _ => format!(
+                    r#"{{"n":"t{name}","u":[{}],"v":{{"items":{{"ref":"t{}"}},"type":"list"}}}}"#,
+                    back - 1,
+                    name + 1
+                ),
+            }
+        })
+        .collect()
+}
+
+fn chained(declarations: &[String], uses: usize) -> String {
+    format!(
+        r#"{{"spec":"micro-sbom","version":1,"w":["a"],"e":[{},{{"c":["word",{{"ref":"t0"}}],"n":"test.chain","u":[{uses}]}}],"f":{{}},"g":[{{"test.chain":["0",["0",""]]}}]}}"#,
+        declarations.join(",")
+    )
+}
+
+#[test]
+fn long_type_chains_write_in_the_order_they_use() {
+    let count = 300;
+    let text = chained(&type_chain(count), count - 1);
+    assert_eq!(text_of(&read_back(&text)), text);
+}
+
+#[test]
+fn declarations_read_in_any_order() {
+    let count = 300;
+    let forward = chained(&type_chain(count), count - 1);
+    let reversed: Vec<String> = type_chain(count)
+        .into_iter()
+        .rev()
+        .enumerate()
+        .map(|(at, declaration)| match at + 1 < count {
+            true => declaration.replace(
+                &format!(r#""u":[{}]"#, count - 2 - at),
+                &format!(r#""u":[{}]"#, at + 1),
+            ),
+            false => declaration,
+        })
+        .collect();
+    let read = read_back(&chained(&reversed, 0));
+    assert!(read.skipped().is_empty());
+    assert_eq!(shape(&read), shape(&read_back(&forward)));
+    assert_eq!(text_of(&read), forward);
+}
+
+#[test]
+fn members_a_reader_does_not_know_are_listed() {
+    let text = r#"{"spec":"micro-sbom","version":1,"w":["a"],"e":[{"c":["word",{"properties":{"name":{"type":"string"},"tags":{"items":{"properties":{"k":{"type":"string"}},"required":["k"],"type":"object"},"type":"list"}},"required":["name"],"type":"object"}],"later":1,"n":"test.held"}],"f":{},"g":[{"test.held":["0",{"later":["x"],"name":["n"],"tags":["",["1",{"k":["k"],"more":["m"]}]]}]}]}"#;
+    let read = read_back(text);
+    let skipped: Vec<&str> = read.skipped().iter().map(|skipped| &*skipped.at).collect();
+    assert_eq!(
+        skipped,
+        [
+            "e.0.later",
+            "g.0.test.held.1.later",
+            "g.0.test.held.1.tags.1.1.more"
+        ]
+    );
 }

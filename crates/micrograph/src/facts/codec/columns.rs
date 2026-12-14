@@ -1,6 +1,6 @@
 use crate::facts::codec::layout::{is_reference, is_unit};
 use crate::facts::codec::numbers::{Nat, numbers_json, read_numbers};
-use crate::facts::model::ValueId;
+use crate::facts::model::{Skipped, ValueId};
 use crate::facts::value::{EXACT, Value, Values};
 use crate::overlay::chunks::hex;
 use crate::overlay::items::canonical_base64;
@@ -260,13 +260,6 @@ fn text(value: Value<'_>) -> &str {
     }
 }
 
-fn number(value: Value<'_>) -> &str {
-    match value {
-        Value::Number(text) => text,
-        _ => unreachable!("a number's value"),
-    }
-}
-
 pub fn gaps(sorted: &[Nat]) -> Vec<Nat> {
     let mut previous = 0;
     sorted
@@ -284,9 +277,50 @@ pub struct Reading<'a> {
     pub strings: &'a [String],
     pub ticket: &'a RefCell<Ticket>,
     pub item: &'a mut dyn FnMut(&mut Values, &Type, Nat) -> Done<ValueId>,
+    /// None while a column is read only for its count.
+    pub path: String,
+    pub skipped: Option<&'a RefCell<Vec<Skipped>>>,
+}
+
+/// Which items of an object column a member holds.
+enum Present {
+    Every(usize),
+    At(Vec<usize>),
+}
+
+impl Present {
+    fn len(&self) -> usize {
+        match self {
+            Present::Every(count) => *count,
+            Present::At(items) => items.len(),
+        }
+    }
+
+    fn get(&self, at: usize) -> Option<usize> {
+        match self {
+            Present::Every(count) => (at < *count).then_some(at),
+            Present::At(items) => items.get(at).copied(),
+        }
+    }
 }
 
 impl Reading<'_> {
+    fn below<T>(&mut self, segment: &str, read: impl FnOnce(&mut Self) -> T) -> T {
+        let length = self.path.len();
+        self.path.push('.');
+        self.path.push_str(segment);
+        let read = deeper(|| read(self));
+        self.path.truncate(length);
+        read
+    }
+
+    fn charge(&self, count: usize) -> Done<()> {
+        match count.checked_mul(size_of::<ValueId>()) {
+            Some(bytes) => self.ticket.borrow_mut().add(bytes),
+            None => error("A column's count is past what memory holds"),
+        }
+    }
+
     pub fn column(
         &mut self,
         value_type: &Type,
@@ -321,7 +355,13 @@ impl Reading<'_> {
                 } else {
                     self.values.null()
                 };
-                vec![unit; count]
+                self.charge(count)?;
+                let mut units = Vec::new();
+                if units.try_reserve_exact(count).is_err() {
+                    return error("A column's count is past what memory holds");
+                }
+                units.resize(count, unit);
+                units
             }
             ValueType::Hex { .. } => match column {
                 J::Array(items) => items
@@ -351,7 +391,8 @@ impl Reading<'_> {
                 };
                 let lengths = numbers(lengths)?;
                 let total = total_of(&lengths)?;
-                let elements = deeper(|| self.column(items, elements, Some(total), false))?;
+                let elements =
+                    self.below("1", |at| at.column(items, elements, Some(total), false))?;
                 if elements.len() != total {
                     return error("a list column's items do not fit its lengths");
                 }
@@ -376,7 +417,7 @@ impl Reading<'_> {
                 let lengths = numbers(lengths)?;
                 let total = total_of(&lengths)?;
                 let names = texts(self.strings, self.ticket, names)?;
-                let held = deeper(|| self.column(values, held, Some(total), false))?;
+                let held = self.below("2", |at| at.column(values, held, Some(total), false))?;
                 if names.len() != total || held.len() != total {
                     return error("a map column's entries do not fit its lengths");
                 }
@@ -401,6 +442,7 @@ impl Reading<'_> {
             ValueType::Object {
                 properties, needed, ..
             } => {
+                let path = self.path.len();
                 let (count, members) = match column {
                     J::Array(parts) if parts.len() == 2 && top => match (&parts[0], &parts[1]) {
                         (J::Number(written), J::Object(members)) => {
@@ -413,6 +455,7 @@ impl Reading<'_> {
                             if count.is_some_and(|count| count != written) {
                                 return error("an object column's count is not its relation's");
                             }
+                            self.path.push_str(".1");
                             (Some(written), members)
                         }
                         _ => return error("an object column is not [count, members]"),
@@ -424,18 +467,20 @@ impl Reading<'_> {
                     Some(count) => count,
                     None => self.count_of(properties, needed, members)?,
                 };
-                let Some(bytes) = count.checked_mul(size_of::<ValueId>()) else {
-                    return error("an object column's count is too large");
-                };
-                self.ticket.borrow_mut().add(bytes)?;
-                let mut held_members: Vec<(&str, Vec<usize>, Vec<ValueId>)> = Vec::new();
+                self.charge(count)?;
+                let mut held_members: Vec<(&str, Present, Vec<ValueId>)> = Vec::new();
                 for (name, member) in members {
                     let Some(at) = property_at(properties, name) else {
+                        if let Some(skipped) = self.skipped {
+                            skipped.borrow_mut().push(Skipped {
+                                at: format!("{}.{name}", self.path).into(),
+                            });
+                        }
                         continue;
                     };
                     let property = &properties[at].1;
-                    let (present, held) = if needed[at] {
-                        ((0..count).collect::<Vec<usize>>(), member)
+                    let (present, held, segment) = if needed[at] {
+                        (Present::Every(count), member, name.clone())
                     } else {
                         let J::Array(pair) = member else {
                             return error("an optional member is not [presence, column]");
@@ -443,8 +488,8 @@ impl Reading<'_> {
                         let [presence, held] = pair.as_slice() else {
                             return error("an optional member is not [presence, column]");
                         };
-                        let present: Vec<usize> = if presence.as_str() == Some("") {
-                            (0..count).collect()
+                        let present = if presence.as_str() == Some("") {
+                            Present::Every(count)
                         } else {
                             let mut present: Vec<usize> = Vec::new();
                             for mark in numbers(presence)? {
@@ -457,23 +502,32 @@ impl Reading<'_> {
                                 }
                                 present.push(at);
                             }
-                            present
+                            Present::At(present)
                         };
-                        (present, held)
+                        (present, held, format!("{name}.1"))
                     };
-                    let values =
-                        deeper(|| self.column(property, held, Some(present.len()), false))?;
-                    if values.len() != present.len() || present.iter().any(|&item| item >= count) {
+                    let values = self.below(&segment, |at| {
+                        at.column(property, held, Some(present.len()), false)
+                    })?;
+                    let outside = match &present {
+                        Present::Every(_) => false,
+                        Present::At(items) => items.last().is_some_and(|&item| item >= count),
+                    };
+                    if values.len() != present.len() || outside {
                         return error(format!("member {name} does not fit its items"));
                     }
                     held_members.push((name.as_str(), present, values));
                 }
+                self.path.truncate(path);
                 let mut next = vec![0; held_members.len()];
-                let mut objects = Vec::with_capacity(count);
+                let mut objects = Vec::new();
+                if objects.try_reserve_exact(count).is_err() {
+                    return error("A column's count is past what memory holds");
+                }
                 for item in 0..count {
                     let mut object = Vec::new();
                     for ((name, present, values), next) in held_members.iter().zip(&mut next) {
-                        if present.get(*next) == Some(&item) {
+                        if present.get(*next) == Some(item) {
                             object.push((*name, values[*next]));
                             *next += 1;
                         }
@@ -498,9 +552,9 @@ impl Reading<'_> {
                 for (at, (name, alternative)) in alternatives.iter().enumerate() {
                     let count = tags.iter().filter(|&&tag| tag == at as Nat).count();
                     let values = match held.get(name) {
-                        Some(column) => {
-                            deeper(|| self.column(alternative, column, Some(count), false))?
-                        }
+                        Some(column) => self.below(&format!("1.{name}"), |at| {
+                            at.column(alternative, column, Some(count), false)
+                        })?,
                         None if count == 0 => Vec::new(),
                         None => return error(format!("alternative {name} has no column")),
                     };
@@ -533,7 +587,10 @@ impl Reading<'_> {
             let Some(held) = counting(property, needed[at], &members[name.as_str()]) else {
                 continue;
             };
-            return Ok(deeper(|| self.column(property, held, None, false))?.len());
+            let skipped = self.skipped.take();
+            let read = deeper(|| self.column(property, held, None, false));
+            self.skipped = skipped;
+            return Ok(read?.len());
         }
         error("an object column does not tell its count")
     }
