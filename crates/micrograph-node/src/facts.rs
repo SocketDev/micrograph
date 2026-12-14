@@ -330,6 +330,15 @@ impl NativeFactDocument {
     pub fn graphs(&self) -> u32 {
         self.built.document.graphs().len() as u32
     }
+
+    #[napi]
+    pub fn workspaces(&self) -> Vec<u32> {
+        self.built
+            .document
+            .graphs()
+            .map(|graph| graph.workspaces())
+            .collect()
+    }
 }
 
 const MOST_PIECE: u32 = 1 << 30;

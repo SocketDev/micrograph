@@ -1566,3 +1566,262 @@ fn a_document_writes_without_a_predicate_as_one_never_stating_it() {
             .is_err()
     );
 }
+
+/// A graph whose one workspace has member `k` in group `g`, which depends
+/// directly on `a`; `nodes` packages beside it, `replaced` pairs of them in `g`.
+fn merging(
+    nodes: &[&str],
+    replaced: &[(usize, usize)],
+    state: impl Fn(&mut Builder, &[BNode], u32),
+) -> Vec<u8> {
+    let mut builder = Builder::new(&mut unmetered());
+    let a = package(&mut builder, "a");
+    let nodes: Vec<BNode> = nodes
+        .iter()
+        .map(|name| package(&mut builder, name))
+        .collect();
+    let group = builder.group().unwrap();
+    let name = builder.word("g").unwrap();
+    builder
+        .define(NAME, &[Term::Node(group), Term::Word(name)])
+        .unwrap();
+    builder
+        .define(DIRECT, &[Term::Node(group), Term::Node(a)])
+        .unwrap();
+    for &(from, to) in replaced {
+        builder
+            .define(
+                REPLACED,
+                &[
+                    Term::Node(group),
+                    Term::Node(nodes[from]),
+                    Term::Node(nodes[to]),
+                ],
+            )
+            .unwrap();
+    }
+    let at = builder
+        .declare(
+            "test.at",
+            &[Sort::Workspace, Sort::Word, Sort::Dependency],
+            Some(&json!({"type": "string"})),
+            &[],
+        )
+        .unwrap();
+    let key = builder.word("k").unwrap();
+    let mut graph = builder.graph();
+    let workspace = graph.workspace();
+    graph
+        .state(
+            GROUP,
+            &[
+                Term::Workspace(workspace),
+                Term::Word(key),
+                Term::Node(group),
+            ],
+        )
+        .unwrap();
+    state(&mut builder, &nodes, at);
+    text_of(&builder.finish(&mut unmetered()).unwrap())
+}
+
+fn at(builder: &mut Builder, predicate: u32, key: Option<&str>, node: BNode, value: &str) {
+    let key = key.map(|key| builder.word(key).unwrap());
+    let value = json!(value);
+    builder
+        .graph_at(0)
+        .state(
+            predicate,
+            &[
+                Term::Workspace(0),
+                key.map_or(Term::Every, Term::Word),
+                Term::Node(node),
+                Term::Value(&value),
+            ],
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_covered_member_fact_reaches_a_twin_of_what_a_group_reaches() {
+    let covered = merging(&["a"], &[], |builder, nodes, predicate| {
+        at(builder, predicate, None, nodes[0], "020")
+    });
+    let plain = merging(&["a"], &[], |builder, nodes, predicate| {
+        at(builder, predicate, Some("k"), nodes[0], "020")
+    });
+    assert_eq!(covered, plain);
+    assert!(String::from_utf8(covered).unwrap().contains("020"));
+}
+
+#[test]
+fn a_covered_member_fact_follows_a_replacement_of_a_twin() {
+    let replaced = &[(0, 1)];
+    let gone = merging(&["a", "b"], replaced, |builder, nodes, predicate| {
+        at(builder, predicate, None, nodes[0], "never")
+    });
+    let none = merging(&["a", "b"], replaced, |_, _, _| {});
+    assert_eq!(gone, none);
+    let covered = merging(&["a", "b"], replaced, |builder, nodes, predicate| {
+        at(builder, predicate, None, nodes[1], "b's")
+    });
+    let plain = merging(&["a", "b"], replaced, |builder, nodes, predicate| {
+        at(builder, predicate, Some("k"), nodes[1], "b's")
+    });
+    assert_eq!(covered, plain);
+}
+
+/// Facts `(g, d, workspace or word, w)` of a group reaching `a` and `b`, the
+/// workspaces made in `order`, covered or each stated.
+fn union_named(order: [usize; 2], every: bool, alone: bool) -> Vec<u8> {
+    let mut builder = Builder::new(&mut unmetered());
+    let nodes = [package(&mut builder, "a"), package(&mut builder, "b")];
+    edge(&mut builder, nodes[0], nodes[1]);
+    let group = builder.group().unwrap();
+    builder
+        .define(DIRECT, &[Term::Node(group), Term::Node(nodes[0])])
+        .unwrap();
+    let union = crate::facts::Union::of(&[Sort::Word, Sort::Workspace]).unwrap();
+    let used = builder
+        .declare(
+            "test.in",
+            &[
+                Sort::Group,
+                Sort::Dependency,
+                Sort::Union(union),
+                Sort::Word,
+            ],
+            None,
+            &[],
+        )
+        .unwrap();
+    let words = ["x", "y"].map(|text| builder.word(text).unwrap());
+    let key = builder.word("k").unwrap();
+    let mut graph = builder.graph();
+    let workspaces = [graph.workspace(), graph.workspace()];
+    if !alone {
+        for &workspace in &workspaces {
+            graph
+                .state(MEMBER, &[Term::Workspace(workspace), Term::Word(key)])
+                .unwrap();
+        }
+    }
+    for at in order {
+        let named = [
+            Term::Node(group),
+            Term::Every,
+            Term::Workspace(workspaces[at]),
+            Term::Word(words[at]),
+        ];
+        if every {
+            graph.state(used, &named).unwrap();
+        } else {
+            for node in nodes {
+                let mut terms = named;
+                terms[1] = Term::Node(node);
+                graph.state(used, &terms).unwrap();
+            }
+        }
+    }
+    text_of(&builder.finish(&mut unmetered()).unwrap())
+}
+
+#[test]
+fn covered_facts_naming_a_workspace_through_a_union_order_it() {
+    for alone in [true, false] {
+        for order in [[0, 1], [1, 0]] {
+            assert_eq!(
+                union_named(order, true, alone),
+                union_named(order, false, alone)
+            );
+            assert_eq!(
+                union_named(order, true, alone),
+                union_named([0, 1], true, alone)
+            );
+        }
+    }
+}
+
+#[test]
+fn covered_facts_past_what_a_pool_counts_are_refused() {
+    let mut builder = Builder::new(&mut unmetered());
+    let group = builder.group().unwrap();
+    for at in 0..=u16::MAX as u32 + 1 {
+        let node = package(&mut builder, &format!("p{at}"));
+        builder
+            .define(DIRECT, &[Term::Node(group), Term::Node(node)])
+            .unwrap();
+    }
+    let used = builder
+        .declare(
+            "test.tag",
+            &[Sort::Group, Sort::Dependency, Sort::Word],
+            None,
+            &[],
+        )
+        .unwrap();
+    let words: Vec<_> = (0..=u16::MAX as u32 + 1)
+        .map(|at| builder.word(&format!("t{at}")).unwrap())
+        .collect();
+    let mut graph = builder.graph();
+    for word in words {
+        graph
+            .state(used, &[Term::Node(group), Term::Every, Term::Word(word)])
+            .unwrap();
+    }
+    let Err(fail) = builder.finish(&mut unmetered()) else {
+        panic!("a count past 2^32 is refused");
+    };
+    assert!(format!("{fail:?}").contains("test.tag"), "{fail:?}");
+}
+
+#[test]
+fn a_workspace_only_a_covered_union_column_names_is_numbered() {
+    let mut builder = Builder::new(&mut unmetered());
+    let a = package(&mut builder, "a");
+    let group = builder.group().unwrap();
+    builder
+        .define(DIRECT, &[Term::Node(group), Term::Node(a)])
+        .unwrap();
+    let union = crate::facts::Union::of(&[Sort::Word, Sort::Workspace]).unwrap();
+    let used = builder
+        .declare(
+            "test.in",
+            &[
+                Sort::Group,
+                Sort::Dependency,
+                Sort::Union(union),
+                Sort::Word,
+            ],
+            None,
+            &[],
+        )
+        .unwrap();
+    let [x, w] = ["x", "w"].map(|text| builder.word(text).unwrap());
+    let mut graph = builder.graph();
+    let workspace = graph.workspace();
+    graph
+        .state(
+            used,
+            &[
+                Term::Node(group),
+                Term::Node(a),
+                Term::Word(x),
+                Term::Word(w),
+            ],
+        )
+        .unwrap();
+    graph
+        .state(
+            used,
+            &[
+                Term::Node(group),
+                Term::Every,
+                Term::Workspace(workspace),
+                Term::Word(w),
+            ],
+        )
+        .unwrap();
+    let document = builder.finish(&mut unmetered()).unwrap();
+    assert_eq!(document.graph(0).workspaces(), 1);
+}

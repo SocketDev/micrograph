@@ -9,9 +9,11 @@ import {
 
 import type { MicroSBOMDeclarations, MicroSBOMSubjectFor } from '@socketsecurity/micrograph/fact-builder'
 import type {
+  FactBoundSort,
   FactDeclared,
   FactDeclaredValue,
   FactSlot,
+  FactUnion,
   FactValue,
   FactValueSlot,
   FactVar,
@@ -31,7 +33,7 @@ export class Scope extends MicroSBOMScope {
   readonly example = {
     /** `example.scope(workspace, word, group, dependency, value)`, stated. */
     scope: <E4 = FactDeclared<typeof DECLARATIONS, 'example.scope', 0>>(workspace?: FactSlot<'workspace'>, word?: FactWordSlot, group?: FactSlot<'group'>, dependency?: FactSlot<'dependency'>, value?: FactValueSlot<FactDeclared<typeof DECLARATIONS, 'example.scope', 0>, E4>): readonly [FactVar<'workspace'>, FactVar<'word'>, FactVar<'group'>, FactVar<'dependency'>, FactVar<FactValue<FactDeclared<typeof DECLARATIONS, 'example.scope', 0>>>] & { readonly graph: FactVar<'graph'> } =>
-      this.stated('example.scope', [this.term<'workspace'>(workspace), this.word(word), this.term<'group'>(group), this.term<'dependency'>(dependency), this.value<FactDeclared<typeof DECLARATIONS, 'example.scope', 0>>(value)] as const),
+      this.stated('example.scope', [this.term('workspace', workspace), this.word(word), this.term('group', group), this.term('dependency', dependency), this.value<FactDeclared<typeof DECLARATIONS, 'example.scope', 0>>(value)] as const),
     /** `example.registry(word, value)`, stated. */
     registry: <E1 = FactDeclared<typeof DECLARATIONS, 'example.registry', 0>>(word?: FactWordSlot, value?: FactValueSlot<FactDeclared<typeof DECLARATIONS, 'example.registry', 0>, E1>): readonly [FactVar<'word'>, FactVar<FactValue<FactDeclared<typeof DECLARATIONS, 'example.registry', 0>>>] & { readonly graph: FactVar<'graph'> } =>
       this.stated('example.registry', [this.word(word), this.value<FactDeclared<typeof DECLARATIONS, 'example.registry', 0>>(value)] as const),
@@ -40,7 +42,7 @@ export class Scope extends MicroSBOMScope {
       this.stated('example.advisory', [this.word(word), this.value<FactDeclared<typeof DECLARATIONS, 'example.advisory', 0>>(value)] as const),
     /** `example.profile(workspace, word, group, value)`, stated. */
     profile: <E3 = FactDeclared<typeof DECLARATIONS, 'example.profile', 0>>(workspace?: FactSlot<'workspace'>, word?: FactWordSlot, group?: FactSlot<'group'>, value?: FactValueSlot<FactDeclared<typeof DECLARATIONS, 'example.profile', 0>, E3>): readonly [FactVar<'workspace'>, FactVar<'word'>, FactVar<'group'>, FactVar<FactValue<FactDeclared<typeof DECLARATIONS, 'example.profile', 0>>>] & { readonly graph: FactVar<'graph'> } =>
-      this.stated('example.profile', [this.term<'workspace'>(workspace), this.word(word), this.term<'group'>(group), this.value<FactDeclared<typeof DECLARATIONS, 'example.profile', 0>>(value)] as const),
+      this.stated('example.profile', [this.term('workspace', workspace), this.word(word), this.term('group', group), this.value<FactDeclared<typeof DECLARATIONS, 'example.profile', 0>>(value)] as const),
   }
 }
 

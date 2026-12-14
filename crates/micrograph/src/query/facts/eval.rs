@@ -5,7 +5,7 @@ use rustc_hash::FxHashSet;
 
 use crate::query::engine::{Params, arg_values};
 use crate::query::facts::engine::FactEngine;
-use crate::query::facts::join::matched;
+use crate::query::facts::join::{matched, narrowed};
 use crate::query::facts::paths;
 use crate::query::facts::plan::{Bound, PathsNode, PathsPlan, RowsNode, RowsPlan, VSort};
 use crate::query::facts::rows::{Rows, set_operation};
@@ -178,6 +178,10 @@ impl<'e> Run<'e> {
             RowsNode::Let { slot, value, body } => {
                 self.bind(*slot, value, work)?;
                 return self.rows(body, work);
+            }
+            RowsNode::Narrow(input) => {
+                let rows = self.rows(input, work)?;
+                narrowed(self, &rows, &input.sorts, &plan.sorts, work)?
             }
             RowsNode::Ref(slot) => match self.slot(*slot)? {
                 Slot::Rows(rows) => return Ok(rows),

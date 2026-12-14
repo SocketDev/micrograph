@@ -231,6 +231,8 @@ export type NativeLockfileWriter = {
 export type NativeFactDocument = {
   text(size: number): NativeFactText
   graphs(): number
+  // Each graph's number of workspaces, in graph order.
+  workspaces(): number[]
 }
 
 export type NativeFactText = {
