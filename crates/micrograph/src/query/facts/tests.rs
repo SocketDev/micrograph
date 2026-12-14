@@ -323,6 +323,11 @@ fn refuses_what_does_not_compile() {
         "right": {"op": "introducedBy", "packages": packages_named("x")},
     });
     assert_eq!(refused(by_package), "sort");
+    let walk = "\"unreached\": { \"from\": \"workspace\"";
+    let twice = SPEC.replacen(walk, &format!("{walk} }}, {walk}"), 1);
+    assert!(
+        matches!(FactSpec::compile(&twice), Err(Fail::Query { message, .. }) if message.contains("unreached"))
+    );
 }
 
 fn group_paths() -> Json {
@@ -630,4 +635,31 @@ fn checks_params_and_limits() {
         engine.run(&compiled, &Params::default(), &free()),
         Err(Fail::Error(_))
     ));
+}
+
+#[test]
+fn keeps_set_operations_over_mixed_rows() {
+    let engine = engine_of(example());
+    let reach = json!({
+        "op": "match",
+        "patterns": [{"closure": "dependsOn", "from": "?a", "to": "?b"}],
+        "select": ["?a", "?b"],
+    });
+    let direct = json!({"op": "match", "patterns": [fact("dependsOn", &[var("?a"), var("?b")])], "select": ["?a", "?b"]});
+    let set = |operation: &str, left: &Json, right: &Json| {
+        ask(
+            &engine,
+            json!({"op": "set", "operation": operation, "left": left, "right": right}),
+        )
+        .expect("rows")
+    };
+    let (reached, stepped) = (
+        ask(&engine, reach.clone()).expect("rows"),
+        ask(&engine, direct.clone()).expect("rows"),
+    );
+    assert_ne!(reached, stepped);
+    assert_eq!(set("union", &reach, &direct), reached);
+    assert_eq!(set("union", &direct, &reach), reached);
+    assert_eq!(set("intersect", &reach, &direct), stepped);
+    assert_eq!(set("except", &direct, &reach), json!([]));
 }

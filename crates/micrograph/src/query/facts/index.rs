@@ -84,7 +84,12 @@ pub fn natural(known: &Known, layout: &[u32], equal: &[(u32, u32)]) -> bool {
             .columns
             .iter()
             .any(|sort| matches!(sort, VSort::Value(_) | VSort::Node))
-        && layout.len() == known.columns.len()
+        && is_identity(layout, known.columns.len())
+}
+
+/// Whether `layout` reads each of `width` columns in place.
+pub fn is_identity(layout: &[u32], width: usize) -> bool {
+    layout.len() == width
         && layout
             .iter()
             .enumerate()

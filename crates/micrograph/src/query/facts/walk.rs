@@ -228,6 +228,14 @@ impl WalkLists {
         position as u32 - self.nodes + self.source_base
     }
 
+    /// A node's number, or a source's term.
+    pub fn term(&self, position: i32) -> u32 {
+        match position < self.nodes as i32 {
+            true => position as u32,
+            false => self.source_term(position),
+        }
+    }
+
     pub fn step(&self, at: i32) -> &[i32] {
         self.step.of(at)
     }

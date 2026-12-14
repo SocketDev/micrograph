@@ -1,6 +1,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::util::i_json::i_json_text;
 use crate::util::js::compare_code_units;
 use crate::work::{Done, Rule, query_error};
 
@@ -130,6 +131,9 @@ fn refused<T>(message: String) -> Done<T> {
 
 impl FactSpec {
     pub fn compile(text: &str) -> Done<FactSpec> {
+        if let Err(problem) = i_json_text(text.as_bytes()) {
+            return refused(format!("The spec is no I-JSON: {problem}"));
+        }
         let written: Written = match serde_json::from_str(text) {
             Ok(written) => written,
             Err(problem) => return refused(format!("The spec is not one: {problem}")),

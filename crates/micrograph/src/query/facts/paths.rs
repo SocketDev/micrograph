@@ -122,16 +122,20 @@ impl Walked {
         !self.partition.is_empty() && position >= (self.lists.nodes + self.lists.sources) as i32
     }
 
+    /// The terms of an owner's partition.
+    fn partition_of(&self, position: i32) -> Option<&[u32]> {
+        if !self.is_owner(position) {
+            return None;
+        }
+        let at = (position as u32 - self.lists.nodes - self.lists.sources) as usize;
+        let width = self.partition.len();
+        Some(&self.partitions[at * width..(at + 1) * width])
+    }
+
     /// An answer's source: its partition's terms, or the source's.
     fn source(&self, run: &Run, position: i32) -> Json {
-        if self.is_owner(position) {
-            let at = (position as u32 - self.lists.nodes - self.lists.sources) as usize;
-            let width = self.partition.len();
-            return row_json(
-                run,
-                &self.partition,
-                &self.partitions[at * width..(at + 1) * width],
-            );
+        if let Some(terms) = self.partition_of(position) {
+            return row_json(run, &self.partition, terms);
         }
         let mut out = Vec::new();
         term_json(run, &self.from, self.lists.source_term(position), &mut out);
@@ -144,14 +148,6 @@ impl Walked {
     /// A read's terms, written into a chain, place or state.
     fn read(&self, run: &Run, position: i32, out: &mut Vec<Json>) {
         term_json(run, &self.from, self.lists.source_term(position), out);
-    }
-
-    /// The node numbers of positions read for the caveat: dependencies and sources alike.
-    fn node(&self, position: i32) -> u32 {
-        match position < self.lists.nodes as i32 {
-            true => position as u32,
-            false => self.lists.source_term(position),
-        }
     }
 
     fn relation(
@@ -276,7 +272,7 @@ fn split(walked: &Walked, caveat: Vec<i32>) -> (Vec<i32>, Vec<i32>) {
 }
 
 fn node_list(walked: &Walked, positions: &[i32]) -> Vec<u32> {
-    let mut nodes: Vec<u32> = positions.iter().map(|&at| walked.node(at)).collect();
+    let mut nodes: Vec<u32> = positions.iter().map(|&at| walked.lists.term(at)).collect();
     nodes.sort_unstable();
     nodes
 }
@@ -292,12 +288,9 @@ pub fn sources(run: &Run, paths: &PathsValue, work: &mut Work) -> Done<Rows> {
     for position in relation.sources() {
         work.one()?;
         held.room(&mut data, width)?;
-        match walked.is_owner(position) {
-            true => {
-                let at = (position as u32 - walked.lists.nodes - walked.lists.sources) as usize;
-                data.extend_from_slice(&walked.partitions[at * width..(at + 1) * width]);
-            }
-            false => data.push(walked.lists.source_term(position)),
+        match walked.partition_of(position) {
+            Some(terms) => data.extend_from_slice(terms),
+            None => data.push(walked.lists.source_term(position)),
         }
     }
     sort_rows(width, &mut data, &mut held, work)?;

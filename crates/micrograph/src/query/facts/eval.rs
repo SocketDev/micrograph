@@ -54,10 +54,7 @@ impl<'e> Run<'e> {
         if !lists.unresolved(position) {
             return Ok(());
         }
-        let node = match position < lists.nodes as i32 {
-            true => position as u32,
-            false => lists.source_term(position),
-        };
+        let node = lists.term(position);
         let (unresolved, incomplete, held) = &mut *self.caveat.borrow_mut();
         let set = match lists.incomplete(position) {
             true => incomplete,

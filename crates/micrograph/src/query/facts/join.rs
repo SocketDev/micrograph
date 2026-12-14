@@ -5,7 +5,7 @@ use rustc_hash::FxHashMap;
 use crate::facts::Value;
 use crate::query::engine::glob_matches;
 use crate::query::facts::eval::Run;
-use crate::query::facts::index::{GRAPH, Index, Table, facts, natural};
+use crate::query::facts::index::{GRAPH, Index, Table, facts, is_identity, natural};
 use crate::query::facts::plan::{Atom, MatchPlan, TestPlan, VSort};
 use crate::query::facts::rows::{Rows, sort_rows, sort_tails};
 use crate::query::facts::walk::WalkLists;
@@ -56,9 +56,12 @@ enum Driver {
         to: usize,
     },
     Set(HybridSet),
-    Words(Vec<u32>),
+    // The words of the variable's check at this position.
+    Words(usize),
     Every(u32, u32),
 }
+
+const DEDUPE_FROM: usize = 1 << 16;
 
 struct Join<'a, 'r> {
     run: &'r Run<'a>,
@@ -76,6 +79,8 @@ struct Join<'a, 'r> {
     sets: FxHashMap<(usize, u32), HybridSet>,
     visited: Vec<u64>,
     kept: Ticket,
+    // The length of `out` when last deduped.
+    deduped: usize,
 }
 
 /// Rows of the variables `plan` selects, for every binding of its variables that its
@@ -169,6 +174,7 @@ pub fn matched(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Rows> {
         sets: FxHashMap::default(),
         visited: Vec::new(),
         kept: work.ticket(),
+        deduped: 0,
         order,
     };
     join.ranges = join
@@ -373,12 +379,7 @@ fn access_spec(
                 .expect("evaluated")
                 .1;
             let (vars, columns, equal) = layout(slots, None);
-            let identity = equal.is_empty()
-                && columns.len() == rows.width
-                && columns
-                    .iter()
-                    .enumerate()
-                    .all(|(at, &column)| column == at as u32);
+            let identity = equal.is_empty() && is_identity(&columns, rows.width);
             let kept = match (identity, &rows.tails) {
                 (true, None) => rows.clone(),
                 _ => Arc::new(project(rows, &columns, &equal, work)?),
@@ -794,14 +795,17 @@ impl Join<'_, '_> {
                 join.bound[var] = term;
                 if level == join.last_selected {
                     if join.level(level + 1, held, work)? {
-                        let row: Vec<u32> = join
-                            .plan
-                            .select
-                            .iter()
-                            .map(|&var| join.bound[var])
-                            .collect();
-                        held.room(&mut join.out, row.len())?;
-                        join.out.extend_from_slice(&row);
+                        let width = join.plan.select.len();
+                        held.room(&mut join.out, width)?;
+                        let bound = &join.bound;
+                        join.out
+                            .extend(join.plan.select.iter().map(|&var| bound[var]));
+                        // Rows repeat where a variable bound before is not selected: dedupe as
+                        // they double, so they stay near the answer's size.
+                        if join.out.len() >= 2 * join.deduped.max(DEDUPE_FROM) {
+                            sort_rows(width, &mut join.out, held, work)?;
+                            join.deduped = join.out.len();
+                        }
                         kept = true;
                     }
                 } else {
@@ -849,12 +853,16 @@ impl Join<'_, '_> {
                     }
                 }
             }
-            Driver::Words(words) => {
-                for term in words {
+            Driver::Words(check) => {
+                let mut at = 0;
+                while let Check::Words(words) = &self.checks[var][check]
+                    && let Some(&term) = words.get(at)
+                {
                     found |= each(self, term, work)?;
                     if found && existential {
                         return Ok(true);
                     }
+                    at += 1;
                 }
             }
             Driver::Every(first, below) => {
@@ -892,9 +900,9 @@ impl Join<'_, '_> {
         for set in sets {
             offer(set.len() as usize, Driver::Set(set.clone()), &mut best);
         }
-        for check in &self.checks[var] {
+        for (at, check) in self.checks[var].iter().enumerate() {
             if let Check::Words(words) = check {
-                offer(words.len(), Driver::Words(words.clone()), &mut best);
+                offer(words.len(), Driver::Words(at), &mut best);
             }
         }
         match best {

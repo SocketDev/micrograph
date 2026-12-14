@@ -1,7 +1,6 @@
 use std::cmp::Ordering;
 
 use crate::query::node::SetOperation;
-use crate::util::bytes::HeapBytes;
 use crate::util::hybrid::HybridSet;
 use crate::work::{Done, Ticket, Work};
 
@@ -59,30 +58,33 @@ impl Rows {
         Ok(())
     }
 
-    /// The rows flat, each prefix's set listed.
-    pub fn flat(&self, work: &mut Work) -> Done<Rows> {
-        if self.tails.is_none() {
-            let mut held = work.ticket();
-            held.add(self.data.heap_bytes())?;
-            return Ok(Rows {
-                width: self.width,
-                data: self.data.clone(),
-                tails: None,
-                _held: held,
-            });
-        }
+    /// Flat rows held factorised: each prefix once, with the set of its last terms.
+    fn grouped(&self, below: u32, work: &mut Work) -> Done<Rows> {
+        let width = self.width;
+        let prefix = width - 1;
+        let count = self.data.len() / width;
+        let key = |at: usize| &self.data[at * width..at * width + prefix];
         let mut held = work.ticket();
-        let mut data = Vec::new();
-        held.add(self.len() * self.width * size_of::<u32>())?;
-        data.reserve(self.len() * self.width);
-        self.each(work, &mut |row| {
-            data.extend_from_slice(row);
-            Ok(())
-        })?;
+        let (mut data, mut tails) = (Vec::new(), Vec::new());
+        let mut at = 0;
+        while at < count {
+            let mut end = at + 1;
+            while end < count && key(end) == key(at) {
+                end += 1;
+            }
+            work.steps(end - at)?;
+            let last = (at..end).map(|row| self.data[row * width + prefix]);
+            let tail = HybridSet::below(last, below, work)?;
+            held.room(&mut data, prefix)?;
+            data.extend_from_slice(key(at));
+            held.room(&mut tails, 1)?;
+            tails.push(tail);
+            at = end;
+        }
         Ok(Rows {
-            width: self.width,
+            width,
             data,
-            tails: None,
+            tails: Some(tails),
             _held: held,
         })
     }
@@ -212,11 +214,20 @@ pub fn set_operation(
     work: &mut Work,
 ) -> Done<Rows> {
     let width = left.width;
-    if let (Some(x), Some(y)) = (&left.tails, &right.tails) {
-        return tails_operation(operation, left, x, right, y, below, work);
+    match (&left.tails, &right.tails) {
+        (Some(x), Some(y)) => return tails_operation(operation, left, x, right, y, below, work),
+        (Some(x), None) => {
+            let right = right.grouped(below, work)?;
+            let y = right.tails.as_deref().expect("grouped rows have tails");
+            return tails_operation(operation, left, x, &right, y, below, work);
+        }
+        (None, Some(y)) => {
+            let left = left.grouped(below, work)?;
+            let x = left.tails.as_deref().expect("grouped rows have tails");
+            return tails_operation(operation, &left, x, right, y, below, work);
+        }
+        (None, None) => {}
     }
-    let left = left.flat(work)?;
-    let right = right.flat(work)?;
     let mut held = work.ticket();
     let mut data = Vec::new();
     if width == 0 {

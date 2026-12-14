@@ -85,7 +85,6 @@ pub struct Known {
     /// Its relations in the document; none where the document holds no fact of it.
     pub id: Option<PredicateId>,
     pub columns: Vec<VSort>,
-    pub roles: Vec<String>,
     pub define: bool,
 }
 
@@ -155,55 +154,52 @@ impl Catalog {
         let mut by_name = FxHashMap::default();
         for predicate in &spec.predicates {
             let id = document.predicate(&predicate.name);
+            let stated: Vec<VSort> = predicate
+                .columns
+                .iter()
+                .map(|column| spec_sort(&spec, column))
+                .collect::<Done<_>>()?;
             let columns = match id {
                 Some(id) => {
-                    let held = &document.predicates()[id as usize].columns;
-                    match held.iter().map(of_sort).collect() {
-                        Some(columns) => columns,
-                        None => {
-                            return query_error(
-                                Rule::Spec,
-                                format!(
-                                    "The document's {} has a union no query takes",
-                                    predicate.name
-                                ),
-                            );
-                        }
+                    let held = &document.predicates()[id as usize];
+                    if (held.place == crate::facts::Place::Define) != predicate.define {
+                        return query_error(
+                            Rule::Spec,
+                            format!(
+                                "The document states {} where the spec does not",
+                                predicate.name
+                            ),
+                        );
                     }
+                    let columns: Vec<VSort> = held
+                        .columns
+                        .iter()
+                        .map(of_sort)
+                        .collect::<Option<_>>()
+                        .unwrap_or_default();
+                    let fits = columns.len() == stated.len()
+                        && columns
+                            .iter()
+                            .zip(&stated)
+                            .all(|(held, stated)| held.same(stated));
+                    if !fits {
+                        return query_error(
+                            Rule::Spec,
+                            format!(
+                                "The document's {} has other columns than the spec's",
+                                predicate.name
+                            ),
+                        );
+                    }
+                    columns
                 }
-                None => predicate
-                    .columns
-                    .iter()
-                    .map(|column| spec_sort(&spec, column))
-                    .collect::<Done<Vec<VSort>>>()?,
+                None => stated,
             };
-            if id.is_some_and(|id| {
-                (document.predicates()[id as usize].place == crate::facts::Place::Define)
-                    != predicate.define
-            }) {
-                return query_error(
-                    Rule::Spec,
-                    format!(
-                        "The document states {} where the spec does not",
-                        predicate.name
-                    ),
-                );
-            }
-            if columns.len() != predicate.roles.len() {
-                return query_error(
-                    Rule::Spec,
-                    format!(
-                        "The document's {} has other columns than the spec's",
-                        predicate.name
-                    ),
-                );
-            }
             by_name.insert(predicate.name.clone(), predicates.len());
             predicates.push(Known {
                 name: predicate.name.clone(),
                 id,
                 columns,
-                roles: predicate.roles.clone(),
                 define: predicate.define,
             });
         }
@@ -219,26 +215,11 @@ impl Catalog {
             else {
                 continue;
             };
-            let mut roles: Vec<String> = Vec::new();
-            for column in &columns {
-                let base = match column {
-                    VSort::Value(_) => "value",
-                    other => other.name(),
-                };
-                let mut role = base.to_string();
-                let mut at = 1;
-                while roles.contains(&role) {
-                    at += 1;
-                    role = format!("{base}{at}");
-                }
-                roles.push(role);
-            }
             by_name.insert(predicate.name.to_string(), predicates.len());
             predicates.push(Known {
                 name: predicate.name.to_string(),
                 id: Some(id as PredicateId),
                 columns,
-                roles,
                 define: predicate.place == crate::facts::Place::Define,
             });
         }
@@ -920,7 +901,7 @@ impl Compiler<'_> {
         let known = self.known(&predicate.name);
         let terms = known.terms();
         let at = domain.sources;
-        let names: Vec<String> = known.roles[..terms]
+        let names: Vec<String> = predicate.roles[..terms]
             .iter()
             .map(|role| format!("?{role}"))
             .collect();
