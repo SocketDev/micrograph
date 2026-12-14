@@ -85,6 +85,30 @@ pub fn matched(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Rows> {
             rows.push((at, run.rows(query, work)?));
         }
     }
+    let unmet = plan.atoms.iter().enumerate().any(|(at, atom)| match atom {
+        Atom::Fact {
+            predicate,
+            slots,
+            graph: None,
+        } if slots.iter().all(Option::is_none) => {
+            facts(
+                &run.engine.document,
+                &run.engine.catalog.predicates[*predicate],
+            ) == 0
+        }
+        Atom::Rows { slots, .. } if slots.iter().all(Option::is_none) => rows
+            .iter()
+            .any(|(atom, rows)| *atom == at && rows.is_empty()),
+        _ => false,
+    });
+    if unmet {
+        return Ok(Rows {
+            width: plan.select.len(),
+            data: Vec::new(),
+            tails: None,
+            _held: work.ticket(),
+        });
+    }
     let checks = checks(run, plan, work)?;
     let order = order(run, plan, &rows, &checks);
     let mut level_of = vec![usize::MAX; plan.vars.len()];
@@ -121,6 +145,7 @@ pub fn matched(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Rows> {
     let tail = last_var.is_some_and(|var| {
         let mut providers = accesses.iter().filter(|access| access.binds(var));
         Some(var) == plan.select.last().copied()
+            && last_selected + 1 == order.len()
             && checks[var].is_empty()
             && matches!(
                 (providers.next(), providers.next()),
@@ -595,6 +620,40 @@ impl Join<'_, '_> {
         Ok(true)
     }
 
+    /// Whether `term` reaches itself through each closure from `var` to `var`.
+    fn onto_itself(&mut self, var: usize, term: u32, work: &mut Work) -> Done<bool> {
+        for atom in 0..self.accesses.len() {
+            let Access::Closure {
+                table,
+                from,
+                to,
+                depth,
+                reflexive,
+                below,
+                first,
+                ..
+            } = &self.accesses[atom]
+            else {
+                continue;
+            };
+            if *from != var || *to != var {
+                continue;
+            }
+            let set = match self.sets.get(&(atom, term)) {
+                Some(set) => set.clone(),
+                None => {
+                    let set = closure(table, term, *depth, *reflexive, *below, *first, work)?;
+                    self.sets.insert((atom, term), set.clone());
+                    set
+                }
+            };
+            if !set.contains(term) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     fn set(&mut self, atom: usize, var: usize, work: &mut Work) -> Done<Option<HybridSet>> {
         let bound = &self.bound;
         Ok(match &self.accesses[atom] {
@@ -711,7 +770,7 @@ impl Join<'_, '_> {
                     return Ok(false);
                 }
             }
-            if !join.check(var, term, work)? {
+            if !join.check(var, term, work)? || !join.onto_itself(var, term, work)? {
                 return Ok(false);
             }
             let saved: Vec<(usize, usize, usize)> =

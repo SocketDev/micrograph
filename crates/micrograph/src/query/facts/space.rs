@@ -23,7 +23,7 @@ pub fn json_of(value: Value<'_>) -> Json {
     match value {
         Value::Null => Json::Null,
         Value::Bool(flag) => Json::Bool(flag),
-        Value::Number(text) => text.parse().map_or(Json::Null, Json::Number),
+        Value::Number(text) => Json::Number(text.parse().expect("Space::new reads every number")),
         Value::Text(text) => Json::String(text.to_string()),
         Value::List(list) => Json::Array(list.iter().map(json_of).collect()),
         Value::Object(object) => {
@@ -51,6 +51,13 @@ impl Space {
         }
         let values = document.values();
         work.steps(values.len())?;
+        for at in 0..values.len() as u32 {
+            if let Value::Number(text) = values.get(at)
+                && text.parse::<serde_json::Number>().is_err()
+            {
+                return error(format!("The engine cannot write the number {text}"));
+            }
+        }
         let texts: Vec<String> = (0..values.len() as u32)
             .map(|at| values.canonical(at))
             .collect();

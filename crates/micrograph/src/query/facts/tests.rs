@@ -286,6 +286,14 @@ fn refuses_what_does_not_compile() {
     assert_eq!(refused(clash), "sort");
     let unbound = json!({"op": "match", "patterns": [fact("package", &[var("?x"), var("_")])], "select": ["?y"]});
     assert_eq!(refused(unbound), "sort");
+    let word_by = json!({
+        "op": "countBy",
+        "input": {"op": "terms", "sort": "group"},
+        "patterns": [fact("name", &[var("?group"), var("?n")])],
+        "key": "?n",
+        "by": ["x"],
+    });
+    assert_eq!(refused(word_by), "sort");
     let on_node = json!({
         "op": "match",
         "patterns": [fact("package", &[var("?x"), var("_")])],
@@ -395,4 +403,58 @@ fn reports_the_open_lists_a_run_reads() {
         .expect("an answer");
     assert_eq!(answer.unresolved, [nodes[0]]);
     assert_eq!(answer.incomplete, [nodes[2]]);
+}
+
+#[test]
+fn matches_edge_shapes() {
+    let (document, nodes) = example_numbered();
+    let engine = engine_of(document);
+    let rows = |query: Json| ask(&engine, query).expect("rows");
+    let mut children: Vec<u32> = [0, 1, 3].map(|staged| nodes[staged]).to_vec();
+    children.sort_unstable();
+    let children: Vec<Json> = children.iter().map(|&node| json!([node])).collect();
+    assert_eq!(
+        rows(
+            json!({"op": "match", "patterns": [{"closure": "dependsOn", "from": "_", "to": "?x"}], "select": ["?x"]})
+        ),
+        Json::Array(children)
+    );
+    assert_eq!(
+        rows(
+            json!({"op": "match", "patterns": [{"closure": "dependsOn", "from": "?x", "to": "?x"}], "select": ["?x"]})
+        ),
+        json!([])
+    );
+    assert_eq!(
+        rows(
+            json!({"op": "match", "patterns": [fact("incomplete", &[var("_")]), fact("package", &[var("_"), var("?x")])], "select": ["?x"]})
+        ),
+        json!([])
+    );
+}
+
+#[test]
+fn marks_count_for_walks_the_marks_query_built() {
+    let (document, nodes) = example_numbered();
+    let spec = Arc::new(FactSpec::compile(SPEC).expect("the spec"));
+    let marks = Query::parse(
+        &json!({
+            "op": "match",
+            "patterns": [{"walk": "group", "source": "_", "node": "?d"}, fact("package", &[var("?d"), word(FA1)])],
+            "select": ["?d"],
+        })
+        .to_string(),
+    )
+    .expect("a query");
+    let engine = FactEngine::new(Arc::new(document), spec, Some(&marks)).expect("an engine");
+    let query = Query::parse(
+        &json!({"op": "match", "patterns": [{"walk": "group", "source": "?grp", "node": "?d"}], "select": ["?grp", "?d"]})
+            .to_string(),
+    )
+    .expect("a query");
+    let compiled = engine.compile(&query, LIMITS).expect("compiled");
+    let answer = engine
+        .run(&compiled, &Params::default(), &mut unmetered())
+        .expect("an answer");
+    assert_eq!(answer.unresolved, [nodes[0]]);
 }

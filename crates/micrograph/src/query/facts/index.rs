@@ -1,5 +1,5 @@
 use crate::facts::{Document, Relation};
-use crate::query::facts::plan::Known;
+use crate::query::facts::plan::{Known, VSort};
 use crate::query::facts::rows::sort_rows;
 use crate::query::facts::space::Space;
 use crate::util::bytes::HeapBytes;
@@ -68,6 +68,10 @@ impl Table<'_> {
 pub fn natural(known: &Known, layout: &[u32], equal: &[(u32, u32)]) -> bool {
     known.define
         && equal.is_empty()
+        && !known
+            .columns
+            .iter()
+            .any(|sort| matches!(sort, VSort::Value(_)))
         && layout.len() == known.columns.len()
         && layout
             .iter()

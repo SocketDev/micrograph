@@ -86,6 +86,14 @@ impl FactEngine {
             let marked = run.rows(rows, &mut work)?.column(0, &mut work)?;
             engine.marks = marked;
             engine.indexes = Cache::default();
+            engine.walks = Cache::default();
+            engine.models = Cache::default();
+            engine.reverses = engine
+                .catalog
+                .walks
+                .iter()
+                .map(|_| Arc::default())
+                .collect();
             engine.readings = Cache::default();
         }
         Ok(engine)
@@ -167,7 +175,11 @@ impl FactEngine {
     pub fn walk_lists(&self, walk: usize, work: &mut Work) -> Done<Arc<WalkLists>> {
         self.walks.get(work, &walk, |_, work| {
             let known = &self.catalog.walks[walk];
-            let id = |at: usize| self.catalog.predicates[at].id.unwrap_or(u32::MAX);
+            let id = |at: usize| {
+                self.catalog.predicates[at]
+                    .id
+                    .expect("the catalog refuses walks over predicates the document lacks")
+            };
             let sorts = match known.from {
                 VSort::Group => WalkSorts {
                     nodes: self.space.dependencies,

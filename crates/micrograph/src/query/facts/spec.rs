@@ -201,7 +201,14 @@ impl FactSpec {
         for column in &written.columns {
             let names: Vec<&str> = match column {
                 Value::String(one) => vec![one],
-                Value::Array(union) => union.iter().filter_map(Value::as_str).collect(),
+                Value::Array(union) => match union.iter().map(Value::as_str).collect() {
+                    Some(names) => names,
+                    None => {
+                        return refused(format!(
+                            "Predicate {name} has a union of other than sorts"
+                        ));
+                    }
+                },
                 Value::Object(_) => {
                     columns.push(Column::Value);
                     continue;

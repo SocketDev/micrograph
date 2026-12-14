@@ -156,7 +156,8 @@ impl WalkLists {
                 }
                 work.steps(relation.len())?;
                 for &node in relation.column(0) {
-                    let Some(position) = Self::position_of(nodes, sources, source_base, node)
+                    let Some(position) =
+                        Self::position_of(nodes, sources, source_base, node, !stated_roots)
                     else {
                         continue;
                     };
@@ -182,10 +183,19 @@ impl WalkLists {
         })
     }
 
-    // A node term of a flag: a node of `N` below `nodes`, else a source of a node sort.
-    fn position_of(nodes: u32, sources: u32, source_base: u32, node: u32) -> Option<u32> {
+    // A node term of a flag: a node of `N` below `nodes`, else a source where sources are nodes.
+    fn position_of(
+        nodes: u32,
+        sources: u32,
+        source_base: u32,
+        node: u32,
+        node_sources: bool,
+    ) -> Option<u32> {
         if node < nodes {
             return Some(node);
+        }
+        if !node_sources {
+            return None;
         }
         let local = node.checked_sub(source_base)?;
         (local < sources).then_some(nodes + local)

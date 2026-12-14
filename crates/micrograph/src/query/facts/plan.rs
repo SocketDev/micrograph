@@ -227,6 +227,28 @@ impl Catalog {
                 );
             }
             let at = |predicate: usize| by_name[&spec.predicates[predicate].name];
+            let roots_defined = matches!(from, VSort::Group);
+            let read = [(walk.roots, roots_defined), (walk.step, true)]
+                .into_iter()
+                .chain(walk.replace.map(|replace| (replace, true)));
+            for (predicate, define) in read {
+                let known = &predicates[at(predicate)];
+                if known.id.is_none() || known.define != define {
+                    return query_error(
+                        Rule::Spec,
+                        format!(
+                            "Walk {} reads {}, which the document does not state {}",
+                            walk.name,
+                            known.name,
+                            if define {
+                                "as identifying"
+                            } else {
+                                "per graph"
+                            }
+                        ),
+                    );
+                }
+            }
             let flags = [(walk.unresolved, false), (walk.incomplete, true)]
                 .into_iter()
                 .filter_map(|(flag, incomplete)| flag.map(|flag| (at(flag), incomplete)))
@@ -1011,6 +1033,9 @@ impl Compiler<'_> {
                     VSort::Value(_) | VSort::Word
                 ) {
                     return sort_error("countBy's key is a value or a word".into());
+                }
+                if by.is_some() && matches!(plan.vars[plan.select[at]].sort, VSort::Word) {
+                    return sort_error("countBy's by names members of a value, not a word".into());
                 }
                 let by = by.clone().unwrap_or_default();
                 for _ in &by {

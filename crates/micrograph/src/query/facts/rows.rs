@@ -113,7 +113,7 @@ impl Rows {
     }
 }
 
-/// Sorts flat rows of `width` and drops repeats.
+/// Sorts flat rows of `width` and drops repeats; `held` holds `data`'s capacity.
 pub fn sort_rows(
     width: usize,
     data: &mut Vec<u32>,
@@ -129,6 +129,7 @@ pub fn sort_rows(
         return Ok(());
     }
     work.steps(count * (usize::BITS - count.leading_zeros()) as usize)?;
+    let replaced = data.capacity() * size_of::<u32>();
     held.add(count * size_of::<u32>() + data.len() * size_of::<u32>())?;
     let mut order: Vec<u32> = (0..count as u32).collect();
     let row = |at: u32| &data[at as usize * width..(at as usize + 1) * width];
@@ -143,7 +144,7 @@ pub fn sort_rows(
     }
     drop(order);
     *data = sorted;
-    held.release(count * size_of::<u32>() + data.capacity().saturating_sub(data.len()) * 4);
+    held.release(count * size_of::<u32>() + replaced);
     Ok(())
 }
 
