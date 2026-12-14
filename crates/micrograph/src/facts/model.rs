@@ -10,10 +10,10 @@ use crate::facts::predicates::GROUP;
 use crate::facts::value::Values;
 use crate::memory::Share;
 use crate::overlay::types::{ValueType, same_type};
-use crate::util::bytes::HeapBytes;
+use crate::util::bytes::{HeapBytes, shared_bytes};
 use crate::util::js::compare_code_units;
 use crate::util::seeded::HashMap;
-use crate::work::{Done, Work, error};
+use crate::work::{Done, Ticket, Work, error};
 
 pub type WordId = u32;
 /// Dependencies are `0..D`, groups `D..D + G`, in every dependency and group column; a
@@ -160,7 +160,16 @@ impl HeapBytes for Words {
 
 impl HeapBytes for Predicate {
     fn heap_bytes(&self) -> usize {
-        self.name.heap_bytes() + self.columns.len() * size_of::<Sort>()
+        self.name.heap_bytes()
+            + self.columns.len() * size_of::<Sort>()
+            + self
+                .columns
+                .iter()
+                .map(|sort| match sort {
+                    Sort::Value(value_type) => shared_bytes(value_type),
+                    _ => 0,
+                })
+                .sum::<usize>()
     }
 }
 
@@ -636,43 +645,88 @@ impl Rows for Tuples<'_> {
     }
 }
 
-/// Expands covered facts, keeping what it learns across relations.
+/// Expands covered facts, keeping what it learns across relations; it builds what expanding
+/// needs once a relation is covered.
 pub struct Expander<'d> {
-    contexts: Contexts<'d>,
+    define: &'d [Table],
+    dependencies: u32,
+    indexed: bool,
+    contexts: Option<Contexts<'d>>,
 }
 
 impl Expander<'_> {
     /// Calls `fact` with each of `relation`'s facts, covered ones expanded.
     pub fn each_fact(&mut self, relation: Relation<'_>, mut fact: impl FnMut(&[u32])) {
+        let expanded = self.expand(
+            relation,
+            |tuple| {
+                fact(tuple);
+                Ok(())
+            },
+            |_| Ok(()),
+        );
+        debug_assert!(expanded.is_ok(), "nothing refuses");
+    }
+
+    /// As `each_fact` until `fact` fails, what the expander holds counted by `held` before
+    /// each covered fact is expanded.
+    pub fn try_each_fact(
+        &mut self,
+        relation: Relation<'_>,
+        fact: impl FnMut(&[u32]) -> Done<()>,
+        held: &mut Ticket,
+    ) -> Done<()> {
+        self.expand(relation, fact, |bytes| held.resize(bytes))
+    }
+
+    fn expand(
+        &mut self,
+        relation: Relation<'_>,
+        mut fact: impl FnMut(&[u32]) -> Done<()>,
+        mut held: impl FnMut(usize) -> Done<()>,
+    ) -> Done<()> {
         let stated = relation.stated;
         let mut tuple = vec![0; stated.width()];
         for row in 0..stated.len {
             for (number, at) in tuple.iter_mut().zip(stated.tuple(row)) {
                 *number = at;
             }
-            fact(&tuple);
+            fact(&tuple)?;
         }
         let Some(cover) = relation.covered else {
-            return;
+            return Ok(());
         };
-        self.contexts.next_graph();
+        if self.contexts.is_none() {
+            held(Contexts::bytes_of(self.dependencies, self.indexed))?;
+        }
+        let contexts = self.contexts.get_or_insert_with(|| match self.indexed {
+            true => Contexts::indexed(self.define, self.dependencies),
+            false => Contexts::new(self.define, self.dependencies),
+        });
+        contexts.next_graph();
         let omitted = cover.omitted;
         let mut full = tuple.clone();
         for row in 0..cover.tuples.len {
+            held(contexts.heap_bytes())?;
             for (column, number) in cover.tuples.tuple(row).enumerate() {
                 full[column + usize::from(column >= omitted)] = number;
             }
-            self.contexts.each(
+            let mut failed = Ok(());
+            contexts.each(
                 cover.universe,
                 relation.groups.as_ref().map(|groups| groups as &dyn Rows),
                 &full,
                 |value| {
-                    tuple.copy_from_slice(&full);
-                    tuple[omitted] = value;
-                    fact(&tuple);
+                    if failed.is_ok() {
+                        tuple.copy_from_slice(&full);
+                        tuple[omitted] = value;
+                        failed = fact(&tuple);
+                    }
                 },
             );
+            failed?;
         }
+        held(contexts.heap_bytes())
     }
 
     /// `relation` with every fact stated, sorted.
@@ -746,7 +800,9 @@ impl Document {
             .iter()
             .any(|&predicate| self.stated_in_graphs(predicate))
         {
-            crate::facts::compose::without(self, unwritten, work)?.write(out, work)
+            let written = crate::facts::compose::without(self, unwritten, work)?;
+            let _written = work.take(written.heap_bytes())?;
+            written.write(out, work)
         } else {
             self.write(out, work)
         }
@@ -784,7 +840,10 @@ impl Document {
     /// Calls `fact` with each of `relation`'s facts, covered ones expanded.
     pub fn each_fact(&self, relation: Relation<'_>, fact: impl FnMut(&[u32])) {
         Expander {
-            contexts: Contexts::new(&self.define, self.dependencies),
+            define: &self.define,
+            dependencies: self.dependencies,
+            indexed: false,
+            contexts: None,
         }
         .each_fact(relation, fact);
     }
@@ -792,7 +851,10 @@ impl Document {
     /// For expanding many relations of this document.
     pub fn expander(&self) -> Expander<'_> {
         Expander {
-            contexts: Contexts::indexed(&self.define, self.dependencies),
+            define: &self.define,
+            dependencies: self.dependencies,
+            indexed: true,
+            contexts: None,
         }
     }
 

@@ -768,6 +768,16 @@ fn matches_edge_shapes() {
 }
 
 #[test]
+fn refuses_to_number_values_past_its_memory() {
+    let document = Arc::new(example());
+    let limit = shared_bytes(&document);
+    let memory = Memory::new(limit as f64);
+    let built = FactEngine::drawing(document, FactSpec::micro_sbom(), None, memory.clone());
+    assert!(built.is_err());
+    assert!(memory.drawing().used <= limit);
+}
+
+#[test]
 fn draws_its_document_and_kept_entries_from_one_memory_and_frees_them() {
     let memory = Memory::new(f64::INFINITY);
     let engine = FactEngine::drawing(
@@ -2047,4 +2057,271 @@ fn answers_the_documented_examples() {
         let answer = ask_with(&engine, case["query"].clone(), &params, &free()).expect("an answer");
         assert_eq!(answer, case["answer"], "{}", case["query"]);
     }
+}
+
+#[test]
+fn writes_a_value_nested_deeper_than_the_stack() {
+    const DEPTH: usize = 1 << 14;
+    let mut work = unmetered();
+    let mut builder = Builder::new(&mut work);
+    let note = builder
+        .declare(
+            "note",
+            &[Sort::Dependency],
+            Some(&json!({"type": "json"})),
+            &[],
+        )
+        .expect("a predicate");
+    let dependency = builder.dependency().expect("a node");
+    let mut deep = json!(0);
+    for _ in 0..DEPTH {
+        deep = Json::Array(vec![deep]);
+    }
+    let mut graph = builder.graph();
+    graph
+        .state(note, &[Term::Node(dependency), Term::Value(&deep)])
+        .expect("a fact");
+    // Dropping it would recurse as deep.
+    std::mem::forget(deep);
+    let engine = engine_declaring(
+        builder.finish(&mut work).expect("a document"),
+        json!([["note", {"context": ["dependency"], "value": {"type": "json"}}]]),
+    );
+    let query = json!({
+        "op": "match",
+        "patterns": [fact("note", &[var("_"), var("?v")])],
+        "select": ["?v"],
+    });
+    let compiled = engine
+        .compile(&Query::parse(&query.to_string()).expect("a query"), LIMITS)
+        .expect("compiled");
+    let mut written = String::new();
+    let answer = engine
+        .run(&compiled, &Params::default(), &free(), &mut |chunk| {
+            if !chunk.end {
+                written.push_str(&chunk.json);
+            }
+        })
+        .expect("an answer");
+    assert!(answer.outcome.is_ok());
+    let value = format!("{}0{}", "[".repeat(DEPTH), "]".repeat(DEPTH));
+    assert!(written.contains(&value));
+}
+
+/// Packages each named by one of `count` dependencies, which depend on their next in runs of
+/// ten and on one far off; groups, each of one workspace's keys, on two of them directly.
+fn wide_document(count: usize, groups: usize) -> Document {
+    let mut work = unmetered();
+    let mut builder = Builder::new(&mut work);
+    let predicate = |builder: &Builder, name: &str| builder.predicate(name).expect("a predicate");
+    let (package, depends_on, direct, group) = (
+        predicate(&builder, "package"),
+        predicate(&builder, "dependsOn"),
+        predicate(&builder, "direct"),
+        predicate(&builder, "group"),
+    );
+    let nodes: Vec<BNode> = (0..count)
+        .map(|at| {
+            let node = builder.dependency().expect("a node");
+            let id = Term::Word(builder.word(&format!("pkg:npm/p{at}@1")).expect("a word"));
+            builder
+                .define(package, &[Term::Node(node), id])
+                .expect("a fact");
+            node
+        })
+        .collect();
+    for at in 0..count {
+        let mut to = vec![(at * 7919 + 13) % count];
+        if at % 10 != 9 && at + 1 < count {
+            to.push(at + 1);
+        }
+        for to in to {
+            builder
+                .define(depends_on, &[Term::Node(nodes[at]), Term::Node(nodes[to])])
+                .expect("a fact");
+        }
+    }
+    let grouped: Vec<BNode> = (0..groups)
+        .map(|at| {
+            let node = builder.group().expect("a node");
+            for to in [(at * 31) % count, (at * 17 + 5) % count] {
+                builder
+                    .define(direct, &[Term::Node(node), Term::Node(nodes[to])])
+                    .expect("a fact");
+            }
+            node
+        })
+        .collect();
+    let keys: Vec<Term> = (0..groups)
+        .map(|at| Term::Word(builder.word(&format!("k{at}")).expect("a word")))
+        .collect();
+    let mut graph = builder.graph();
+    let workspace = graph.workspace();
+    for (key, &node) in keys.iter().zip(&grouped) {
+        graph
+            .state(group, &[Term::Workspace(workspace), *key, Term::Node(node)])
+            .expect("a fact");
+    }
+    builder.finish(&mut work).expect("a document")
+}
+
+/// A run's `held`, and the most it allocated at once, which `held` must have counted.
+fn allocated_beyond_held(engine: &FactEngine, query: &Json) -> (f64, usize) {
+    let compiled = engine
+        .compile(&Query::parse(&query.to_string()).expect("a query"), LIMITS)
+        .expect("compiled");
+    let (answer, peak) = crate::util::bytes::tests::peak_allocated(|| {
+        engine
+            .run(&compiled, &Params::default(), &free(), &mut |_| {})
+            .expect("an answer")
+    });
+    assert!(answer.outcome.is_ok(), "{query}");
+    (answer.stats.held, peak)
+}
+
+#[test]
+fn counts_what_domain_operators_hold() {
+    let engine = engine_of(wide_document(1 << 14, 1 << 10));
+    let every = json!({"op": "match", "patterns": [fact("package", &[var("_"), var("?x")])], "select": ["?x"]});
+    for query in [
+        json!({"op": "dependents", "packages": every}),
+        json!({"op": "dependencies", "packages": every}),
+        json!({"op": "introducedBy", "packages": every}),
+        json!({"op": "introducedBy", "packages": every, "byPackage": true}),
+        json!({"op": "why", "packages": every, "k": 1, "total": false, "bySource": false}),
+        json!({"op": "dropped", "packages": every, "bySource": false}),
+    ] {
+        let (held, peak) = allocated_beyond_held(&engine, &query);
+        assert!(
+            peak as f64 <= held + f64::from(1 << 17),
+            "{query}: {peak} past {held}"
+        );
+    }
+}
+
+#[test]
+fn forgets_closures_past_a_bound() {
+    const HUBS: usize = 1000;
+    let mut work = unmetered();
+    let mut builder = Builder::new(&mut work);
+    let predicate = |builder: &Builder, name: &str| builder.predicate(name).expect("a predicate");
+    let (package, depends_on) = (
+        predicate(&builder, "package"),
+        predicate(&builder, "dependsOn"),
+    );
+    let nodes: Vec<BNode> = (0..HUBS << 10)
+        .map(|at| {
+            let node = builder.dependency().expect("a node");
+            let id = Term::Word(
+                builder
+                    .word(&format!("pkg:npm/n{at:08}@1"))
+                    .expect("a word"),
+            );
+            builder
+                .define(package, &[Term::Node(node), id])
+                .expect("a fact");
+            node
+        })
+        .collect();
+    // Hubs a chunk of terms apart, so each closure keeps a chunk per hub it reaches.
+    let hubs: Vec<BNode> = nodes.iter().step_by(1 << 10).copied().collect();
+    for pair in hubs.windows(2) {
+        builder
+            .define(depends_on, &[Term::Node(pair[0]), Term::Node(pair[1])])
+            .expect("a fact");
+    }
+    let engine = engine_of(builder.finish(&mut work).expect("a document"));
+    let cyclic = json!({
+        "op": "match",
+        "patterns": [{"closure": "dependsOn", "from": "?a", "to": "?a"}],
+        "select": ["?a"],
+    });
+    let (held, _) = allocated_beyond_held(&engine, &cyclic);
+    assert!(held < 96e6, "{held}");
+}
+
+fn items_of(json: &str, into: &mut Vec<Json>) {
+    let chunk: Json = serde_json::from_str(json).expect("a chunk's JSON");
+    match chunk["chunk"].as_str() {
+        Some("items") => into.extend(chunk["value"]["items"].as_array().expect("items").clone()),
+        _ => assert_eq!(chunk["status"], "ok", "{json}"),
+    }
+}
+
+#[test]
+fn answers_runs_in_flight_together_as_each_alone() {
+    let engine = engine_of(wide_document(1 << 9, 1 << 5));
+    let every = json!({"op": "match", "patterns": [fact("package", &[var("_"), var("?x")])], "select": ["?x"]});
+    let compiled: Vec<_> = [
+        json!({"op": "dependents", "packages": every}),
+        json!({"op": "introducedBy", "packages": every, "byPackage": true}),
+        json!({"op": "why", "packages": every, "k": 2, "total": true, "bySource": true}),
+        json!({"op": "match", "patterns": [{"walk": "group", "source": "?g", "node": "?d"}, fact("package", &[var("?d"), var("?x")])], "select": ["?g", "?x"]}),
+        json!({"op": "match", "patterns": [{"closure": "dependsOn", "from": "?a", "to": "?b"}], "select": ["?a", "?b"]}),
+    ]
+    .iter()
+    .map(|query| {
+        let query = Query::parse(&query.to_string()).expect("a query");
+        engine.compile(&query, LIMITS).expect("compiled")
+    })
+    .collect();
+    let alone: Vec<Vec<Json>> = compiled
+        .iter()
+        .map(|compiled| {
+            let mut items = Vec::new();
+            engine
+                .run(compiled, &Params::default(), &free(), &mut |chunk| {
+                    items_of(&chunk.json, &mut items)
+                })
+                .expect("an answer");
+            items
+        })
+        .collect();
+    // Every entry no run uses goes as soon as it may, so runs in flight build, share and
+    // lose them between each other's chunks.
+    engine.ledger().set_limit(0.0);
+    let mut cursors: Vec<_> = compiled
+        .iter()
+        .map(|compiled| {
+            engine
+                .start(compiled, &Params::default(), &free())
+                .expect("a cursor")
+        })
+        .collect();
+    let mut together = vec![Vec::new(); cursors.len()];
+    let mut open: Vec<usize> = (0..cursors.len()).collect();
+    while !open.is_empty() {
+        open.retain(|&at| {
+            let chunk = cursors[at].next(&engine, 1, usize::MAX).expect("a chunk");
+            items_of(&chunk.json, &mut together[at]);
+            !chunk.end
+        });
+    }
+    assert_eq!(together, alone);
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..4)
+            .map(|first| {
+                let (engine, compiled) = (&engine, &compiled);
+                scope.spawn(move || {
+                    (0..compiled.len())
+                        .map(|at| (first + at) % compiled.len())
+                        .map(|at| {
+                            let mut items = Vec::new();
+                            engine
+                                .run(&compiled[at], &Params::default(), &free(), &mut |chunk| {
+                                    items_of(&chunk.json, &mut items)
+                                })
+                                .expect("an answer");
+                            (at, items)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        for thread in threads {
+            for (at, items) in thread.join().expect("a thread") {
+                assert_eq!(items, alone[at]);
+            }
+        }
+    });
 }

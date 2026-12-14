@@ -204,6 +204,32 @@ describe('typed fact queries', () => {
     engine.close()
   })
 
+  it('answer runs in flight together as each answers alone', async () => {
+    const engine = await factEngine(await reactor())
+    const runs = EXAMPLES.flatMap((query) => (query instanceof FactParamQuery ? [] : [query]))
+    const alone = []
+    for (const query of runs) {
+      alone.push(items(await engine.run(query)))
+    }
+    const streams = runs.map((query) => engine.stream(query, { maxChunkBytes: 1 })[Symbol.asyncIterator]())
+    const together: unknown[][] = runs.map(() => [])
+    const open = new Set(streams.keys())
+    while (open.size > 0) {
+      const pulled = await Promise.all([...open].map(async (at) => [at, await streams[at]?.next()] as const))
+      for (const [at, next] of pulled) {
+        if (next === undefined || next.done === true) {
+          open.delete(at)
+        } else if (next.value.chunk === 'items') {
+          together[at]?.push(...next.value.value.items)
+        } else {
+          expect(next.value.status).toBe('ok')
+        }
+      }
+    }
+    expect(together).toEqual(alone)
+    engine.close()
+  })
+
   it('type rows by their variables', async () => {
     const engine = await factEngine(await reactor())
     const answer = await engine.run(

@@ -9,6 +9,8 @@ use crate::facts::predicates::{
     PACKAGE, REPLACED, ROOT, TOOL, UNREACHED, UNRESOLVED,
 };
 use crate::facts::{Document, PredicateId, Values};
+use crate::memory::Memory;
+use crate::util::bytes::{HeapBytes, shared_bytes};
 use crate::work::{Done, Fail};
 use crate::writer::{Shape, Statements, Tag, WorkspaceInput, Writer};
 
@@ -120,7 +122,7 @@ fn of_group(group: u32, entry: u32) -> [u32; 3] {
 }
 
 fn declare(declarations: serde_json::Value) -> Done<(Writer, Vec<PredicateId>)> {
-    Writer::new(&declarations.to_string())
+    Writer::new(&declarations.to_string(), Memory::new(f64::INFINITY))
 }
 
 fn xy() -> [String; 2] {
@@ -425,7 +427,9 @@ fn an_unwritten_predicate_is_held_and_left_out_of_the_text() {
         text
     };
     assert_eq!(text(&built), bytes(&hidden(false).document));
-    let composed = crate::writer::compose_documents(&[&built, &hidden(false)]).unwrap();
+    let composed =
+        crate::writer::compose_documents(&[&built, &hidden(false)], Memory::new(f64::INFINITY))
+            .unwrap();
     assert_eq!(text(&composed), bytes(&hidden(false).document));
 }
 
@@ -873,11 +877,17 @@ fn declarations_that_are_no_i_json_are_refused() {
         "[[\"x\u{FDD0}\",{\"context\":[\"word\"]}]]",
         r#"[["x",{"context":["word"],"context":["word","word"]}]]"#,
     ] {
-        let Err(Fail::Text(_)) = Writer::new(text) else {
+        let Err(Fail::Text(_)) = Writer::new(text, Memory::new(f64::INFINITY)) else {
             panic!("{text}");
         };
     }
-    assert!(Writer::new(r#"[["x",{"context":["word"]}]]"#).is_ok());
+    assert!(
+        Writer::new(
+            r#"[["x",{"context":["word"]}]]"#,
+            Memory::new(f64::INFINITY)
+        )
+        .is_ok()
+    );
 }
 
 fn round_trip(value: &str) -> Done<String> {
@@ -1011,5 +1021,80 @@ fn a_producer_is_numbered_while_a_write_holds_the_builder() {
     assert_eq!(
         facts(&document, Some(1), ids[2]),
         set(&["alpha@1.0.0 \"npm\""])
+    );
+}
+
+#[test]
+fn the_builder_and_its_documents_draw_from_their_memory_while_held() {
+    let memory = Memory::new(f64::INFINITY);
+    let declarations = json!([
+        ["test.registry", {"context": ["word"], "value": {"type": "string"}}],
+    ])
+    .to_string();
+    let (writer, _) = Writer::new(&declarations, memory.clone()).unwrap();
+    let declared = memory.drawing().used;
+    assert!(declared > 0);
+    let producer = writer.producer(&["example-tool".into()], &[], &[]).unwrap();
+    let mut input = Input::default();
+    let alpha = input.dependency("alpha@1.0.0");
+    let app = input.member("app");
+    input.group(app, "main", &[alpha]);
+    writer.commit(producer, input.0).unwrap();
+    assert!(memory.drawing().used > declared);
+    let built = writer.finish().unwrap();
+    let held = memory.drawing().used;
+    assert!(held > 0);
+    let mut text = Vec::new();
+    built.write(&mut text).unwrap();
+    assert_eq!(memory.drawing().used, held);
+    drop(built);
+    assert_eq!(memory.drawing().used, 0);
+    let read = crate::writer::read_document(&text, memory.clone()).unwrap();
+    assert!(memory.drawing().used > 0);
+    let composed = crate::writer::compose_documents(&[&read, &read], memory.clone()).unwrap();
+    drop((read, composed));
+    assert_eq!(memory.drawing().used, 0);
+    let short = Memory::new(64.0);
+    let Err(Fail::Budget { .. }) = crate::writer::read_document(&text, short.clone()) else {
+        panic!("a read past the limit is refused");
+    };
+    assert!(Writer::new(&declarations, short).is_err());
+    let (writer, _) = Writer::new(&declarations, memory.clone()).unwrap();
+    memory.set_limit(memory.drawing().used as f64);
+    let Err(Fail::Budget { .. }) = writer.finish() else {
+        panic!("a document past the limit is refused");
+    };
+    assert_eq!(memory.drawing().used, 0);
+}
+
+#[test]
+fn declared_types_producers_and_unwritten_predicates_draw_too() {
+    let memory = Memory::new(f64::INFINITY);
+    let declared = |values: Vec<String>| {
+        let declarations = json!([
+            ["test.tier", {"context": ["word"], "value": {"type": "enum", "values": values}, "written": false}],
+        ])
+        .to_string();
+        let (writer, _) = Writer::new(&declarations, memory.clone()).unwrap();
+        (writer, memory.drawing().used)
+    };
+    let (_, few) = declared(vec!["a".into()]);
+    let (writer, many) = declared((0..1000).map(|at| format!("tier-{at}")).collect());
+    assert!(many > few + 1000 * "tier-0".len(), "{few} {many}");
+    let before = memory.drawing().used;
+    let producer = writer.producer(&["t".repeat(4096)], &[], &[]).unwrap();
+    assert!(memory.drawing().used >= before + 4096);
+    memory.set_limit(memory.drawing().used as f64);
+    let Err(Fail::Budget { .. }) = writer.producer(&["example-tool".into()], &[], &[]) else {
+        panic!("a producer past the limit is refused");
+    };
+    memory.set_limit(f64::INFINITY);
+    writer.state(producer, &[], &Statements::default()).unwrap();
+    let built = writer.finish().unwrap();
+    let unwritten = built.unwritten.heap_bytes();
+    assert!(unwritten > 1000 * "tier-0".len());
+    assert_eq!(
+        memory.drawing().used,
+        shared_bytes(&built.document) + unwritten
     );
 }

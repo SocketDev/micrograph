@@ -1,4 +1,5 @@
 use crate::facts::{Document, Graph, PredicateId, Relation, Tuples};
+use crate::work::{Done, Ticket};
 
 /// A relation's facts as the engine reads them: the one place that reaches the document's
 /// columns, so their layout can change here alone.
@@ -46,16 +47,19 @@ impl<'d> Facts<'d> {
     }
 }
 
-/// Calls `fact` with each fact of each relation, a covered one once per term it stands for.
+/// Calls `fact` with each fact of each relation, a covered one once per term it stands for,
+/// until `fact` fails; what expanding holds counted by `held`.
 pub fn each_fact<'d>(
     document: &'d Document,
     relations: &[(usize, Facts<'d>)],
-    mut fact: impl FnMut(usize, &[u32]),
-) {
+    held: &mut Ticket,
+    mut fact: impl FnMut(usize, &[u32]) -> Done<()>,
+) -> Done<()> {
     let mut expander = document.expander();
     for &(graph, facts) in relations {
-        expander.each_fact(facts.relation, |tuple| fact(graph, tuple));
+        expander.try_each_fact(facts.relation, |tuple| fact(graph, tuple), held)?;
     }
+    Ok(())
 }
 
 impl<'d> Column<'d> {

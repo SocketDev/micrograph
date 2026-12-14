@@ -173,12 +173,9 @@ pub fn build(
     for (column, to) in narrow {
         targets[*column as usize] = Some(to);
     }
-    let mut failed = Ok(());
-    stored::each_fact(document, &relations, |graph, tuple| {
-        if failed.is_err() {
-            return;
-        }
-        failed = work.tick();
+    let mut expanding = work.ticket();
+    stored::each_fact(document, &relations, &mut expanding, |graph, tuple| {
+        work.tick()?;
         let term = |column: u32| {
             let sort = &known.columns[column as usize];
             let term = space.term(sort, graph, tuple[column as usize]);
@@ -188,7 +185,7 @@ pub fn build(
             }
         };
         if equal.iter().any(|&(x, y)| term(x) != term(y)) {
-            return;
+            return Ok(());
         }
         let start = data.len();
         for &column in layout {
@@ -200,12 +197,13 @@ pub fn build(
                 Some(term) => data.push(term),
                 None => {
                     data.truncate(start);
-                    return;
+                    return Ok(());
                 }
             }
         }
-    });
-    failed?;
+        Ok(())
+    })?;
+    drop(expanding);
     sort_rows(width, &mut data, &mut scratch, work)?;
     data.shrink_to_fit();
     held.add(data.heap_bytes())?;
