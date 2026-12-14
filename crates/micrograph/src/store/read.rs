@@ -1,9 +1,11 @@
+use std::cell::OnceCell;
 use std::sync::Arc;
 
 use super::{Numbering, Store};
 use crate::graph::layout::Layout;
-use crate::graph::nodes::{Alike, copy_rows, list_break, node_breaks};
+use crate::graph::nodes::{copy_rows, list_break, node_breaks, same_rows};
 use crate::graph::records::{Records, read_records};
+use crate::graph::shared::alike_ranks;
 use crate::graph::unknown::{Unknown, UnknownParts};
 use crate::graph::within::reached_within_breaks;
 use crate::spec::{NodeRule, Spec};
@@ -26,7 +28,7 @@ fn node_refused(spec: &Spec, layout: &Layout, node: i32, rule: &str, detail: &st
 pub(super) fn node_refusal(spec: &Spec, records: &Records, layout: &Layout) -> Option<Fail> {
     for node in 0..records.size as i32 {
         let first = |builder: bool| {
-            node_breaks(spec, records, node, Alike::Merge)
+            node_breaks(spec, records, node, None)
                 .find(|rule| rule.builder == builder)
                 .map(|rule| (rule.rule.clone(), rule.detail.clone()))
         };
@@ -48,8 +50,19 @@ fn merge_refusal(
     layout: &Layout,
 ) -> Result<Vec<(String, String)>, Fail> {
     let mut breaking: Vec<(String, String)> = Vec::new();
+    // The records are not yet merged, so only refinement tells alike ones.
+    let ranks = OnceCell::new();
+    let same = |x: i32, y: i32| {
+        same_rows(spec, records, x, y) || {
+            let ranks = ranks.get_or_init(|| {
+                let nodes: Vec<i32> = (0..records.size as i32).collect();
+                alike_ranks(spec, records, &nodes)
+            });
+            ranks[x as usize] == ranks[y as usize]
+        }
+    };
     for node in 0..records.size as i32 {
-        for broken in node_breaks(spec, records, node, Alike::Merge) {
+        for broken in node_breaks(spec, records, node, Some(&same)) {
             let NodeRule {
                 rule,
                 detail,

@@ -4,5 +4,6 @@ pub(crate) mod members;
 pub(crate) mod nodes;
 pub mod problems;
 pub mod records;
+pub(crate) mod shared;
 pub mod unknown;
 pub(crate) mod within;
