@@ -289,7 +289,7 @@ async function factsStage(meter: Meter, options: Options): Promise<void> {
     return
   }
   mkdirSync(options.out, { recursive: true })
-  await meter.phase('write', () => writtenPieces(document.pieces(), `${options.doc.replace(/\.json$/, '')}-facts.json`), writtenDetail)
+  await meter.phase('write', () => writtenPieces(document.pieces(), join(options.out, `stress-${options.size}-s${options.seed}-${options.values}-facts.json`)), writtenDetail)
 }
 
 type Written = { readonly bytes: number; readonly digest: string }
