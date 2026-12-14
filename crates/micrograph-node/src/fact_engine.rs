@@ -308,6 +308,7 @@ impl Task for FactStartTask {
         })?;
         let held = self.slot.cursor(engine, cursor);
         if self.slot.closed() {
+            held.release();
             return Err(closed("engine"));
         }
         if held.closed() {
@@ -318,6 +319,7 @@ impl Task for FactStartTask {
 
     fn resolve(&mut self, _: Env, held: Arc<Held>) -> napi::Result<NativeFactCursor> {
         if self.slot.closed() {
+            held.release();
             return Err(closed("engine"));
         }
         Ok(NativeFactCursor {
