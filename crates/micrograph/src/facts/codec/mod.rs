@@ -1,4 +1,5 @@
 mod columns;
+mod depth;
 mod layout;
 mod numbers;
 mod positions;
@@ -10,6 +11,7 @@ mod write;
 use crate::facts::model::Document;
 use crate::work::{Done, Work, error};
 
+pub(crate) use depth::fits;
 pub(crate) use layout::{column_json, identity};
 
 pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {

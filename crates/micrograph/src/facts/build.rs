@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::facts::codec::fits;
 use crate::facts::column::{BLOCK, Packed, Packer};
 use crate::facts::cover::{Contexts, Rows, Universe, cover, omitted};
 use crate::facts::model::{
@@ -444,19 +445,24 @@ impl Builder {
 
     fn typed(
         &self,
-        value_type: &ValueType,
+        value_type: &Type,
         value: ValueId,
         predicate: PredicateId,
         column: usize,
     ) -> Done<u32> {
-        if self.values.accepts(value_type, value) {
-            return Ok(value);
+        let name = &self.predicates[predicate as usize].name;
+        if !self.values.accepts(value_type, value) {
+            return error(format!(
+                "{name}'s column {column} does not take {}",
+                self.values.canonical(value)
+            ));
         }
-        error(format!(
-            "{}'s column {column} does not take {}",
-            self.predicates[predicate as usize].name,
-            self.values.canonical(value)
-        ))
+        if !fits(&self.values, value_type, value) {
+            return error(format!(
+                "{name}'s column {column} takes no value nesting past its depth (§8)"
+            ));
+        }
+        Ok(value)
     }
 
     pub(crate) fn named_type(&self, type_id: TypeId) -> Type {
@@ -513,6 +519,12 @@ impl Builder {
                         "{} does not take {}",
                         declared.name,
                         self.values.canonical(number)
+                    ));
+                }
+                Sort::Value(value_type) if !fits(&self.values, value_type, number) => {
+                    return error(format!(
+                        "{} takes no value nesting past its depth (§8)",
+                        declared.name
                     ));
                 }
                 _ => {}

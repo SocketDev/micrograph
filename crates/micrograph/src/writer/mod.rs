@@ -11,7 +11,7 @@ use std::time::Instant;
 use crate::cache::Ledger;
 use crate::facts::predicates::{DECLARED_AT, RUN, SOURCE, TOOL};
 use crate::facts::{
-    Builder, Document, Place, Predicate, PredicateId, Sort, Term, column_json, omitted,
+    Builder, Document, Place, Predicate, PredicateId, Sort, Term, column_json, fits, omitted,
 };
 use crate::memory::{Drawn, Memory};
 use crate::overlay::ordered::Json;
@@ -406,6 +406,9 @@ impl Writer {
                 if !values.values.accepts(value_type, value) {
                     let text = values.values.canonical(value);
                     return error(format!("{name} does not take {text}"));
+                }
+                if !fits(&values.values, value_type, value) {
+                    return error(format!("{name} takes no value nesting past its depth (§8)"));
                 }
                 next += 1;
             }
