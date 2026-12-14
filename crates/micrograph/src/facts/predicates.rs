@@ -1,6 +1,6 @@
 use std::sync::{Arc, LazyLock};
 
-use crate::facts::model::{Place, Predicate, PredicateId, Sort};
+use crate::facts::model::{Place, Predicate, PredicateId, Sort, Union};
 use crate::overlay::ordered::Json;
 use crate::overlay::types::{Type, TypeError, ValueType, fail, value_type};
 
@@ -103,7 +103,8 @@ fn predicate(name: &str, columns: Vec<Sort>, place: Place) -> Predicate {
 
 static BUILT_INS: LazyLock<Vec<Predicate>> = LazyLock::new(|| {
     use Place::{Define, Graph};
-    use Sort::{Dependency, Group, Node, Word, Workspace};
+    use Sort::{Dependency, Group, Word, Workspace};
+    let node = || Sort::Union(Union::NODE);
     let mut predicates = vec![
         predicate("package", vec![Dependency, Word], Define),
         predicate("module", vec![Dependency, Word], Define),
@@ -111,8 +112,8 @@ static BUILT_INS: LazyLock<Vec<Predicate>> = LazyLock::new(|| {
         predicate("name", vec![Group, Word], Define),
         predicate("direct", vec![Group, Dependency], Define),
         predicate("replaced", vec![Group, Dependency, Dependency], Define),
-        predicate("unresolved", vec![Node], Define),
-        predicate("incomplete", vec![Node], Define),
+        predicate("unresolved", vec![node()], Define),
+        predicate("incomplete", vec![node()], Define),
         predicate("tool", vec![Word], Graph),
         predicate("source", vec![Word], Graph),
         predicate("run", vec![Word], Graph),

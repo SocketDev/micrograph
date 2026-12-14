@@ -25,9 +25,8 @@ pub enum Sort {
     Word,
     Dependency,
     Group,
-    /// A dependency or a group.
-    Node,
     Workspace,
+    Union(Union),
     Value(Arc<ValueType>),
 }
 
@@ -35,9 +34,62 @@ impl Sort {
     pub fn same(&self, other: &Sort) -> bool {
         match (self, other) {
             (Sort::Value(x), Sort::Value(y)) => same_type(x, y),
+            (Sort::Union(x), Sort::Union(y)) => x == y,
             (Sort::Value(_), _) | (_, Sort::Value(_)) => false,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
+    }
+}
+
+/// Two or more term sorts. A term of the union is `n·k + j`: `n` its number
+/// in its own sort, `j` its sort's place among the union's `k` sorts in
+/// the order word, dependency, group, workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Union(u8);
+
+static TERM_SORTS: [Sort; 4] = [Sort::Word, Sort::Dependency, Sort::Group, Sort::Workspace];
+
+impl Union {
+    pub const NODE: Union = Union(0b0110);
+
+    pub fn of(sorts: &[Sort]) -> Option<Union> {
+        let mut mask = 0u8;
+        for sort in sorts {
+            let bit = 1 << TERM_SORTS.iter().position(|term| term.same(sort))?;
+            if mask & bit != 0 {
+                return None;
+            }
+            mask |= bit;
+        }
+        (mask.count_ones() >= 2).then_some(Union(mask))
+    }
+
+    pub fn sorts(self) -> impl Iterator<Item = &'static Sort> {
+        TERM_SORTS
+            .iter()
+            .enumerate()
+            .filter(move |(at, _)| self.0 & (1 << at) != 0)
+            .map(|(_, sort)| sort)
+    }
+
+    fn count(self) -> u128 {
+        u128::from(self.0.count_ones())
+    }
+
+    /// `number` of a term of `sort`, if the union holds it.
+    pub fn join(self, sort: &Sort, number: u128) -> Option<u128> {
+        let place = self.sorts().position(|known| known.same(sort))?;
+        number.checked_mul(self.count())?.checked_add(place as u128)
+    }
+
+    /// A term's sort and its number in that sort.
+    pub fn split(self, number: u128) -> (&'static Sort, u128) {
+        let place = (number % self.count()) as usize;
+        let sort = self
+            .sorts()
+            .nth(place)
+            .expect("a place among the union's sorts");
+        (sort, number / self.count())
     }
 }
 

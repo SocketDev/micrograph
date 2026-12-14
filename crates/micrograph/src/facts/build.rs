@@ -4,7 +4,7 @@ use crate::facts::column::{BLOCK, Packed, Packer};
 use crate::facts::cover::{Contexts, Rows, cover, omitted};
 use crate::facts::model::{
     Document, NodeId, Part, Place, Pooler, Predicate, PredicateId, Sort, Stored, Table, TypeId,
-    ValueId, Words,
+    Union, ValueId, Words,
 };
 use crate::facts::predicates::{
     DEPENDS_ON, DIRECT, GROUP, INCOMPLETE, MODULE, NAME, PACKAGE, REPLACED, UNRESOLVED, built_ins,
@@ -42,8 +42,8 @@ pub enum Term<'a> {
     Stored(&'a Document, ValueId),
 }
 
-/// Facts with provisional numbers: a word as made, a node column as
-/// dependency `2i` or group `2i + 1`, a dependency or group column as `i`.
+/// Facts with provisional numbers: a term as made, in a union column as
+/// `Union` places it.
 pub struct Builder {
     predicates: Vec<Predicate>,
     /// Named types, each a `ValueType::Named`.
@@ -55,6 +55,7 @@ pub struct Builder {
     values: Values,
     define: Vec<Vec<u32>>,
     graphs: Vec<Staged>,
+    row: Vec<u32>,
 }
 
 struct Staged {
@@ -148,6 +149,7 @@ impl Builder {
             groups: 0,
             values: Values::default(),
             graphs: Vec::new(),
+            row: Vec::new(),
         }
     }
 
@@ -291,9 +293,11 @@ impl Builder {
 
     /// An identifying fact: `dependsOn` facts may form cycles.
     pub fn define(&mut self, predicate: PredicateId, terms: &[Term]) -> Done<()> {
-        let mut row = Vec::with_capacity(terms.len());
+        let mut row = std::mem::take(&mut self.row);
+        row.clear();
         self.row(predicate, Place::Define, None, terms, &mut row)?;
         self.define[predicate as usize].extend_from_slice(&row);
+        self.row = row;
         Ok(())
     }
 
@@ -326,43 +330,58 @@ impl Builder {
                 terms.len()
             ));
         }
-        let columns = declared.columns.clone();
-        for (column, (sort, term)) in columns.iter().zip(terms).enumerate() {
-            let number = match (sort, term) {
-                (Sort::Word, Term::Word(BWord(word))) if *word < self.words.len() as u32 => *word,
-                (Sort::Dependency, Term::Node(BNode::Dependency(at)))
-                    if *at < self.dependencies =>
-                {
-                    *at
-                }
-                (Sort::Group, Term::Node(BNode::Group(at))) if *at < self.groups => *at,
-                (Sort::Node, Term::Node(BNode::Dependency(at))) if *at < self.dependencies => {
-                    2 * *at
-                }
-                (Sort::Node, Term::Node(BNode::Group(at))) if *at < self.groups => 2 * *at + 1,
-                (Sort::Workspace, Term::Workspace(at))
-                    if workspaces.is_some_and(|count| *at < count) =>
-                {
-                    *at
-                }
+        for (column, term) in terms.iter().enumerate() {
+            let sort = self.predicates[predicate as usize].columns[column].clone();
+            let number = match (&sort, term) {
                 (Sort::Value(value_type), Term::Value(json)) => {
                     let value = self.values.json(json);
-                    self.typed(value_type, value, predicate, column)?
+                    Some(self.typed(value_type, value, predicate, column)?)
                 }
                 (Sort::Value(value_type), Term::Stored(document, value)) => {
                     let value = self.values.copy(document.values(), *value);
-                    self.typed(value_type, value, predicate, column)?
+                    Some(self.typed(value_type, value, predicate, column)?)
                 }
-                _ => {
-                    return error(format!(
-                        "{}'s column {column} takes no such term",
-                        self.predicates[predicate as usize].name
-                    ));
+                (Sort::Union(union), term) => {
+                    let sort = match term {
+                        Term::Word(_) => Some(Sort::Word),
+                        Term::Node(BNode::Dependency(_)) => Some(Sort::Dependency),
+                        Term::Node(BNode::Group(_)) => Some(Sort::Group),
+                        Term::Workspace(_) => Some(Sort::Workspace),
+                        _ => None,
+                    };
+                    sort.and_then(|sort| {
+                        let number = self.term_number(&sort, term, workspaces)?;
+                        let number = union.join(&sort, u128::from(number))?;
+                        u32::try_from(number).ok()
+                    })
                 }
+                (sort, term) => self.term_number(sort, term, workspaces),
+            };
+            let Some(number) = number else {
+                return error(format!(
+                    "{}'s column {column} takes no such term",
+                    self.predicates[predicate as usize].name
+                ));
             };
             row.push(number);
         }
         Ok(())
+    }
+
+    fn term_number(&self, sort: &Sort, term: &Term, workspaces: Option<u32>) -> Option<u32> {
+        match (sort, term) {
+            (Sort::Word, Term::Word(BWord(word))) if *word < self.words.len() as u32 => Some(*word),
+            (Sort::Dependency, Term::Node(BNode::Dependency(at))) if *at < self.dependencies => {
+                Some(*at)
+            }
+            (Sort::Group, Term::Node(BNode::Group(at))) if *at < self.groups => Some(*at),
+            (Sort::Workspace, Term::Workspace(at))
+                if workspaces.is_some_and(|count| *at < count) =>
+            {
+                Some(*at)
+            }
+            _ => None,
+        }
     }
 
     fn typed(
@@ -417,16 +436,19 @@ impl Builder {
             return error(format!("{} does not take this fact", declared.name));
         }
         for (sort, &number) in declared.columns.iter().zip(row) {
+            let (sort, number) = match sort {
+                Sort::Union(union) => {
+                    let (sort, number) = union.split(u128::from(number));
+                    (sort, number as u32)
+                }
+                sort => (sort, number),
+            };
             match sort {
                 Sort::Word if number as usize >= self.words.len() => {
                     return error(format!("Word {number} is out of range"));
                 }
                 Sort::Dependency => self.dependencies = self.dependencies.max(number + 1),
                 Sort::Group => self.groups = self.groups.max(number + 1),
-                Sort::Node if number.is_multiple_of(2) => {
-                    self.dependencies = self.dependencies.max(number / 2 + 1)
-                }
-                Sort::Node => self.groups = self.groups.max(number / 2 + 1),
                 Sort::Workspace => {
                     let Some(graph) = graph else {
                         return error("A workspace in define");
@@ -639,14 +661,18 @@ impl Used {
             values: vec![false; sizes[3]],
         };
         let mut mark = |sort: &Sort, number: u32| {
-            let number = number as usize;
+            let (sort, number) = match sort {
+                Sort::Union(union) => {
+                    let (sort, number) = union.split(u128::from(number));
+                    (sort, number as usize)
+                }
+                sort => (sort, number as usize),
+            };
             match sort {
                 Sort::Word => used.words[number] = true,
                 Sort::Dependency => used.dependencies[number] = true,
                 Sort::Group => used.groups[number] = true,
-                Sort::Node if number.is_multiple_of(2) => used.dependencies[number / 2] = true,
-                Sort::Node => used.groups[number / 2] = true,
-                Sort::Workspace => {}
+                Sort::Workspace | Sort::Union(_) => {}
                 Sort::Value(_) => used.values[number] = true,
             }
         };
@@ -717,12 +743,12 @@ fn rows(
     define[predicate as usize].chunks_exact(width)
 }
 
-fn open_lists(
-    define: &[Vec<u32>],
-    node: impl Fn(u32) -> Option<usize>,
-    count: usize,
-) -> Vec<(bool, bool)> {
+fn open_lists(define: &[Vec<u32>], sort: &Sort, count: usize) -> Vec<(bool, bool)> {
     let mut flags = vec![(false, false); count];
+    let node = |number: u32| {
+        let (of, at) = Union::NODE.split(u128::from(number));
+        of.same(sort).then_some(at as usize)
+    };
     for row in rows(define, UNRESOLVED, 1) {
         if let Some(at) = node(row[0]) {
             flags[at].0 = true;
@@ -750,11 +776,7 @@ fn rank_dependencies(count: u32, define: &[Vec<u32>], word_order: &[u32]) -> Vec
     };
     let packages = Grouped::of(count, words(PACKAGE), true);
     let modules = Grouped::of(count, words(MODULE), true);
-    let flags = open_lists(
-        define,
-        |node| (node % 2 == 0).then_some(node as usize / 2),
-        count,
-    );
+    let flags = open_lists(define, &Sort::Dependency, count);
     let key = |node: usize| (packages.items(node), modules.items(node), flags[node]);
     let mut sorted: Vec<u32> = (0..count as u32).collect();
     sorted.sort_unstable_by(|&x, &y| key(x as usize).cmp(&key(y as usize)));
@@ -851,11 +873,7 @@ fn rank_groups(
     for row in rows(define, REPLACED, 3) {
         replaced[row[0] as usize].push((dependency[row[1] as usize], dependency[row[2] as usize]));
     }
-    let flags = open_lists(
-        define,
-        |node| (node % 2 == 1).then_some(node as usize / 2),
-        count,
-    );
+    let flags = open_lists(define, &Sort::Group, count);
     let keys: Vec<_> = names
         .into_iter()
         .zip(direct)
@@ -895,15 +913,32 @@ impl Numbers<'_> {
         for row in rows.chunks_exact_mut(width) {
             for (number, sort) in row.iter_mut().zip(columns) {
                 *number = match sort {
-                    Sort::Word => self.words[*number as usize],
-                    Sort::Dependency => self.dependencies[*number as usize],
                     Sort::Group => self.group_base + self.groups[*number as usize],
-                    Sort::Node if *number % 2 == 0 => self.dependencies[*number as usize / 2],
-                    Sort::Node => self.group_base + self.groups[*number as usize / 2],
-                    Sort::Workspace => workspaces.map_or(*number, |order| order[*number as usize]),
-                    Sort::Value(_) => self.values[*number as usize],
+                    Sort::Union(union) => {
+                        let (sort, at) = union.split(u128::from(*number));
+                        let at = match sort {
+                            Sort::Group => self.groups[at as usize],
+                            sort => self.plain(sort, at as u32, workspaces),
+                        };
+                        let joined = union
+                            .join(sort, u128::from(at))
+                            .expect("a sort of the union");
+                        u32::try_from(joined).expect("a renumbered term no larger than as stated")
+                    }
+                    sort => self.plain(sort, *number, workspaces),
                 };
             }
+        }
+    }
+
+    fn plain(&self, sort: &Sort, number: u32, workspaces: Option<&[u32]>) -> u32 {
+        match sort {
+            Sort::Word => self.words[number as usize],
+            Sort::Dependency => self.dependencies[number as usize],
+            Sort::Group => self.group_base + self.groups[number as usize],
+            Sort::Workspace => workspaces.map_or(number, |order| order[number as usize]),
+            Sort::Union(_) => unreachable!("a union of term sorts"),
+            Sort::Value(_) => self.values[number as usize],
         }
     }
 
@@ -1003,40 +1038,51 @@ fn workspace_order(
     ranks: &[u32],
     facts: &[(PredicateId, Vec<u32>)],
 ) -> (Vec<Option<u32>>, u32) {
-    let mut keys: Vec<Vec<(u32, Vec<u32>)>> = vec![Vec::new(); count as usize];
+    let mut arena: Vec<u32> = Vec::new();
+    let mut entries: Vec<(u32, u32, u32)> = Vec::new();
     for (predicate, rows) in facts {
         let columns = &predicates[*predicate as usize].columns;
+        let named: Vec<usize> = columns
+            .iter()
+            .enumerate()
+            .filter(|(_, sort)| matches!(sort, Sort::Workspace))
+            .map(|(at, _)| at)
+            .collect();
+        if named.is_empty() {
+            continue;
+        }
         for row in rows.chunks_exact(columns.len()) {
-            let named: Vec<usize> = columns
-                .iter()
-                .enumerate()
-                .filter(|(_, sort)| matches!(sort, Sort::Workspace))
-                .map(|(at, _)| at)
-                .collect();
+            let start = arena.len() as u32;
+            arena.push(ranks[*predicate as usize]);
+            arena.extend(row.iter().enumerate().map(|(column, &number)| {
+                if named.contains(&column) {
+                    u32::MAX
+                } else {
+                    number
+                }
+            }));
+            let end = arena.len() as u32;
             for &at in &named {
-                let rest = row
-                    .iter()
-                    .enumerate()
-                    .map(|(column, &number)| {
-                        if named.contains(&column) {
-                            u32::MAX
-                        } else {
-                            number
-                        }
-                    })
-                    .collect();
-                keys[row[at] as usize].push((ranks[*predicate as usize], rest));
+                entries.push((row[at], start, end));
             }
         }
     }
-    for key in &mut keys {
-        key.sort_unstable();
-        key.dedup();
+    let key = |&(_, start, end): &(u32, u32, u32)| &arena[start as usize..end as usize];
+    entries.sort_unstable_by(|x, y| x.0.cmp(&y.0).then_with(|| key(x).cmp(key(y))));
+    entries.dedup_by(|x, y| x.0 == y.0 && key(x) == key(y));
+    let mut named = vec![0..0; count as usize];
+    let mut at = 0;
+    while at < entries.len() {
+        let workspace = entries[at].0;
+        let end = at + entries[at..].partition_point(|entry| entry.0 == workspace);
+        named[workspace as usize] = at..end;
+        at = end;
     }
+    let keys = |workspace: u32| entries[named[workspace as usize].clone()].iter().map(key);
     let mut sorted: Vec<u32> = (0..count)
-        .filter(|&workspace| !keys[workspace as usize].is_empty())
+        .filter(|&workspace| !named[workspace as usize].is_empty())
         .collect();
-    sorted.sort_by(|&x, &y| keys[x as usize].cmp(&keys[y as usize]));
+    sorted.sort_by(|&x, &y| keys(x).cmp(keys(y)));
     let mut order = vec![None; count as usize];
     for (new, &old) in sorted.iter().enumerate() {
         order[old as usize] = Some(new as u32);
@@ -1058,7 +1104,8 @@ impl GraphBuilder<'_> {
     /// Checks sorts and value types; a second value is a second fact.
     pub fn state(&mut self, predicate: PredicateId, terms: &[Term]) -> Done<()> {
         let workspaces = self.builder.graphs[self.at as usize].workspaces;
-        let mut row = Vec::with_capacity(terms.len());
+        let mut row = std::mem::take(&mut self.builder.row);
+        row.clear();
         self.builder
             .row(predicate, Place::Graph, Some(workspaces), terms, &mut row)?;
         self.builder.graphs[self.at as usize]
@@ -1066,6 +1113,7 @@ impl GraphBuilder<'_> {
             .entry(predicate)
             .or_default()
             .push(&row);
+        self.builder.row = row;
         Ok(())
     }
 }

@@ -143,23 +143,25 @@ impl Writing<'_> {
             ValueType::Object {
                 properties, needed, ..
             } => {
+                let mut present: Vec<Vec<Nat>> = vec![Vec::new(); properties.len()];
+                let mut held: Vec<Vec<ValueId>> = vec![Vec::new(); properties.len()];
+                for (item, &value) in values.iter().enumerate() {
+                    let Value::Object(object) = self.values.get(value) else {
+                        unreachable!("an object's value");
+                    };
+                    for (member, id) in object.ids() {
+                        if let Some(at) = properties.iter().position(|(name, _)| name == member) {
+                            present[at].push(item as Nat);
+                            held[at].push(id);
+                        }
+                    }
+                }
                 let mut counts = false;
                 out.push('{');
                 let mut first = true;
-                for (at, (name, property)) in properties.iter().enumerate() {
-                    let mut present = Vec::new();
-                    let mut held = Vec::new();
-                    for (item, &value) in values.iter().enumerate() {
-                        let Value::Object(object) = self.values.get(value) else {
-                            unreachable!("an object's value");
-                        };
-                        if let Some(member) =
-                            object.ids().find(|(member, _)| *member == name.as_str())
-                        {
-                            present.push(item as Nat);
-                            held.push(member.1);
-                        }
-                    }
+                for (at, ((name, property), (present, held))) in
+                    properties.iter().zip(present.iter().zip(&held)).enumerate()
+                {
                     if present.is_empty() {
                         continue;
                     }
@@ -171,17 +173,17 @@ impl Writing<'_> {
                     out.push(':');
                     let every = present.len() == values.len();
                     if needed[at] {
-                        let tells = deeper(|| self.column(property, &held, false, out));
+                        let tells = deeper(|| self.column(property, held, false, out));
                         counts |= tells && !is_unit(property);
                     } else {
                         out.push('[');
                         if every {
                             out.push_str("\"\"");
                         } else {
-                            numbers_json(&gaps(&present), out);
+                            numbers_json(&gaps(present), out);
                         }
                         out.push(',');
-                        let tells = deeper(|| self.column(property, &held, false, out));
+                        let tells = deeper(|| self.column(property, held, false, out));
                         counts |= every && tells && !is_unit(property);
                         out.push(']');
                     }

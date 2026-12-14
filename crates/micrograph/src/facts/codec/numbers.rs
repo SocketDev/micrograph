@@ -69,25 +69,52 @@ fn numeral_len(value: Nat) -> usize {
 }
 
 pub fn write_numbers(values: &[Nat], out: &mut String) {
-    let mut at = 0;
-    while at < values.len() {
-        let value = values[at];
-        let mut end = at + 1;
-        while end < values.len() && values[end] == value {
-            end += 1;
+    let mut runs = Runs::new(out);
+    for &value in values {
+        runs.push(value);
+    }
+    runs.end();
+}
+
+/// Numerals written as pushed, a run of one value as a repeat where shorter.
+pub struct Runs<'o> {
+    out: &'o mut String,
+    value: Nat,
+    run: usize,
+}
+
+impl<'o> Runs<'o> {
+    pub fn new(out: &'o mut String) -> Runs<'o> {
+        Runs {
+            out,
+            value: 0,
+            run: 0,
         }
-        let run = end - at;
+    }
+
+    pub fn push(&mut self, value: Nat) {
+        if self.run > 0 && value == self.value {
+            self.run += 1;
+            return;
+        }
+        self.end();
+        self.value = value;
+        self.run = 1;
+    }
+
+    pub fn end(&mut self) {
+        let (value, run) = (self.value, self.run);
+        self.run = 0;
         let one = numeral_len(value);
         if run > 1 && one + 1 + numeral_len(run as Nat - 1) < run * one {
-            numeral(value, out);
-            out.push(REPEAT as char);
-            numeral(run as Nat - 1, out);
+            numeral(value, self.out);
+            self.out.push(REPEAT as char);
+            numeral(run as Nat - 1, self.out);
         } else {
             for _ in 0..run {
-                numeral(value, out);
+                numeral(value, self.out);
             }
         }
-        at = end;
     }
 }
 
@@ -220,20 +247,27 @@ fn parse(text: &str, ticket: &mut Ticket) -> Done<Vec<Nat>> {
     Ok(out)
 }
 
-pub fn tuples_to_numbers(rows: &[Vec<Nat>], width: usize) -> Vec<Nat> {
-    let mut out = Vec::with_capacity(rows.len() * width);
+/// `len` sorted tuples of `width` numbers, tuple `at`'s column `c` being
+/// `number(at, c)`, column by column: the first column gap-coded, a later
+/// one delta-coded after a tuple of the same leading columns.
+pub fn write_tuples(
+    len: usize,
+    width: usize,
+    number: impl Fn(usize, usize) -> Nat,
+    runs: &mut Runs,
+) {
     for column in 0..width {
-        for (at, row) in rows.iter().enumerate() {
-            let previous = at.checked_sub(1).map(|before| &rows[before]);
-            let value = row[column];
-            out.push(match previous {
-                Some(previous) if column == 0 => value - previous[0],
-                Some(previous) if previous[..column] == row[..column] => value - previous[column],
+        for at in 0..len {
+            let value = number(at, column);
+            runs.push(match at.checked_sub(1) {
+                Some(before) if column == 0 => value - number(before, 0),
+                Some(before) if (0..column).all(|c| number(before, c) == number(at, c)) => {
+                    value - number(before, column)
+                }
                 _ => value,
             });
         }
     }
-    out
 }
 
 /// Undoes gaps and deltas in place; tuple `at`'s column `c` is then at `c * count + at`.
@@ -309,12 +343,13 @@ mod tests {
                 .collect();
             rows.sort();
             rows.dedup();
-            let numbers = tuples_to_numbers(&rows, width);
-            let mut text = String::new();
-            numbers_json(&numbers, &mut text);
+            let mut text = String::from('"');
+            let mut runs = Runs::new(&mut text);
+            write_tuples(rows.len(), width, |at, column| rows[at][column], &mut runs);
+            runs.end();
+            text.push('"');
             let json: serde_json::Value = serde_json::from_str(&text).unwrap();
             let mut read = read_numbers(&json, &mut crate::work::unmetered().ticket()).unwrap();
-            assert_eq!(read, numbers);
             assert_eq!(numbers_to_tuples(&mut read, width).unwrap(), rows.len());
             let columns: Vec<Nat> = (0..width)
                 .flat_map(|column| rows.iter().map(move |row| row[column]))

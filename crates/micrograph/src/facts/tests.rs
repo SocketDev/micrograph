@@ -162,7 +162,7 @@ fn open_lists_are_identifying() {
     builder.define(UNRESOLVED, &[Term::Node(open)]).unwrap();
     let document = builder.finish(&mut unmetered()).unwrap();
     assert_eq!(document.dependencies(), 2);
-    assert_eq!(rows(&document, UNRESOLVED), [[1]]);
+    assert_eq!(rows(&document, UNRESOLVED), [[2]]);
 }
 
 #[test]

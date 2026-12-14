@@ -410,8 +410,17 @@ impl Terms {
             },
             Sort::Dependency => dense(&mut self.dependencies, number),
             Sort::Group => dense(&mut self.groups, number),
-            Sort::Node if number.is_multiple_of(2) => 2 * dense(&mut self.dependencies, number / 2),
-            Sort::Node => 2 * dense(&mut self.groups, number / 2) + 1,
+            Sort::Union(union) => {
+                let (sort, number) = union.split(number);
+                let number = self.term(sort, number)?;
+                let joined = union
+                    .join(sort, Nat::from(number))
+                    .expect("a sort of the union");
+                match u32::try_from(joined) {
+                    Ok(joined) => joined,
+                    Err(_) => return error("A union term is out of range"),
+                }
+            }
             Sort::Workspace => dense(&mut self.workspaces, number),
             Sort::Value(_) => unreachable!("a term's sort"),
         })

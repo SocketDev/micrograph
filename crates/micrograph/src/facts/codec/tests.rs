@@ -3,7 +3,7 @@ use serde_json::json;
 use crate::facts::predicates::{
     DEPENDS_ON, DIRECT, GROUP, MEMBER, MEMBER_PACKAGE, NAME, PACKAGE, ROOT, UNRESOLVED, WRITTEN_AT,
 };
-use crate::facts::{Builder, Document, Place, Sort, Term};
+use crate::facts::{Builder, Document, Place, Sort, Term, Union};
 use crate::work::unmetered;
 
 fn text_of(document: &Document) -> String {
@@ -65,7 +65,7 @@ fn sample() -> Document {
     let flag = builder
         .declare(
             "test.flag",
-            &[Sort::Node],
+            &[Sort::Union(Union::NODE)],
             Some(&json!({"type": "true"})),
             &[],
         )
@@ -299,6 +299,64 @@ fn round_trips(document: &Document) -> String {
     assert_eq!(shape(&read), shape(document), "{text}");
     assert!(read.skipped().is_empty(), "{text}");
     text
+}
+
+#[test]
+fn union_columns_round_trip() {
+    let mut builder = Builder::new(&mut unmetered());
+    let union = |sorts: &[Sort]| Sort::Union(Union::of(sorts).unwrap());
+    let named = builder
+        .declare(
+            "test.named",
+            &[union(&[Sort::Word, Sort::Dependency])],
+            None,
+            &[],
+        )
+        .unwrap();
+    let held = builder
+        .declare(
+            "test.held",
+            &[union(&[Sort::Workspace, Sort::Group])],
+            None,
+            &[],
+        )
+        .unwrap();
+    let mut terms = Vec::new();
+    for at in 0..5 {
+        let dependency = builder.dependency().unwrap();
+        let word = builder.word(&format!("pkg:npm/p{at}@1")).unwrap();
+        builder
+            .define(PACKAGE, &[Term::Node(dependency), Term::Word(word)])
+            .unwrap();
+        let group = builder.group().unwrap();
+        let name = builder.word(&format!("g{at}")).unwrap();
+        builder
+            .define(NAME, &[Term::Node(group), Term::Word(name)])
+            .unwrap();
+        terms.push((dependency, word, group));
+    }
+    let key = builder.word("app").unwrap();
+    let mut graph = builder.graph();
+    let workspaces: Vec<u32> = (0..3).map(|_| graph.workspace()).collect();
+    for (at, &(dependency, word, group)) in terms.iter().enumerate() {
+        let workspace = workspaces[at % workspaces.len()];
+        graph
+            .state(ROOT, &[Term::Workspace(workspace), Term::Word(key)])
+            .unwrap();
+        for term in [Term::Node(dependency), Term::Word(word)] {
+            graph.state(named, &[term]).unwrap();
+        }
+        for term in [Term::Workspace(workspace), Term::Node(group)] {
+            graph.state(held, &[term]).unwrap();
+        }
+    }
+    assert!(graph.state(named, &[Term::Node(terms[0].2)]).is_err());
+    assert!(graph.state(held, &[Term::Node(terms[0].0)]).is_err());
+    let document = builder.finish(&mut unmetered()).unwrap();
+    let text = round_trips(&document);
+    assert!(text.contains(r#"["word","dependency"]"#), "{text}");
+    assert!(text.contains(r#"["group","workspace"]"#), "{text}");
+    assert_eq!(text_of(&read_back(&text)), text);
 }
 
 #[test]

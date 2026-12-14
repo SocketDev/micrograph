@@ -110,8 +110,17 @@ fn term<'d>(
 ) -> Term<'d> {
     match sort {
         Sort::Word => Term::Word(words[number as usize]),
-        Sort::Dependency | Sort::Group | Sort::Node => Term::Node(nodes[number as usize]),
+        Sort::Dependency | Sort::Group => Term::Node(nodes[number as usize]),
         Sort::Workspace => Term::Workspace(workspaces[number as usize]),
+        Sort::Union(union) => {
+            let (sort, number) = union.split(u128::from(number));
+            let number = number as u32
+                + match sort {
+                    Sort::Group => document.dependencies,
+                    _ => 0,
+                };
+            term(document, sort, number, words, nodes, workspaces)
+        }
         Sort::Value(_) => Term::Stored(document, number),
     }
 }

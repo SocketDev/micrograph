@@ -1,18 +1,20 @@
 use std::collections::BTreeSet;
+use std::ops::Range;
+use std::rc::Rc;
 
 use crate::facts::codec::columns::{Writing, scalar_code};
 use crate::facts::codec::layout::{
     CONTEXTS, column_json, context, has_value, is_reference, is_table_kind, is_unit, keys,
     named_tables, same_context, table_key, type_name,
 };
-use crate::facts::codec::numbers::{
-    Nat, POSITIONS, numbers_json, tuples_to_numbers, write_numbers,
-};
+use crate::facts::codec::numbers::{Nat, POSITIONS, Runs, numbers_json, write_tuples};
 use crate::facts::codec::positions::{Universes, positional};
 use crate::facts::cover::Reach;
 use crate::facts::predicates::{GROUP, PACKAGE, UNREACHED, structural};
 
-use crate::facts::model::{Document, Place, Predicate, PredicateId, Sort, Stored, Tuples, ValueId};
+use crate::facts::model::{
+    Document, Expander, Place, Predicate, PredicateId, Relation, Sort, Stored, Tuples, ValueId,
+};
 use crate::facts::value::{Value, Values};
 use crate::overlay::json::write_string;
 use crate::overlay::ordered::Json;
@@ -40,8 +42,103 @@ struct Table {
 
 struct Planned {
     predicate: PredicateId,
-    relation: Stored,
     codings: Vec<Coding>,
+}
+
+/// Plans each relation's columns, collecting the values tables hold and
+/// counting the strings columns write.
+struct Planner<'d> {
+    document: &'d Document,
+    key: &'d [Option<String>],
+    expander: Expander<'d>,
+    counted: HashMap<Box<str>, usize>,
+    inline_values: Vec<(Type, ValueId)>,
+}
+
+impl Planner<'_> {
+    fn plan(
+        &mut self,
+        predicate: PredicateId,
+        relation: Relation<'_>,
+        tables: &mut Vec<Table>,
+    ) -> Planned {
+        let document = self.document;
+        let values = &document.values;
+        let declared = &document.predicates[predicate as usize];
+        let value_columns = declared
+            .columns
+            .iter()
+            .filter(|sort| matches!(sort, Sort::Value(_)))
+            .count();
+        let mut codings: Vec<Coding> = declared
+            .columns
+            .iter()
+            .map(|sort| match sort {
+                Sort::Value(value_type) if is_unit(value_type) => Coding::Unit,
+                Sort::Value(value_type) if is_table_kind(value_type, true) => {
+                    Coding::Table(usize::MAX)
+                }
+                Sort::Value(_) => Coding::Scalar,
+                _ => Coding::Term,
+            })
+            .collect();
+        if !codings
+            .iter()
+            .any(|coding| matches!(coding, Coding::Table(_)))
+        {
+            return Planned { predicate, codings };
+        }
+        let rows = Rows::of(
+            document,
+            predicate,
+            &codings,
+            relation,
+            &mut self.expander,
+            &|_, value| Nat::from(value),
+        );
+        let mut slot = 0;
+        for (column, sort) in declared.columns.iter().enumerate() {
+            if codings[column] == Coding::Unit {
+                continue;
+            }
+            slot += 1;
+            let (Coding::Table(_), Sort::Value(value_type)) = (codings[column], sort) else {
+                continue;
+            };
+            let table = table_of(
+                tables,
+                value_type,
+                &self.key[predicate as usize],
+                column,
+                value_columns,
+            );
+            let column_values: Vec<ValueId> = (0..rows.len)
+                .map(|at| rows.row(at)[slot - 1] as ValueId)
+                .collect();
+            let mut distinct = column_values.clone();
+            distinct.sort_unstable();
+            distinct.dedup();
+            codings[column] = if inline_shorter(values, value_type, &column_values) {
+                let mut writing = Writing {
+                    values,
+                    pool: None,
+                    counted: Some(&mut self.counted),
+                    code: &|_, _| 0,
+                };
+                writing.column(value_type, &column_values, true, &mut String::new());
+                self.inline_values.extend(
+                    distinct
+                        .into_iter()
+                        .map(|value| (value_type.clone(), value)),
+                );
+                Coding::Inline
+            } else {
+                tables[table].items.extend(distinct);
+                Coding::Table(table)
+            };
+        }
+        Planned { predicate, codings }
+    }
 }
 
 pub fn text(document: &Document) -> Done<String> {
@@ -73,6 +170,7 @@ pub fn text(document: &Document) -> Done<String> {
         };
         key[predicate as usize] = Some(written_key);
     }
+    let key_of = |predicate: PredicateId| key[predicate as usize].as_deref().expect("a key");
     let declared_types: Vec<(&str, Option<Type>)> = declarations
         .types
         .iter()
@@ -91,83 +189,37 @@ pub fn text(document: &Document) -> Done<String> {
         .collect();
     let values = &document.values;
 
-    let plan = |predicate: PredicateId, relation: Stored, tables: &mut Vec<Table>| -> Planned {
-        let declared = &document.predicates[predicate as usize];
-        let value_columns = declared
-            .columns
-            .iter()
-            .filter(|sort| matches!(sort, Sort::Value(_)))
-            .count();
-        let codings = declared
-            .columns
-            .iter()
-            .enumerate()
-            .map(|(column, sort)| match sort {
-                Sort::Value(value_type) if is_unit(value_type) => Coding::Unit,
-                Sort::Value(value_type) if is_table_kind(value_type, true) => {
-                    let table = table_of(
-                        tables,
-                        value_type,
-                        &key[predicate as usize],
-                        column,
-                        value_columns,
-                    );
-                    if inline_shorter(values, value_type, &relation.columns[column]) {
-                        Coding::Inline
-                    } else {
-                        Coding::Table(table)
-                    }
-                }
-                Sort::Value(_) => Coding::Scalar,
-                _ => Coding::Term,
-            })
-            .collect();
-        Planned {
-            predicate,
-            relation,
-            codings,
-        }
+    let mut planner = Planner {
+        document,
+        key: &key,
+        expander: document.expander(),
+        counted: HashMap::default(),
+        inline_values: Vec::new(),
     };
-    let mut expander = document.expander();
     let mut define = Vec::new();
     for (predicate, declared) in document.predicates.iter().enumerate() {
         if declared.place == Place::Define && document.define[predicate].len > 0 {
-            define.push(plan(
-                predicate as PredicateId,
-                expander.whole(document.define(predicate as PredicateId)),
-                &mut tables,
-            ));
+            let predicate = predicate as PredicateId;
+            define.push(planner.plan(predicate, document.define(predicate), &mut tables));
         }
     }
-    let mut graphs: Vec<Vec<Planned>> = Vec::new();
+    define.sort_by(|x, y| compare_code_units(key_of(x.predicate), key_of(y.predicate)));
+    let mut graphs: Vec<Vec<Planned>> = Vec::with_capacity(document.graphs().len());
     for graph in document.graphs() {
         graphs.push(
             graph
                 .relations()
-                .filter(|(_, relation)| !relation.is_empty())
-                .map(|(predicate, relation)| plan(predicate, expander.whole(relation), &mut tables))
+                .map(|(predicate, relation)| planner.plan(predicate, relation, &mut tables))
                 .collect(),
         );
     }
+    let Planner {
+        mut expander,
+        mut counted,
+        inline_values,
+        ..
+    } = planner;
 
-    let mut inline_values: Vec<(Type, ValueId)> = Vec::new();
-    for planned in define.iter().chain(graphs.iter().flatten()) {
-        let declared = &document.predicates[planned.predicate as usize];
-        for (column, coding) in planned.codings.iter().enumerate() {
-            let Sort::Value(value_type) = &declared.columns[column] else {
-                continue;
-            };
-            for &value in &planned.relation.columns[column] {
-                match coding {
-                    Coding::Table(table) => {
-                        tables[*table].items.insert(value);
-                    }
-                    Coding::Inline => inline_values.push((value_type.clone(), value)),
-                    _ => {}
-                }
-            }
-        }
-    }
     let mut pending: Vec<(Type, ValueId)> = inline_values;
     for table in &tables {
         for &item in &table.items {
@@ -240,7 +292,6 @@ pub fn text(document: &Document) -> Done<String> {
             .binary_search(&value)
             .expect("an item of the table") as Nat
     };
-    let mut counted: HashMap<Box<str>, usize> = HashMap::default();
     let mut writing = Writing {
         values,
         pool: None,
@@ -251,20 +302,6 @@ pub fn text(document: &Document) -> Done<String> {
     for (table, items) in tables.iter().zip(&items) {
         scratch.clear();
         writing.column(&table.value_type, items, true, &mut scratch);
-    }
-    for planned in define.iter().chain(graphs.iter().flatten()) {
-        let declared = &document.predicates[planned.predicate as usize];
-        for (column, coding) in planned.codings.iter().enumerate() {
-            if let (Coding::Inline, Sort::Value(value_type)) = (coding, &declared.columns[column]) {
-                scratch.clear();
-                writing.column(
-                    value_type,
-                    &planned.relation.columns[column],
-                    true,
-                    &mut scratch,
-                );
-            }
-        }
     }
     let mut pool_texts: Vec<Box<str>> = counted
         .into_iter()
@@ -303,6 +340,7 @@ pub fn text(document: &Document) -> Done<String> {
         }
         out.push(']');
     }
+    drop(pool_texts);
     if !declarations.json.is_empty() {
         out.push_str(",\"e\":[");
         for (at, json) in declarations.json.iter().enumerate() {
@@ -325,124 +363,54 @@ pub fn text(document: &Document) -> Done<String> {
         }
         out.push('}');
     }
-    let relation_text = |writing: &mut Writing,
-                         planned: &Planned,
-                         shared: Option<(usize, &[Vec<Nat>])>,
-                         universes: Option<&mut Universes<Tuples>>|
-     -> String {
-        let mut text = String::new();
-        let sorted = sorted_rows(document, planned, &|table, value| {
-            anonymous_code(table, value)
-        });
-        let declared = &document.predicates[planned.predicate as usize];
-        let context_width = context(declared).len();
-        let rows: Vec<Vec<Nat>> = sorted
-            .iter()
-            .map(|row| match shared {
-                Some((_, contexts)) => {
-                    let position = contexts
-                        .binary_search(&row.numbers[..context_width].to_vec())
-                        .expect("a context of the list") as Nat;
-                    std::iter::once(position)
-                        .chain(row.numbers[context_width..].iter().copied())
-                        .collect()
-                }
-                None => row.numbers.clone(),
-            })
-            .collect();
-        let numbers = match universes {
-            Some(universes) if shared.is_none() && !structural(planned.predicate) => {
-                numbers_of(&rows, context(declared), universes, document.dependencies)
-            }
-            _ => full_numbers(&rows),
-        };
-        let inline: Vec<usize> = planned
-            .codings
-            .iter()
-            .enumerate()
-            .filter(|(_, coding)| **coding == Coding::Inline)
-            .map(|(column, _)| column)
-            .collect();
-        let value_columns: Vec<usize> = declared
-            .columns
-            .iter()
-            .enumerate()
-            .filter(|(_, sort)| matches!(sort, Sort::Value(_)))
-            .map(|(column, _)| column)
-            .collect();
-        if shared.is_none() && inline.is_empty() {
-            return numbers;
-        }
-        text.push('[');
-        if let Some((list, _)) = shared {
-            text.push_str(&list.to_string());
-            text.push(',');
-        }
-        text.push_str(&numbers);
-        if !inline.is_empty() {
-            for &column in &value_columns {
-                text.push(',');
-                if planned.codings[column] == Coding::Inline {
-                    let Sort::Value(value_type) = &declared.columns[column] else {
-                        unreachable!("a value column");
-                    };
-                    let slot = column_index(planned, column);
-                    let column_values: Vec<ValueId> =
-                        sorted.iter().map(|row| row.inline[slot]).collect();
-                    top_column(writing, value_type, &column_values, &mut text);
-                } else {
-                    text.push_str("\"\"");
-                }
-            }
-        }
-        text.push(']');
-        text
+    let rows_of = |expander: &mut Expander, planned: &Planned, relation: Relation<'_>| {
+        Rows::of(
+            document,
+            planned.predicate,
+            &planned.codings,
+            relation,
+            expander,
+            &anonymous_code,
+        )
     };
 
     out.push_str(",\"f\":{");
-    let mut define_texts: Vec<(String, String)> = define
-        .iter()
-        .map(|planned| {
-            (
-                key[planned.predicate as usize].clone().expect("a key"),
-                relation_text(&mut writing, planned, None, None),
-            )
-        })
-        .collect();
-    define_texts.sort_by(|x, y| compare_code_units(&x.0, &y.0));
-    write_members(&define_texts, &mut out);
+    for (at, planned) in define.iter().enumerate() {
+        if at > 0 {
+            out.push(',');
+        }
+        write_string(key_of(planned.predicate), &mut out);
+        out.push(':');
+        let rows = rows_of(&mut expander, planned, document.define(planned.predicate));
+        write_relation(&mut out, &mut writing, document, planned, &rows, None, None);
+    }
     out.push_str("},\"g\":[");
-    let mut graph_texts: Vec<String> = Vec::with_capacity(graphs.len());
     let mut universes = Universes::new(
         Reach::indexed(&document.define, document.dependencies),
         document.define[PACKAGE as usize].all(),
         Vec::new(),
     );
-    for planned in &graphs {
-        let relation_of = |predicate: PredicateId| -> Stored {
+    let graphs_start = out.len();
+    let mut written: Vec<Range<usize>> = Vec::with_capacity(graphs.len());
+    for (graph, planned) in document.graphs().zip(&graphs) {
+        let relations: Vec<Relation<'_>> =
+            graph.relations().map(|(_, relation)| relation).collect();
+        let stored = |expander: &mut Expander, predicate: PredicateId| -> Stored {
             planned
                 .iter()
-                .find(|relation| relation.predicate == predicate)
-                .map(|relation| Stored {
-                    len: relation.relation.len,
-                    columns: relation.relation.columns.clone(),
-                })
+                .position(|relation| relation.predicate == predicate)
+                .map(|at| expander.whole(relations[at]))
                 .unwrap_or_default()
         };
-        universes.graph(relation_of(GROUP), relation_of(UNREACHED));
+        let groups = stored(&mut expander, GROUP);
+        let unreached = stored(&mut expander, UNREACHED);
+        universes.graph(groups, unreached);
         let mut by_key: Vec<usize> = (0..planned.len()).collect();
         by_key.sort_by(|&x, &y| {
-            compare_code_units(
-                key[planned[x].predicate as usize]
-                    .as_deref()
-                    .expect("a key"),
-                key[planned[y].predicate as usize]
-                    .as_deref()
-                    .expect("a key"),
-            )
+            compare_code_units(key_of(planned[x].predicate), key_of(planned[y].predicate))
         });
         let mut signatures: Vec<(&[Sort], Vec<usize>)> = Vec::new();
-        for at in by_key {
+        for &at in &by_key {
             let declared = &document.predicates[planned[at].predicate as usize];
             let context = context(declared);
             if !has_value(declared) || context.is_empty() {
@@ -457,142 +425,361 @@ pub fn text(document: &Document) -> Done<String> {
             }
         }
         signatures.retain(|(_, members)| members.len() > 1);
-        let mut lists: Vec<Vec<Vec<Nat>>> = Vec::new();
-        let mut list_sorts: Vec<&[Sort]> = Vec::new();
+        let mut held: Vec<Option<Rows>> = (0..planned.len()).map(|_| None).collect();
+        let mut lists: Vec<Rows> = Vec::with_capacity(signatures.len());
         let mut list_of: Vec<Option<usize>> = vec![None; planned.len()];
         for (context, members) in &signatures {
-            let mut contexts: Vec<Vec<Nat>> = Vec::new();
+            let width = context.len();
+            let mut contexts: Vec<Nat> = Vec::new();
             for &member in members {
-                let rows = sorted_rows(document, &planned[member], &|table, value| {
-                    anonymous_code(table, value)
-                });
-                contexts.extend(
-                    rows.into_iter()
-                        .map(|row| row.numbers[..context.len()].to_vec()),
-                );
+                let rows = rows_of(&mut expander, &planned[member], relations[member]);
+                for at in 0..rows.len {
+                    contexts.extend_from_slice(&rows.row(at)[..width]);
+                }
+                held[member] = Some(rows);
                 list_of[member] = Some(lists.len());
             }
-            contexts.sort();
-            contexts.dedup();
-            lists.push(contexts);
-            list_sorts.push(context);
+            lists.push(Rows::sorted(contexts.len() / width, width, 0, contexts));
         }
-        let mut members: Vec<(Option<PredicateId>, String, String)> = planned
-            .iter()
-            .enumerate()
-            .map(|(at, relation)| {
-                let shared = list_of[at].map(|list| (list, lists[list].as_slice()));
-                (
-                    structural(relation.predicate).then_some(relation.predicate),
-                    key[relation.predicate as usize].clone().expect("a key"),
-                    relation_text(&mut writing, relation, shared, Some(&mut universes)),
-                )
-            })
-            .collect();
-        members.sort_by(|x, y| {
-            x.0.is_none()
-                .cmp(&y.0.is_none())
-                .then(x.0.cmp(&y.0))
-                .then_with(|| compare_code_units(&x.1, &y.1))
+        let mut members = by_key;
+        members.sort_by_key(|&at| {
+            let predicate = planned[at].predicate;
+            (
+                !structural(predicate),
+                structural(predicate).then_some(predicate),
+            )
         });
-        let split = members.partition_point(|(spec, _, _)| spec.is_some());
-        let members: Vec<(String, String)> = members
-            .into_iter()
-            .map(|(_, key, text)| (key, text))
-            .collect();
-        let mut text = String::from("{");
-        write_members(&members[..split], &mut text);
-        if !lists.is_empty() {
-            if split > 0 {
-                text.push(',');
+        let start = out.len();
+        if !written.is_empty() {
+            out.push(',');
+        }
+        let graph_start = out.len();
+        out.push('{');
+        let mut first = true;
+        let mut separate = |out: &mut String| {
+            if !std::mem::take(&mut first) {
+                out.push(',');
             }
-            write_string(CONTEXTS, &mut text);
-            text.push_str(":[");
-            for (at, (contexts, sorts)) in lists.iter().zip(&list_sorts).enumerate() {
-                if at > 0 {
-                    text.push(',');
+        };
+        let mut lists_written = lists.is_empty();
+        for at in members {
+            let predicate = planned[at].predicate;
+            if !lists_written && !structural(predicate) {
+                separate(&mut out);
+                write_string(CONTEXTS, &mut out);
+                out.push_str(":[");
+                for (list, (rows, (sorts, _))) in lists.iter().zip(&signatures).enumerate() {
+                    if list > 0 {
+                        out.push(',');
+                    }
+                    write_numbers_of(
+                        &mut out,
+                        rows,
+                        sorts,
+                        Some(&mut universes),
+                        document.dependencies,
+                    );
                 }
-                text.push_str(&numbers_of(
-                    contexts,
-                    sorts,
-                    &mut universes,
-                    document.dependencies,
-                ));
+                out.push(']');
+                lists_written = true;
             }
-            text.push(']');
+            separate(&mut out);
+            write_string(key_of(predicate), &mut out);
+            out.push(':');
+            let rows = match held[at].take() {
+                Some(rows) => rows,
+                None => rows_of(&mut expander, &planned[at], relations[at]),
+            };
+            let shared = list_of[at].map(|list| (list, &lists[list]));
+            write_relation(
+                &mut out,
+                &mut writing,
+                document,
+                &planned[at],
+                &rows,
+                shared,
+                Some(&mut universes),
+            );
         }
-        if split < members.len() {
-            if split > 0 || !lists.is_empty() {
-                text.push(',');
-            }
-            write_members(&members[split..], &mut text);
+        out.push('}');
+        let range = graph_start..out.len();
+        let fresh = written
+            .iter()
+            .all(|known: &Range<usize>| out[known.clone()] != out[range.clone()]);
+        if fresh {
+            written.push(range);
+        } else {
+            out.truncate(start);
         }
-        text.push('}');
-        graph_texts.push(text);
     }
-    graph_texts.sort_by(|x, y| compare_code_units(x, y));
-    graph_texts.dedup();
-    out.push_str(&graph_texts.join(","));
+    let sorted = written
+        .windows(2)
+        .all(|pair| compare_code_units(&out[pair[0].clone()], &out[pair[1].clone()]).is_lt());
+    if !sorted {
+        let region = out.split_off(graphs_start);
+        written.sort_by(|x, y| {
+            compare_code_units(
+                &region[x.start - graphs_start..x.end - graphs_start],
+                &region[y.start - graphs_start..y.end - graphs_start],
+            )
+        });
+        for (at, range) in written.iter().enumerate() {
+            if at > 0 {
+                out.push(',');
+            }
+            out.push_str(&region[range.start - graphs_start..range.end - graphs_start]);
+        }
+    }
     out.push_str("]}");
     Ok(out)
 }
 
+/// A relation's facts as written, sorted and distinct: per fact its numbers,
+/// then its values in place.
+struct Rows {
+    len: usize,
+    width: usize,
+    inline_width: usize,
+    rows: Vec<Nat>,
+}
+
+impl Rows {
+    fn of(
+        document: &Document,
+        predicate: PredicateId,
+        codings: &[Coding],
+        relation: Relation<'_>,
+        expander: &mut Expander,
+        code: &dyn Fn(usize, ValueId) -> Nat,
+    ) -> Rows {
+        let declared = &document.predicates[predicate as usize];
+        let inline_width = codings
+            .iter()
+            .filter(|coding| **coding == Coding::Inline)
+            .count();
+        let width = codings
+            .iter()
+            .filter(|coding| !matches!(coding, Coding::Inline | Coding::Unit))
+            .count();
+        let mut rows = Vec::with_capacity(relation.len() * (width + inline_width));
+        let mut inline = Vec::with_capacity(inline_width);
+        let mut len = 0;
+        expander.each_fact(relation, |tuple| {
+            len += 1;
+            for ((sort, coding), &number) in declared.columns.iter().zip(codings).zip(tuple) {
+                rows.push(match (sort, *coding) {
+                    (Sort::Word | Sort::Dependency | Sort::Workspace | Sort::Union(_), _) => {
+                        number as Nat
+                    }
+                    (Sort::Group, _) => (number - document.dependencies) as Nat,
+                    (Sort::Value(value_type), Coding::Scalar) => {
+                        scalar_code(&document.values, value_type, number)
+                    }
+                    (Sort::Value(_), Coding::Table(table)) => code(table, number),
+                    (Sort::Value(_), Coding::Inline) => {
+                        inline.push(Nat::from(number));
+                        continue;
+                    }
+                    (Sort::Value(_), Coding::Unit) => continue,
+                    (Sort::Value(_), Coding::Term) => {
+                        unreachable!("a value column coded as a term")
+                    }
+                });
+            }
+            rows.append(&mut inline);
+        });
+        Rows::sorted(len, width, inline_width, rows)
+    }
+
+    fn sorted(len: usize, width: usize, inline_width: usize, mut rows: Vec<Nat>) -> Rows {
+        let len = match width + inline_width {
+            0 => usize::from(len > 0),
+            1 => distinct::<1>(&mut rows),
+            2 => distinct::<2>(&mut rows),
+            3 => distinct::<3>(&mut rows),
+            4 => distinct::<4>(&mut rows),
+            5 => distinct::<5>(&mut rows),
+            6 => distinct::<6>(&mut rows),
+            stride => {
+                let mut sorted: Vec<&[Nat]> = rows.chunks_exact(stride).collect();
+                sorted.sort_unstable();
+                sorted.dedup();
+                let flat: Vec<Nat> = sorted.concat();
+                rows = flat;
+                rows.len() / stride
+            }
+        };
+        Rows {
+            len,
+            width,
+            inline_width,
+            rows,
+        }
+    }
+
+    fn row(&self, at: usize) -> &[Nat] {
+        let start = at * (self.width + self.inline_width);
+        &self.rows[start..start + self.width]
+    }
+
+    fn inline(&self, at: usize, slot: usize) -> ValueId {
+        self.rows[at * (self.width + self.inline_width) + self.width + slot] as ValueId
+    }
+}
+
+/// Sorts rows of `W` numbers and keeps one of each; how many are left.
+fn distinct<const W: usize>(rows: &mut Vec<Nat>) -> usize {
+    let (chunks, _) = rows.as_chunks_mut::<W>();
+    chunks.sort_unstable();
+    let mut kept = 0;
+    for at in 0..chunks.len() {
+        if kept == 0 || chunks[at] != chunks[kept - 1] {
+            chunks[kept] = chunks[at];
+            kept += 1;
+        }
+    }
+    rows.truncate(kept * W);
+    kept
+}
+
+fn write_relation(
+    out: &mut String,
+    writing: &mut Writing,
+    document: &Document,
+    planned: &Planned,
+    rows: &Rows,
+    shared: Option<(usize, &Rows)>,
+    universes: Option<&mut Universes<Tuples>>,
+) {
+    let declared = &document.predicates[planned.predicate as usize];
+    let inline = rows.inline_width > 0;
+    if shared.is_none() && !inline {
+        let universes = universes.filter(|_| !structural(planned.predicate));
+        write_numbers_of(
+            out,
+            rows,
+            context(declared),
+            universes,
+            document.dependencies,
+        );
+        return;
+    }
+    out.push('[');
+    match shared {
+        Some((list, contexts)) => {
+            out.push_str(&list.to_string());
+            out.push(',');
+            let context_width = contexts.width;
+            let mut positions = Vec::with_capacity(rows.len);
+            let mut position = 0;
+            for at in 0..rows.len {
+                let context = &rows.row(at)[..context_width];
+                while contexts.row(position) != context {
+                    position += 1;
+                }
+                positions.push(position as Nat);
+            }
+            let width = 1 + rows.width - context_width;
+            let number = |at: usize, column: usize| match column {
+                0 => positions[at],
+                _ => rows.row(at)[context_width + column - 1],
+            };
+            out.push('"');
+            let mut runs = Runs::new(out);
+            write_tuples(rows.len, width, number, &mut runs);
+            runs.end();
+            out.push('"');
+        }
+        None => {
+            let universes = universes.filter(|_| !structural(planned.predicate));
+            write_numbers_of(
+                out,
+                rows,
+                context(declared),
+                universes,
+                document.dependencies,
+            );
+        }
+    }
+    if inline {
+        let mut slot = 0;
+        let mut column_values = Vec::with_capacity(rows.len);
+        for (column, sort) in declared.columns.iter().enumerate() {
+            let Sort::Value(value_type) = sort else {
+                continue;
+            };
+            out.push(',');
+            if planned.codings[column] == Coding::Inline {
+                column_values.clear();
+                column_values.extend((0..rows.len).map(|at| rows.inline(at, slot)));
+                top_column(writing, value_type, &column_values, out);
+                slot += 1;
+            } else {
+                out.push_str("\"\"");
+            }
+        }
+    }
+    out.push(']');
+}
+
 /// `rows` as a `Numbers` string, the positional column of their leading
 /// `sorts` as positions where every value is in its universe and that is shorter.
-fn numbers_of(
-    rows: &[Vec<Nat>],
+fn write_numbers_of(
+    out: &mut String,
+    rows: &Rows,
     sorts: &[Sort],
-    universes: &mut Universes<Tuples>,
+    universes: Option<&mut Universes<Tuples>>,
     dependencies: u32,
-) -> String {
-    let full = full_numbers(rows);
-    let Some((column, universe)) = positional(sorts) else {
-        return full;
+) {
+    let start = out.len();
+    let number = |at: usize, column: usize| rows.row(at)[column];
+    out.push('"');
+    let mut runs = Runs::new(out);
+    write_tuples(rows.len, rows.width, number, &mut runs);
+    runs.end();
+    out.push('"');
+    let (Some(universes), Some((column, universe))) = (universes, positional(sorts)) else {
+        return;
     };
+    let mut positions: Vec<Nat> = Vec::with_capacity(rows.len);
     let mut tuple: Vec<u32> = Vec::with_capacity(column);
-    let mut positioned: Vec<Vec<Nat>> = Vec::with_capacity(rows.len());
-    for row in rows {
-        tuple.clear();
-        tuple.extend(
-            sorts[..column]
-                .iter()
-                .zip(row)
-                .map(|(sort, &number)| match sort {
-                    Sort::Group => dependencies + number as u32,
-                    _ => number as u32,
-                }),
-        );
-        let within = universes.of(universe, &tuple);
-        let Ok(position) = within.binary_search(&(row[column] as u32)) else {
-            return full;
+    let mut within: Option<Rc<[u32]>> = None;
+    for at in 0..rows.len {
+        let row = rows.row(at);
+        let leading = sorts[..column]
+            .iter()
+            .zip(row)
+            .map(|(sort, &number)| match sort {
+                Sort::Group => dependencies + number as u32,
+                _ => number as u32,
+            });
+        if within.is_none() || !tuple.iter().copied().eq(leading.clone()) {
+            tuple.clear();
+            tuple.extend(leading);
+            within = Some(universes.of(universe, &tuple));
+        }
+        let Ok(position) = within
+            .as_deref()
+            .expect("a universe")
+            .binary_search(&(row[column] as u32))
+        else {
+            return;
         };
-        let mut row = row.clone();
-        row[column] = position as Nat;
-        positioned.push(row);
+        positions.push(position as Nat);
     }
-    let width = rows[0].len();
     let mut text = String::from('"');
     text.push(POSITIONS);
-    write_numbers(&tuples_to_numbers(&positioned, width), &mut text);
+    let number = |at: usize, at_column: usize| match at_column == column {
+        true => positions[at],
+        false => rows.row(at)[at_column],
+    };
+    let mut runs = Runs::new(&mut text);
+    write_tuples(rows.len, rows.width, number, &mut runs);
+    runs.end();
     text.push('"');
-    if text.len() < full.len() { text } else { full }
-}
-
-fn full_numbers(rows: &[Vec<Nat>]) -> String {
-    let width = rows.first().map_or(0, Vec::len);
-    let mut text = String::new();
-    numbers_json(&tuples_to_numbers(rows, width), &mut text);
-    text
-}
-
-fn write_members(members: &[(String, String)], out: &mut String) {
-    for (at, (key, text)) in members.iter().enumerate() {
-        if at > 0 {
-            out.push(',');
-        }
-        write_string(key, out);
-        out.push(':');
-        out.push_str(text);
+    if text.len() < out.len() - start {
+        out.truncate(start);
+        out.push_str(&text);
     }
 }
 
@@ -609,64 +796,6 @@ fn top_column(writing: &mut Writing, value_type: &Type, values: &[ValueId], out:
         out.push_str(&column);
         out.push(']');
     }
-}
-
-struct Row {
-    numbers: Vec<Nat>,
-    inline: Vec<ValueId>,
-}
-
-fn column_index(planned: &Planned, column: usize) -> usize {
-    planned.codings[..column]
-        .iter()
-        .filter(|coding| **coding == Coding::Inline)
-        .count()
-}
-
-fn sorted_rows(
-    document: &Document,
-    planned: &Planned,
-    code: &dyn Fn(usize, ValueId) -> Nat,
-) -> Vec<Row> {
-    let declared = &document.predicates[planned.predicate as usize];
-    let relation = &planned.relation;
-    let mut rows: Vec<Row> = (0..relation.len)
-        .map(|at| {
-            let mut numbers = Vec::with_capacity(declared.columns.len());
-            let mut inline = Vec::new();
-            for (column, sort) in declared.columns.iter().enumerate() {
-                let number = relation.columns[column][at];
-                match (sort, planned.codings[column]) {
-                    (Sort::Word | Sort::Dependency | Sort::Workspace, _) => {
-                        numbers.push(number as Nat)
-                    }
-                    (Sort::Group, _) => numbers.push((number - document.dependencies) as Nat),
-                    (Sort::Node, _) if number < document.dependencies => {
-                        numbers.push(2 * number as Nat)
-                    }
-                    (Sort::Node, _) => {
-                        numbers.push(2 * (number - document.dependencies) as Nat + 1)
-                    }
-                    (Sort::Value(value_type), Coding::Scalar) => {
-                        numbers.push(scalar_code(&document.values, value_type, number))
-                    }
-                    (Sort::Value(_), Coding::Table(table)) => numbers.push(code(table, number)),
-                    (Sort::Value(_), Coding::Inline) => inline.push(number),
-                    (Sort::Value(_), Coding::Unit) => {}
-                    (Sort::Value(_), Coding::Term) => {
-                        unreachable!("a value column coded as a term")
-                    }
-                }
-            }
-            Row { numbers, inline }
-        })
-        .collect();
-    rows.sort_by(|x, y| {
-        x.numbers
-            .cmp(&y.numbers)
-            .then_with(|| x.inline.cmp(&y.inline))
-    });
-    rows
 }
 
 fn table_of(

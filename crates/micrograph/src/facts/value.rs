@@ -91,6 +91,7 @@ pub struct Values {
     shapes: Vec<Box<[u32]>>,
     shape_at: HashMap<Box<[u32]>, u32>,
     buffer: Vec<u32>,
+    copied: Vec<ValueId>,
     index: HashTable<ValueId>,
     hasher: RandomState,
 }
@@ -134,6 +135,7 @@ impl Default for Values {
             shapes: Vec::new(),
             shape_at: HashMap::default(),
             buffer: Vec::new(),
+            copied: Vec::new(),
             index: HashTable::new(),
             hasher: RandomState::default(),
         }
@@ -376,18 +378,37 @@ impl Values {
             Value::Number(text) => self.intern(Kind::Number, &[], text),
             Value::Text(text) => self.intern(Kind::Text, &[], text),
             Value::List(list) => {
-                let items: Vec<ValueId> = list
-                    .ids()
-                    .map(|item| deeper(|| self.copy(from, item)))
-                    .collect();
-                self.intern(Kind::List, &items, "")
+                let start = self.copied.len();
+                for item in list.ids() {
+                    let item = deeper(|| self.copy(from, item));
+                    self.copied.push(item);
+                }
+                let copied = std::mem::take(&mut self.copied);
+                let id = self.intern(Kind::List, &copied[start..], "");
+                self.copied = copied;
+                self.copied.truncate(start);
+                id
             }
             Value::Object(object) => {
-                let members: Vec<(&str, ValueId)> = object
-                    .ids()
-                    .map(|(name, member)| (name, deeper(|| self.copy(from, member))))
-                    .collect();
-                self.object(members)
+                let start = self.copied.len();
+                for (_, member) in object.ids() {
+                    let member = deeper(|| self.copy(from, member));
+                    self.copied.push(member);
+                }
+                let mut words = std::mem::take(&mut self.buffer);
+                words.clear();
+                for (name, _) in object.ids() {
+                    let name = self.name(name);
+                    words.push(name);
+                }
+                let shape = self.shape(&words);
+                words.clear();
+                words.push(shape);
+                words.extend_from_slice(&self.copied[start..]);
+                self.copied.truncate(start);
+                let id = self.intern(Kind::Object, &words, "");
+                self.buffer = words;
+                id
             }
         }
     }
@@ -551,6 +572,7 @@ impl Values {
             shapes: self.shapes,
             shape_at: HashMap::default(),
             buffer: Vec::new(),
+            copied: Vec::new(),
             index: HashTable::new(),
             hasher: self.hasher,
         };

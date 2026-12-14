@@ -1,4 +1,4 @@
-use crate::facts::model::{Predicate, PredicateId, Sort};
+use crate::facts::model::{Predicate, PredicateId, Sort, Union};
 use crate::overlay::ordered::Json;
 use crate::overlay::types::{Type, ValueType, named_types, same_type};
 use crate::util::seeded::HashMap;
@@ -149,8 +149,13 @@ pub fn column_json(sort: &Sort) -> Option<(Json, Vec<(String, Type)>)> {
         Sort::Dependency => (word("dependency"), Vec::new()),
         Sort::Group => (word("group"), Vec::new()),
         Sort::Workspace => (word("workspace"), Vec::new()),
-        Sort::Node => (
-            Json::Array(vec![word("dependency"), word("group")]),
+        Sort::Union(union) => (
+            Json::Array(
+                union
+                    .sorts()
+                    .map(|sort| column_json(sort).expect("a term sort").0)
+                    .collect(),
+            ),
             Vec::new(),
         ),
         Sort::Value(value_type) => value_type.json()?,
@@ -194,12 +199,15 @@ pub fn term_sort(column: &Json) -> Option<Sort> {
             "workspace" => Some(Sort::Workspace),
             _ => None,
         },
-        Json::Array(sorts)
-            if sorts.len() == 2
-                && sorts[0].as_str() == Some("dependency")
-                && sorts[1].as_str() == Some("group") =>
-        {
-            Some(Sort::Node)
+        Json::Array(sorts) => {
+            let sorts: Option<Vec<Sort>> = sorts
+                .iter()
+                .map(|sort| match sort {
+                    Json::String(_) => term_sort(sort),
+                    _ => None,
+                })
+                .collect();
+            Union::of(&sorts?).map(Sort::Union)
         }
         _ => None,
     }
