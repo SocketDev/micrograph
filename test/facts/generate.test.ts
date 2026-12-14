@@ -34,7 +34,9 @@ describe('generated fact modules', () => {
   it('refuse what the writer would', () => {
     const refused = (entry: unknown) => () => generateMicroSBOMModule({ 'example.x': entry }, { source: 'refused.json' })
     expect(refused({ context: ['package'] })).toThrow('is no sort')
-    expect(refused({ context: [['dependency', 'workspace']] })).toThrow('a union queries do not read')
+    expect(refused({ context: [['dependency', 'dependency']] })).toThrow('names a sort twice')
+    expect(refused({ context: [['dependency']] })).toThrow('a union of fewer than two sorts')
+    expect(refused({ context: [['dependency', 'package']] })).toThrow('is no sort')
     expect(refused({ context: ['word'], value: { type: 'string' }, values: [] })).toThrow('both value and values')
     expect(refused({ context: ['word'], value: { type: 'text' } })).toThrow('no value type text')
     expect(refused({ context: ['word'], value: { type: 'string', max: 3 } })).toThrow('no member max')

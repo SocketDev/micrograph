@@ -316,7 +316,7 @@ fn listers(
 ) -> Done<(Arc<Listers>, Vec<i32>, Vec<i32>)> {
     let engine = run.engine;
     let domain = domain(run.engine);
-    let index = engine.index(domain.package, &[1, 0], &[], work)?;
+    let index = engine.index(domain.package, &[1, 0], &[], &[], work)?;
     let table = Table::Rows(&index.data, index.width);
     let mut listers: Listers = FxHashMap::default();
     let mut named = Vec::new();
@@ -514,7 +514,7 @@ fn uses(
     let last = (terms - 1) as u32;
     let mut layout = vec![last];
     layout.extend(0..last);
-    let index = engine.index(sources, &layout, &[], work)?;
+    let index = engine.index(sources, &layout, &[], &[], work)?;
     let table = Table::Rows(&index.data, index.width);
     let mut held = work.ticket();
     let mut data = Vec::new();
@@ -1035,7 +1035,7 @@ fn variants(run: &Run, workspaces: Option<&RowsPlan>, work: &mut Work) -> Done<B
     let sources = domain.sources;
     let known = &engine.catalog.predicates[sources];
     let terms = known.terms();
-    let index = engine.index(sources, &[0, (terms - 1) as u32], &[], work)?;
+    let index = engine.index(sources, &[0, (terms - 1) as u32], &[], &[], work)?;
     let table = Table::Rows(&index.data, index.width);
     let asked: Option<(Vec<u32>, Ticket)> = workspaces
         .map(|workspaces| run.rows(workspaces, work)?.column(0, work))
