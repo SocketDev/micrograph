@@ -6,6 +6,16 @@ pub fn is_noncharacter(point: u32) -> bool {
     (0xFDD0..=0xFDEF).contains(&point) || point & 0xFFFE == 0xFFFE
 }
 
+pub fn first_noncharacter(text: &str) -> Option<u32> {
+    // Every noncharacter's UTF-8 leads with a byte from 0xEF.
+    if text.bytes().all(|byte| byte < 0xEF) {
+        return None;
+    }
+    text.chars()
+        .map(u32::from)
+        .find(|&point| is_noncharacter(point))
+}
+
 /// Text holds no raw surrogates, only escaped ones.
 pub fn has_lone_surrogate(bytes: &[u8]) -> bool {
     let (mut at, mut in_string) = (0, false);

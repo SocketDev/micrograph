@@ -25,4 +25,10 @@ describe('host build', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('writes the same facts for the same seed', async () => {
+    const facts = await hostBuild('facts', 200_000, 3, undefined)
+    expect(facts.counts.uses).toBe((await hostBuild('baseline', 200_000, 3, undefined)).counts.uses)
+    expect((await hostBuild('facts', 200_000, 3, undefined)).digest).toBe(facts.digest)
+  })
 })
