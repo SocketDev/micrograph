@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use rustc_hash::FxHashSet;
 
 use crate::cache::{Cache, Ledger, Settler, Victims, locked};
-use crate::facts::Document;
+use crate::facts::{Document, PredicateId};
 use crate::memory::Memory;
 use crate::query::cursor::Chunk as AnswerChunk;
 use crate::query::engine::{Params, RUN_CHUNK_BYTES, check_params};
@@ -15,8 +15,9 @@ use crate::query::facts::index::{self, Index};
 use crate::query::facts::plan::{Catalog, Compiled, Plan, VSort, compile};
 use crate::query::facts::space::Space;
 use crate::query::facts::spec::FactSpec;
+use crate::query::facts::stored::Facts;
 use crate::query::facts::stream::{FactAnswer, FactCursor};
-use crate::query::facts::walk::{FROM, FactWalk, WalkLists, WalkSorts};
+use crate::query::facts::walk::{self, FROM, FactWalk, WalkLists, WalkSorts};
 use crate::query::members::{IdentityHits, Reads, Unresolved};
 use crate::query::model::{Model, Reverses};
 use crate::query::node::Limits;
@@ -40,6 +41,7 @@ pub struct FactEngine {
     walk_readings: Cache<ReadingKey, Arc<Reading>>,
     unresolved: Cache<usize, Arc<Unresolved>>,
     hits: Cache<usize, Arc<IdentityHits>>,
+    starts: Cache<usize, Arc<Vec<u32>>>,
     chunks: Mutex<Chunks>,
     marks: Vec<u32>,
     ledger: Arc<Ledger>,
@@ -77,6 +79,7 @@ impl FactEngine {
             walk_readings: Cache::default(),
             unresolved: Cache::default(),
             hits: Cache::default(),
+            starts: Cache::default(),
             chunks: Mutex::default(),
             marks: Vec::new(),
             ledger: Ledger::new(default_cache_limit(bytes), Memory::engine().clone()),
@@ -190,6 +193,7 @@ impl FactEngine {
             self.walk_readings.evict(&victims);
             self.hits.evict(&victims);
             self.unresolved.evict(&victims);
+            self.starts.evict(&victims);
             self.walks.evict(&victims);
             self.indexes.evict(&victims);
             held.extend(
@@ -346,6 +350,14 @@ impl FactEngine {
             };
             held.join(holding);
             Ok(reading)
+        })
+    }
+
+    /// Per dependency, where its facts of a `define` predicate keyed by dependency start.
+    pub fn starts(&self, predicate: PredicateId, work: &mut Work) -> Done<Arc<Vec<u32>>> {
+        self.starts.get(work, &(predicate as usize), |_, work| {
+            let facts = Facts::define(&self.document, predicate);
+            walk::starts(facts, self.space.dependencies, 0, work)
         })
     }
 

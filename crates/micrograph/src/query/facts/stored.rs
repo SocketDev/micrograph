@@ -1,5 +1,3 @@
-use std::ops::Range;
-
 use crate::facts::{Document, Graph, PredicateId, Relation, Tuples};
 
 /// A relation's facts as the engine reads them: the one place that reaches the document's
@@ -77,16 +75,5 @@ impl<'d> Column<'d> {
     /// The first row from `from` where `before` fails, `before` holding and then failing.
     pub fn seek(&self, from: usize, before: impl Fn(u32) -> bool) -> usize {
         self.terms.partition_point(from..self.len(), before)
-    }
-
-    /// The rows holding `term`, of a column sorted ascending.
-    pub fn equal(&self, term: u32) -> Range<usize> {
-        let low = self.seek(0, |at| at < term);
-        low..self.seek(low, |at| at <= term)
-    }
-
-    pub fn rows(&self, rows: Range<usize>) -> impl Iterator<Item = u32> + 'd {
-        let terms = self.terms;
-        rows.map(move |row| terms.get(row))
     }
 }

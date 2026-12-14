@@ -56,7 +56,7 @@ pub struct WalkSorts {
     pub stated_roots: bool,
 }
 
-fn starts(facts: Facts<'_>, keys: u32, base: u32, work: &mut Work) -> Done<Vec<u32>> {
+pub fn starts(facts: Facts<'_>, keys: u32, base: u32, work: &mut Work) -> Done<Vec<u32>> {
     work.steps(facts.len() + keys as usize + 1)?;
     let mut start = vec![0u32; keys as usize + 1];
     for key in facts.column(0).iter() {

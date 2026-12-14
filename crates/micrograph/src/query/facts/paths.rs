@@ -12,7 +12,7 @@ use crate::query::facts::join::matched;
 use crate::query::facts::plan::{AnswerPlan, Attached, RowsPlan, Selector, VSort};
 use crate::query::facts::rows::{Rows, sort_rows};
 use crate::query::facts::spec::SpecDomain;
-use crate::query::facts::stored::Facts;
+use crate::query::facts::stored::{Column, Facts};
 use crate::query::facts::stream::{self, Indexed, Items, RowItems, WriteAt};
 use crate::query::facts::walk::{FROM, WalkLists};
 use crate::query::model::Model;
@@ -23,7 +23,7 @@ use crate::query::relation::{
 use crate::query::subjects::Listers;
 use crate::util::bytes::HeapBytes;
 use crate::util::hybrid::HybridSet;
-use crate::util::lists::Lists;
+use crate::util::lists::{Lists, has_bit, set_bit};
 use crate::work::{Done, Ticket, Work};
 
 /// The domain a domain operator was compiled against.
@@ -316,17 +316,37 @@ fn listers(
     Ok((Arc::new(listers), named, targets))
 }
 
-/// The package words a dependency names.
-fn named_by(engine: &FactEngine, node: i32, work: &mut Work) -> Done<Vec<i32>> {
-    let domain = domain(engine);
-    let known = &engine.catalog.predicates[domain.package];
-    let Some(id) = known.id else {
-        return Ok(Vec::new());
-    };
-    let facts = Facts::define(&engine.document, id);
-    let rows = facts.column(0).equal(node as u32);
-    work.steps(rows.len() + 1)?;
-    Ok(facts.column(1).rows(rows).map(|word| word as i32).collect())
+/// The package words each dependency names.
+struct Namer<'e> {
+    starts: Arc<Vec<u32>>,
+    words: Option<Column<'e>>,
+}
+
+impl<'e> Namer<'e> {
+    fn new(engine: &'e FactEngine, work: &mut Work) -> Done<Namer<'e>> {
+        let domain = domain(engine);
+        let Some(id) = engine.catalog.predicates[domain.package].id else {
+            return Ok(Namer {
+                starts: Arc::default(),
+                words: None,
+            });
+        };
+        Ok(Namer {
+            starts: engine.starts(id, work)?,
+            words: Some(Facts::define(&engine.document, id).column(1)),
+        })
+    }
+
+    fn named(&self, node: i32, work: &mut Work) -> Done<impl Iterator<Item = i32> + 'e> {
+        let at = node as usize;
+        let rows = match (self.starts.get(at), self.starts.get(at + 1)) {
+            (Some(&from), Some(&to)) => from as usize..to as usize,
+            _ => 0..0,
+        };
+        work.steps(rows.len() + 1)?;
+        let words = self.words;
+        Ok(rows.map(move |row| words.map_or(0, |words| words.get(row)) as i32))
+    }
 }
 
 fn split(walked: &Walked, caveat: Vec<i32>) -> (Vec<i32>, Vec<i32>) {
@@ -399,10 +419,11 @@ pub fn reach(
         };
         found.extend(near);
     }
+    let namer = Namer::new(engine, work)?;
     let mut held = work.ticket();
     let mut data: Vec<u32> = Vec::new();
     for node in found {
-        for word in named_by(run.engine, node, work)? {
+        for word in namer.named(node, work)? {
             held.room(&mut data, 1)?;
             data.push(word as u32);
         }
@@ -936,12 +957,13 @@ fn dropped(
         named,
         ..
     } = packaged(run, (packages, sources, None), Span::Whole, work)?;
+    let namer = Namer::new(run.engine, work)?;
     let (found, held) = relation
         .dropped(
             by_source,
             &named,
             |node, work| match node < walked.lists.nodes as i32 {
-                true => named_by(run.engine, node, work),
+                true => Ok(namer.named(node, work)?.collect()),
                 false => Ok(Vec::new()),
             },
             |caveat| split(&walked, caveat),
@@ -1005,6 +1027,9 @@ fn variants(run: &Run, workspaces: Option<&RowsPlan>, work: &mut Work) -> Done<B
         .unreached
         .map(|walk| engine.walk_lists(walk, work).map(|lists| (walk, lists)))
         .transpose()?;
+    let namer = Namer::new(engine, work)?;
+    let _seen = work.take(lists.nodes.div_ceil(64) as usize * size_of::<u64>())?;
+    let mut seen = vec![0u64; lists.nodes.div_ceil(64) as usize];
     let mut found = Variants {
         sort: known.columns[0].clone(),
         items: Vec::new(),
@@ -1030,9 +1055,7 @@ fn variants(run: &Run, workspaces: Option<&RowsPlan>, work: &mut Work) -> Done<B
                 for &node in &reading.flagged {
                     run.read(&lists, node)?;
                 }
-                work.steps(reading.set.len() as usize)?;
-                scratch.room(&mut nodes, reading.set.len() as usize)?;
-                nodes.extend(reading.set.iter());
+                add(&reading.set, &mut seen, &mut nodes, &mut scratch, work)?;
             }
             if let Some((walk, lists)) = &unreached
                 && let Some(position) = lists.source_position(workspace)
@@ -1041,16 +1064,12 @@ fn variants(run: &Run, workspaces: Option<&RowsPlan>, work: &mut Work) -> Done<B
                 for &node in &reading.flagged {
                     run.read(lists, node)?;
                 }
-                work.steps(reading.set.len() as usize)?;
-                scratch.room(&mut nodes, reading.set.len() as usize)?;
-                nodes.extend(reading.set.iter());
+                add(&reading.set, &mut seen, &mut nodes, &mut scratch, work)?;
             }
-            work.steps(nodes.len())?;
-            nodes.sort_unstable();
-            nodes.dedup();
             let mut named: Vec<(i32, u32)> = Vec::new();
-            for node in nodes {
-                for word in named_by(engine, node as i32, work)? {
+            for &node in &nodes {
+                seen[node as usize / 64] &= !(1 << (node % 64));
+                for word in namer.named(node as i32, work)? {
                     scratch.room(&mut named, 1)?;
                     named.push((word, node));
                 }
@@ -1075,6 +1094,25 @@ fn variants(run: &Run, workspaces: Option<&RowsPlan>, work: &mut Work) -> Done<B
     }
     let len = found.items.len();
     Ok(Indexed::boxed("variants", found, len, write_variant, held))
+}
+
+/// Adds the set's nodes not yet `seen` to `nodes`.
+fn add(
+    set: &HybridSet,
+    seen: &mut [u64],
+    nodes: &mut Vec<u32>,
+    scratch: &mut Ticket,
+    work: &mut Work,
+) -> Done<()> {
+    work.steps(set.len() as usize)?;
+    for node in set.iter() {
+        if !has_bit(seen, node as usize) {
+            set_bit(seen, node as usize);
+            scratch.room(nodes, 1)?;
+            nodes.push(node);
+        }
+    }
+    Ok(())
 }
 
 fn write_variant(
