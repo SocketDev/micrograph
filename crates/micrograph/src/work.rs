@@ -64,10 +64,11 @@ pub enum Rule {
     Param,
     Spec,
     Value,
+    Predicate,
 }
 
 impl Rule {
-    pub const ALL: [Rule; 7] = [
+    pub const ALL: [Rule; 8] = [
         Rule::Sort,
         Rule::Overlay,
         Rule::Ref,
@@ -75,6 +76,7 @@ impl Rule {
         Rule::Param,
         Rule::Spec,
         Rule::Value,
+        Rule::Predicate,
     ];
 
     pub fn name(self) -> &'static str {
@@ -86,6 +88,7 @@ impl Rule {
             Rule::Param => "param",
             Rule::Spec => "spec",
             Rule::Value => "value",
+            Rule::Predicate => "predicate",
         }
     }
 }
