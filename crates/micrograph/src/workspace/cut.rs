@@ -1,15 +1,18 @@
+use std::collections::hash_map::Entry;
+use std::ops::Range;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::facts::predicates as built_in;
 use crate::facts::{
-    BNode, BWord, Builder, Document, NodeId, Place, Predicate, PredicateId, Relation, Sort, Term,
-    WordId, WorkspaceId,
+    BNode, BWord, Builder, Document, Graph, NodeId, Place, Predicate, PredicateId, Relation, Sort,
+    Term, WordId, WorkspaceId,
 };
 use crate::lockfile::encoding::{Encoding, Workspace};
 use crate::work::{Done, Work, error};
 use crate::workspace::read::{
-    Contexts, Defined, Expand, FLAGS, GraphFacts, INCOMPLETE, Labels, UNRESOLVED, WorkspaceFacts,
-    expanding,
+    Contexts, Defined, Expand, FLAGS, GraphFacts, INCOMPLETE, Labels, MEMBER_FACTS, UNRESOLVED,
+    WorkspaceFacts, expanding,
 };
 use crate::workspace::trees::{MemberTrees, listed};
 
@@ -26,8 +29,9 @@ pub struct Cut {
 /// Cuts `dependencies` out of `workspace` of `graph` (§6): an edge of a
 /// group's `direct`, a `dependsOn` or an `unreached` is left out where it
 /// reads as one of them after the group's replacements, and the workspace
-/// is written again in lockfile form. Facts of declared predicates in the
-/// workspace go to their nodes' counterparts.
+/// is written again in lockfile form. A fact of the workspace goes to its
+/// nodes' counterparts where its terms place it: in a group, a member or the
+/// whole workspace.
 pub fn cut(
     doc: &Document,
     graph: u32,
@@ -45,7 +49,8 @@ pub fn cut(
     let defined = Defined::of(doc, true, work)?;
     let labels = Labels::of(&defined, work)?;
     let without: FxHashSet<NodeId> = dependencies.iter().copied().collect();
-    let graph_facts = GraphFacts::of(&mut expanding(doc), found);
+    let read = [built_in::GROUP, built_in::UNREACHED, built_in::DECLARED_AT];
+    let graph_facts = GraphFacts::of(&mut expanding(doc), found, &read);
     let facts = graph_facts.workspace(workspace);
     let encoded = Encoded::of(&defined, &labels, &facts, &without, work)?;
     let removed = removed(&defined, graph, &facts, work)?;
@@ -54,11 +59,11 @@ pub fn cut(
         defined: &defined,
         graph,
         facts,
+        keys: member_keys(found, workspace),
         encoded,
         removed,
         elsewhere,
-        old_listed: (0, FxHashMap::default()),
-        old_unread: None,
+        read: Read::default(),
         dropped: 0,
         ambiguous: 0,
     };
@@ -105,7 +110,7 @@ impl Encoded {
         let mut encoder = Workspace::new(FLAGS);
         let mut contexts = Contexts::new();
         let mut members = Vec::new();
-        for key in facts.keys(true) {
+        for key in facts.keys(&[built_in::GROUP, built_in::DECLARED_AT]) {
             let mut trees = MemberTrees::new(defined, labels, Some(without));
             let mut groups = Vec::new();
             let mut directs: Vec<Vec<u32>> = Vec::new();
@@ -193,26 +198,48 @@ impl Encoded {
             .ok()
     }
 
-    // The new dependencies an old one's readings in a member went to, its
-    // groups' or one group's, and the workspace's unreached.
-    fn counterparts(&self, member: usize, group: Option<usize>, old: NodeId) -> Vec<u32> {
-        let member = &self.members[member];
-        let groups = match group {
-            Some(group) => &member.groups[group..group + 1],
-            None => &member.groups[..],
-        };
-        let mut found: Vec<u32> = groups
-            .iter()
-            .filter_map(|read| {
+    // The new dependencies an old one's readings went to: in one group of a
+    // member, or in `members`' groups and declarations and the workspace's
+    // unreached.
+    fn counterparts(&self, members: Range<usize>, group: Option<usize>, old: NodeId) -> Vec<u32> {
+        let mut found: Vec<u32> = Vec::new();
+        for member in &self.members[members] {
+            let groups = match group {
+                Some(group) => &member.groups[group..group + 1],
+                None => &member.groups[..],
+            };
+            found.extend(groups.iter().filter_map(|read| {
                 let &position = member.positions.get(&(read.context, old))?;
                 u32::try_from(read.ids[position as usize]).ok()
-            })
-            .collect();
+            }));
+            if group.is_none() {
+                found.extend(member.unread.get(&old).into_iter().flatten());
+            }
+        }
         if group.is_none() {
-            found.extend(member.unread.get(&old).into_iter().flatten());
             found.extend(self.unread.get(&old));
         }
         self.dependencies(found)
+    }
+
+    // Alike new groups are one node.
+    fn group_counterparts(&self, members: Range<usize>, old: NodeId) -> Vec<(usize, usize)> {
+        let mut found: Vec<(usize, usize)> = Vec::new();
+        for member_at in members {
+            let groups = &self.members[member_at].groups;
+            let Ok(at) = groups.binary_search_by_key(&old, |read| read.group) else {
+                continue;
+            };
+            let encoded = &self.encoding.groups[groups[at].encoded];
+            let alike = found.iter().any(|&(member, group)| {
+                let other = &self.encoding.groups[self.members[member].groups[group].encoded];
+                other.direct == encoded.direct && other.replacements == encoded.replacements
+            });
+            if !alike {
+                found.push((member_at, at));
+            }
+        }
+        found
     }
 
     fn dependencies(&self, mut ids: Vec<u32>) -> Vec<u32> {
@@ -312,7 +339,7 @@ fn removed(
     let nodes = (doc.dependencies() + doc.groups()) as usize;
     let mut cut_reach = vec![false; nodes];
     let mut roots: Vec<NodeId> = facts.unreached().to_vec();
-    for key in facts.keys(true) {
+    for key in facts.keys(&[built_in::GROUP]) {
         roots.extend_from_slice(facts.groups(key));
     }
     mark_reach(defined, &mut cut_reach, roots, work)?;
@@ -345,36 +372,35 @@ fn removed(
         .collect())
 }
 
+// The keys the workspace's facts name as members. A covered fact of these
+// predicates leaves out only its key, for keys with groups, so the stated
+// facts name every key.
+fn member_keys(graph: Graph<'_>, workspace: WorkspaceId) -> Vec<WordId> {
+    let mut keys: Vec<WordId> = Vec::new();
+    for predicate in MEMBER_FACTS {
+        let Some(relation) = graph.relation(predicate) else {
+            continue;
+        };
+        let stated = relation.stated();
+        if stated.is_empty() {
+            continue;
+        }
+        let (spaces, all) = (stated.column(0), 0..stated.len());
+        let from = spaces.partition_point(all.clone(), |at| at < workspace);
+        let to = spaces.partition_point(all, |at| at <= workspace);
+        let column = stated.column(1);
+        keys.extend((from..to).map(|row| column.get(row)));
+    }
+    keys.sort_unstable();
+    keys.dedup();
+    keys
+}
+
 // Width at least one: `chunks_exact` panics on zero.
 fn expanded(expand: &mut Expand<'_>, relation: Relation<'_>, rows: &mut Vec<u32>) -> usize {
     rows.clear();
     expand(relation, &mut |tuple| rows.extend_from_slice(tuple));
     relation.stated().width().max(1)
-}
-
-// A declared predicate's term columns, matched against §8's context shapes.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Shape {
-    MemberDependency,
-    Use,
-    Other,
-}
-
-fn shape_of(predicate: &Predicate) -> Shape {
-    let terms: Vec<&Sort> = predicate
-        .columns
-        .iter()
-        .take_while(|sort| !matches!(sort, Sort::Value(_)))
-        .collect();
-    match terms.as_slice() {
-        [Sort::Workspace, Sort::Word, Sort::Dependency] => Shape::MemberDependency,
-        [Sort::Workspace, Sort::Word, Sort::Group, Sort::Dependency] => Shape::Use,
-        _ => Shape::Other,
-    }
-}
-
-fn is_node(sort: &Sort) -> bool {
-    matches!(sort, Sort::Dependency | Sort::Group)
 }
 
 // A term in its own sort; a group by its node id.
@@ -385,7 +411,30 @@ fn own<'s>(doc: &Document, sort: &'s Sort, number: u32) -> (&'s Sort, u32) {
     }
 }
 
-// A node of a fact as written again.
+// Where a fact's terms place it: a fact of the cut workspace narrows by its
+// member key, then by a group of that member.
+#[derive(Clone, Copy)]
+enum Placement {
+    Outside,
+    Workspace,
+    // A member with no groups or declarations reads only the workspace's
+    // unreached.
+    Member(Option<usize>),
+    Group(usize, usize),
+}
+
+impl Placement {
+    fn within(self, members: usize) -> Option<(Range<usize>, Option<usize>)> {
+        match self {
+            Placement::Outside => None,
+            Placement::Workspace => Some((0..members, None)),
+            Placement::Member(None) => Some((0..0, None)),
+            Placement::Member(Some(member)) => Some((member..member + 1, None)),
+            Placement::Group(member, group) => Some((member..member + 1, Some(group))),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum NewNode {
     Old(NodeId),
@@ -398,55 +447,42 @@ enum Decided {
     Drop { ambiguous: bool },
 }
 
+// What the old workspace read, by placement: its unreached, all its groups,
+// and one member's groups or one group of them. Facts come sorted by
+// member, so one member's are held at a time.
+#[derive(Default)]
+struct Read {
+    unreached: Option<FxHashSet<NodeId>>,
+    groups: Option<FxHashSet<NodeId>>,
+    member: Option<usize>,
+    by_group: FxHashMap<Option<usize>, FxHashSet<NodeId>>,
+}
+
 struct Rewrite<'a, 'd> {
     defined: &'a Defined<'d>,
     graph: u32,
     facts: WorkspaceFacts<'d>,
+    keys: Vec<WordId>,
     encoded: Encoded,
     removed: Vec<bool>,
     elsewhere: Elsewhere,
-    // What one member, per group (none for all its groups), read before the
-    // cut: facts come sorted by member, so one member's are held at a time.
-    old_listed: (WordId, FxHashMap<Option<NodeId>, FxHashSet<NodeId>>),
-    old_unread: Option<FxHashSet<NodeId>>,
+    read: Read,
     dropped: usize,
     ambiguous: usize,
 }
 
 struct Terms {
-    words: Vec<Option<BWord>>,
-    old: Vec<Option<BNode>>,
+    words: Vec<BWord>,
+    old: Vec<BNode>,
     dependencies: Vec<BNode>,
     // Per member, per group.
     groups: Vec<Vec<BNode>>,
 }
 
 impl Terms {
-    fn word(&mut self, builder: &mut Builder, doc: &Document, word: WordId) -> Done<BWord> {
-        if let Some(made) = self.words[word as usize] {
-            return Ok(made);
-        }
-        let made = builder.word(doc.words().get(word))?;
-        self.words[word as usize] = Some(made);
-        Ok(made)
-    }
-
-    fn old(&mut self, builder: &mut Builder, defined: &Defined<'_>, node: NodeId) -> Done<BNode> {
-        if let Some(made) = self.old[node as usize] {
-            return Ok(made);
-        }
-        let made = if defined.is_group(node) {
-            builder.group()?
-        } else {
-            builder.dependency()?
-        };
-        self.old[node as usize] = Some(made);
-        Ok(made)
-    }
-
     fn node(&self, node: NewNode) -> BNode {
         match node {
-            NewNode::Old(old) => self.old[old as usize].expect("made before stating"),
+            NewNode::Old(old) => self.old[old as usize],
             NewNode::Dependency(at) => self.dependencies[at as usize],
             NewNode::Group(member, group) => self.groups[member][group],
         }
@@ -454,43 +490,88 @@ impl Terms {
 }
 
 impl<'d> Rewrite<'_, 'd> {
-    fn in_cut(&self, graph: usize, workspace: u32) -> bool {
-        graph as u32 == self.graph && workspace == self.facts.workspace
+    fn placement(&self, predicate: &Predicate, graph: usize, tuple: &[u32]) -> Placement {
+        let doc = self.defined.doc;
+        let in_cut = graph as u32 == self.graph && tuple.first() == Some(&self.facts.workspace);
+        if !in_cut || !matches!(predicate.columns.first(), Some(Sort::Workspace)) {
+            return Placement::Outside;
+        }
+        let term = |at: usize| Some(own(doc, predicate.columns.get(at)?, *tuple.get(at)?));
+        let key = match term(1) {
+            Some((Sort::Word, key)) if self.keys.binary_search(&key).is_ok() => key,
+            _ => return Placement::Workspace,
+        };
+        let Some(member) = self.encoded.member(key) else {
+            return Placement::Member(None);
+        };
+        let groups = &self.encoded.members[member].groups;
+        match term(2) {
+            Some((Sort::Group, group)) => {
+                match groups.binary_search_by_key(&group, |read| read.group) {
+                    Ok(at) => Placement::Group(member, at),
+                    Err(_) => Placement::Member(Some(member)),
+                }
+            }
+            _ => Placement::Member(Some(member)),
+        }
     }
 
-    fn was_listed(
-        &mut self,
-        key: WordId,
-        group: Option<NodeId>,
-        old: NodeId,
-        work: &mut Work,
-    ) -> Done<bool> {
-        if group.is_none() {
-            if self.old_unread.is_none() {
+    fn was_read(&mut self, placement: Placement, old: NodeId, work: &mut Work) -> Done<bool> {
+        let defined = self.defined;
+        if !matches!(placement, Placement::Group(..)) {
+            if self.read.unreached.is_none() {
                 let unreached = self.facts.unreached();
-                let found = listed(self.defined, &mut Contexts::new(), &[], unreached, work)?;
-                self.old_unread = Some(found);
+                let found = listed(defined, &mut Contexts::new(), &[], unreached, work)?;
+                self.read.unreached = Some(found);
             }
             if self
-                .old_unread
+                .read
+                .unreached
                 .as_ref()
-                .is_some_and(|unread| unread.contains(&old))
+                .is_some_and(|read| read.contains(&old))
             {
                 return Ok(true);
             }
         }
-        if self.old_listed.0 != key {
-            self.old_listed = (key, FxHashMap::default());
+        let old_groups = |members: &[Member], group: Option<usize>| -> Vec<NodeId> {
+            members
+                .iter()
+                .flat_map(|member| match group {
+                    Some(at) => &member.groups[at..at + 1],
+                    None => &member.groups[..],
+                })
+                .map(|read| read.group)
+                .collect()
+        };
+        let (member, group) = match placement {
+            Placement::Outside | Placement::Member(None) => return Ok(false),
+            Placement::Workspace => {
+                if self.read.groups.is_none() {
+                    let groups = old_groups(&self.encoded.members, None);
+                    let found = listed(defined, &mut Contexts::new(), &groups, &[], work)?;
+                    self.read.groups = Some(found);
+                }
+                return Ok(self
+                    .read
+                    .groups
+                    .as_ref()
+                    .is_some_and(|read| read.contains(&old)));
+            }
+            Placement::Member(Some(member)) => (member, None),
+            Placement::Group(member, group) => (member, Some(group)),
+        };
+        if self.read.member != Some(member) {
+            self.read.member = Some(member);
+            self.read.by_group.clear();
         }
-        if !self.old_listed.1.contains_key(&group) {
-            let groups: Vec<NodeId> = match group {
-                Some(group) => vec![group],
-                None => self.facts.groups(key).to_vec(),
-            };
-            let found = listed(self.defined, &mut Contexts::new(), &groups, &[], work)?;
-            self.old_listed.1.insert(group, found);
-        }
-        Ok(self.old_listed.1[&group].contains(&old))
+        let read = match self.read.by_group.entry(group) {
+            Entry::Occupied(read) => read.into_mut(),
+            Entry::Vacant(entry) => {
+                let groups = old_groups(&self.encoded.members[member..member + 1], group);
+                entry.insert(listed(defined, &mut Contexts::new(), &groups, &[], work)?)
+            }
+        };
+        Ok(read.contains(&old))
     }
 
     // A node outside the cut workspace's context: itself while it lives,
@@ -515,49 +596,49 @@ impl<'d> Rewrite<'_, 'd> {
         })
     }
 
+    // A node is placed where it was read: a node the placement never read
+    // is placed as one outside it.
+    fn placed(
+        &mut self,
+        placement: Placement,
+        sort: &Sort,
+        old: NodeId,
+        work: &mut Work,
+    ) -> Done<Result<NewNode, Decided>> {
+        let Some((members, group)) = placement.within(self.encoded.members.len()) else {
+            return Ok(self.outside(old));
+        };
+        if let Sort::Group = sort {
+            return Ok(match self.encoded.group_counterparts(members, old)[..] {
+                [(member, at)] => Ok(NewNode::Group(member, at)),
+                [] => self.outside(old),
+                _ => Err(Decided::Drop { ambiguous: true }),
+            });
+        }
+        Ok(match self.encoded.counterparts(members, group, old)[..] {
+            [new] => Ok(NewNode::Dependency(new)),
+            [] if !self.was_read(placement, old, work)? => self.outside(old),
+            [] => Err(Decided::Drop { ambiguous: false }),
+            _ => Err(Decided::Drop { ambiguous: true }),
+        })
+    }
+
     fn decide(
         &mut self,
         predicate: &Predicate,
-        shape: Shape,
         graph: usize,
         tuple: &[u32],
         work: &mut Work,
     ) -> Done<Decided> {
+        let doc = self.defined.doc;
+        let placement = self.placement(predicate, graph, tuple);
         let mut nodes = Vec::new();
-        let in_context = shape != Shape::Other && self.in_cut(graph, tuple[0]);
-        let member = if in_context {
-            self.encoded.member(tuple[1])
-        } else {
-            None
-        };
-        let group_at = match (shape, member) {
-            (Shape::Use, Some(member)) => self.encoded.members[member]
-                .groups
-                .binary_search_by_key(&tuple[2], |read| read.group)
-                .ok(),
-            _ => None,
-        };
-        for (column, sort) in predicate.columns.iter().enumerate() {
-            let (sort, node) = own(self.defined.doc, sort, tuple[column]);
-            if !is_node(sort) {
+        for (sort, &term) in predicate.columns.iter().zip(tuple) {
+            let (sort, old) = own(doc, sort, term);
+            if !matches!(sort, Sort::Dependency | Sort::Group) {
                 continue;
             }
-            let resolved = if !in_context {
-                self.outside(node)
-            } else if let (Sort::Group, Some(member), Some(group)) = (sort, member, group_at) {
-                Ok(NewNode::Group(member, group))
-            } else if let (Sort::Dependency, Some(member_at)) = (sort, member) {
-                let group = group_at.map(|at| self.encoded.members[member_at].groups[at].group);
-                match self.encoded.counterparts(member_at, group_at, node)[..] {
-                    [new] => Ok(NewNode::Dependency(new)),
-                    [] if !self.was_listed(tuple[1], group, node, work)? => self.outside(node),
-                    [] => Err(Decided::Drop { ambiguous: false }),
-                    _ => Err(Decided::Drop { ambiguous: true }),
-                }
-            } else {
-                self.outside(node)
-            };
-            match resolved {
+            match self.placed(placement, sort, old, work)? {
                 Ok(new) => nodes.push(new),
                 Err(dropped) => return Ok(dropped),
             }
@@ -567,64 +648,33 @@ impl<'d> Rewrite<'_, 'd> {
 
     fn write(&mut self, labels: &Labels, work: &mut Work) -> Done<Document> {
         let doc = self.defined.doc;
-        let defined = self.defined;
         let mut builder = Builder::new(work);
         let predicates: Vec<PredicateId> = (0..doc.predicates().len() as PredicateId)
             .map(|predicate| builder.declare_from(doc, predicate))
             .collect::<Done<_>>()?;
+        // The builder numbers only what some fact names.
+        let words = doc
+            .words()
+            .iter()
+            .map(|text| builder.word(text))
+            .collect::<Done<_>>()?;
+        let mut old = Vec::with_capacity((doc.dependencies() + doc.groups()) as usize);
+        for _ in 0..doc.dependencies() {
+            old.push(builder.dependency()?);
+        }
+        for _ in 0..doc.groups() {
+            old.push(builder.group()?);
+        }
         let mut terms = Terms {
-            words: vec![None; doc.words().len()],
-            old: vec![None; (doc.dependencies() + doc.groups()) as usize],
+            words,
+            old,
             dependencies: Vec::new(),
             groups: Vec::new(),
         };
-        self.define_kept(&mut builder, &predicates, &mut terms, work)?;
+        self.define_kept(&mut builder, &predicates, &terms, work)?;
         self.define_new(&mut builder, &predicates, labels, &mut terms, work)?;
-        for member in &self.encoded.members {
-            terms.word(&mut builder, doc, member.key)?;
-        }
-        let shapes: Vec<Shape> = doc.predicates().iter().map(shape_of).collect();
         let mut expand = expanding(doc);
         let mut rows = Vec::new();
-        // Every word and node a graph fact names is made before any graph is,
-        // so each fact is decided twice rather than held.
-        for (graph_at, graph) in doc.graphs().enumerate() {
-            for (predicate, relation) in graph.relations() {
-                let declared = &doc.predicates()[predicate as usize];
-                let replaced = self.replaced(predicate, graph_at);
-                let width = expanded(&mut expand, relation, &mut rows);
-                for tuple in rows.chunks_exact(width) {
-                    if replaced && tuple[0] == self.facts.workspace {
-                        continue;
-                    }
-                    work.one()?;
-                    let nodes = match self.decide(
-                        declared,
-                        shapes[predicate as usize],
-                        graph_at,
-                        tuple,
-                        work,
-                    )? {
-                        Decided::Keep(nodes) => nodes,
-                        Decided::Drop { ambiguous } => {
-                            self.dropped += 1;
-                            self.ambiguous += usize::from(ambiguous);
-                            continue;
-                        }
-                    };
-                    for (column, sort) in declared.columns.iter().enumerate() {
-                        if let (Sort::Word, word) = own(doc, sort, tuple[column]) {
-                            terms.word(&mut builder, doc, word)?;
-                        }
-                    }
-                    for node in nodes {
-                        if let NewNode::Old(old) = node {
-                            terms.old(&mut builder, defined, old)?;
-                        }
-                    }
-                }
-            }
-        }
         for (graph_at, graph) in doc.graphs().enumerate() {
             let mut stating = builder.graph();
             for _ in 0..graph.workspaces() {
@@ -639,19 +689,20 @@ impl<'d> Rewrite<'_, 'd> {
                         continue;
                     }
                     work.one()?;
-                    let Decided::Keep(nodes) =
-                        self.decide(declared, shapes[predicate as usize], graph_at, tuple, work)?
-                    else {
-                        continue;
+                    let nodes = match self.decide(declared, graph_at, tuple, work)? {
+                        Decided::Keep(nodes) => nodes,
+                        Decided::Drop { ambiguous } => {
+                            self.dropped += 1;
+                            self.ambiguous += usize::from(ambiguous);
+                            continue;
+                        }
                     };
                     let mut nodes = nodes.into_iter();
                     let stated: Vec<Term> = tuple
                         .iter()
                         .zip(declared.columns.iter())
                         .map(|(&term, sort)| match own(doc, sort, term) {
-                            (Sort::Word, word) => {
-                                Term::Word(terms.words[word as usize].expect("made"))
-                            }
+                            (Sort::Word, word) => Term::Word(terms.words[word as usize]),
                             (Sort::Workspace, workspace) => Term::Workspace(workspace),
                             (Sort::Value(_), _) => Term::Stored(doc, term),
                             _ => Term::Node(terms.node(nodes.next().expect("one per node column"))),
@@ -665,7 +716,7 @@ impl<'d> Rewrite<'_, 'd> {
             }
             let workspace = self.facts.workspace;
             for (member_at, member) in self.encoded.members.iter().enumerate() {
-                let key = terms.words[member.key as usize].expect("a member's key is stated");
+                let key = terms.words[member.key as usize];
                 for &group in &terms.groups[member_at] {
                     stating.state(
                         predicates[built_in::GROUP as usize],
@@ -701,7 +752,7 @@ impl<'d> Rewrite<'_, 'd> {
         &self,
         builder: &mut Builder,
         predicates: &[PredicateId],
-        terms: &mut Terms,
+        terms: &Terms,
         work: &mut Work,
     ) -> Done<()> {
         let doc = self.defined.doc;
@@ -715,11 +766,11 @@ impl<'d> Rewrite<'_, 'd> {
                 let mut tuple = Vec::with_capacity(declared.columns.len());
                 for (term, sort) in stated.tuple(at).zip(declared.columns.iter()) {
                     tuple.push(match own(doc, sort, term) {
-                        (Sort::Word, word) => Term::Word(terms.word(builder, doc, word)?),
+                        (Sort::Word, word) => Term::Word(terms.words[word as usize]),
                         (Sort::Value(_), _) => Term::Stored(doc, term),
                         (Sort::Workspace, _) => return error("A defining fact names a workspace"),
                         (_, node) if self.removed[node as usize] => continue 'facts,
-                        (_, node) => Term::Node(terms.old(builder, self.defined, node)?),
+                        (_, node) => Term::Node(terms.old[node as usize]),
                     });
                 }
                 builder.define(predicates[predicate], &tuple)?;
@@ -736,7 +787,6 @@ impl<'d> Rewrite<'_, 'd> {
         terms: &mut Terms,
         work: &mut Work,
     ) -> Done<()> {
-        let doc = self.defined.doc;
         let defined = self.defined;
         let new = |predicate: PredicateId| predicates[predicate as usize];
         let encoding = &self.encoded.encoding;
@@ -763,7 +813,7 @@ impl<'d> Rewrite<'_, 'd> {
                 (new(built_in::MODULE), defined.modules(first)),
             ] {
                 for word in words {
-                    let word = terms.word(builder, doc, word)?;
+                    let word = terms.words[word as usize];
                     builder.define(predicate, &[Term::Node(node), Term::Word(word)])?;
                 }
             }
@@ -783,7 +833,7 @@ impl<'d> Rewrite<'_, 'd> {
                 let encoded = &encoding.groups[read.encoded];
                 work.steps(encoded.direct.len() + encoded.replacements.len() + 1)?;
                 for name in defined.names(read.group) {
-                    let name = terms.word(builder, doc, name)?;
+                    let name = terms.words[name as usize];
                     builder.define(new(built_in::NAME), &[Term::Node(node), Term::Word(name)])?;
                 }
                 for &direct in &encoded.direct {

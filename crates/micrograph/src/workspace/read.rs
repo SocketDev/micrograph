@@ -5,7 +5,8 @@ use rustc_hash::FxHashMap;
 
 use crate::facts::predicates as built_in;
 use crate::facts::{
-    Column, Document, Graph, NodeId, PredicateId, Relation, Sort, Tuples, WordId, WorkspaceId,
+    Column, Document, Graph, NodeId, PredicateId, Relation, Sort, Stored, Tuples, WordId,
+    WorkspaceId,
 };
 use crate::work::{Done, Work, error};
 
@@ -255,14 +256,10 @@ impl Expanded {
                 columns: (0..width).map(|at| stated.column(at).to_vec()).collect(),
             };
         }
-        let mut rows: Vec<Vec<u32>> = Vec::with_capacity(relation.len());
-        expand(relation, &mut |tuple| rows.push(tuple.to_vec()));
-        rows.sort_unstable();
-        rows.dedup();
+        let mut rows = Vec::with_capacity(relation.len() * width);
+        expand(relation, &mut |tuple| rows.extend_from_slice(tuple));
         Expanded {
-            columns: (0..width)
-                .map(|column| rows.iter().map(|row| row[column]).collect())
-                .collect(),
+            columns: Stored::from_rows(width, rows).columns,
         }
     }
 
@@ -289,32 +286,38 @@ impl Expanded {
     }
 }
 
-/// One graph's stated facts of the spec's predicates, covered ones expanded.
+pub(crate) const MEMBER_FACTS: [PredicateId; 7] = [
+    built_in::MEMBER,
+    built_in::ROOT,
+    built_in::MEMBER_PACKAGE,
+    built_in::GROUP,
+    built_in::DECLARED_AT,
+    built_in::WRITTEN_AT,
+    built_in::DEFINED_AT,
+];
+
+/// One graph's stated facts of some of the spec's predicates, covered ones
+/// expanded.
 pub(crate) struct GraphFacts {
     pub workspaces: u32,
-    member: Expanded,
-    root: Expanded,
-    member_package: Expanded,
-    group: Expanded,
-    unreached: Expanded,
-    declared_at: Expanded,
-    written_at: Expanded,
-    defined_at: Expanded,
+    read: Vec<(PredicateId, Expanded)>,
 }
 
 impl GraphFacts {
-    pub fn of(expand: &mut Expand<'_>, graph: Graph<'_>) -> GraphFacts {
-        let mut read = |predicate| Expanded::of(expand, graph.relation(predicate));
+    pub fn of(expand: &mut Expand<'_>, graph: Graph<'_>, predicates: &[PredicateId]) -> GraphFacts {
         GraphFacts {
             workspaces: graph.workspaces(),
-            member: read(built_in::MEMBER),
-            root: read(built_in::ROOT),
-            member_package: read(built_in::MEMBER_PACKAGE),
-            group: read(built_in::GROUP),
-            unreached: read(built_in::UNREACHED),
-            declared_at: read(built_in::DECLARED_AT),
-            written_at: read(built_in::WRITTEN_AT),
-            defined_at: read(built_in::DEFINED_AT),
+            read: predicates
+                .iter()
+                .map(|&predicate| (predicate, Expanded::of(expand, graph.relation(predicate))))
+                .collect(),
+        }
+    }
+
+    fn relation(&self, predicate: PredicateId) -> &Expanded {
+        match self.read.iter().find(|(read, _)| *read == predicate) {
+            Some((_, relation)) => relation,
+            None => panic!("predicate {predicate} was not read"),
         }
     }
 
@@ -333,24 +336,12 @@ pub(crate) struct WorkspaceFacts<'g> {
 }
 
 impl<'g> WorkspaceFacts<'g> {
-    /// The keys facts of the workspace name as members, in word order.
-    pub fn keys(&self, with_groups_only: bool) -> Vec<WordId> {
-        let graph = self.graph;
+    /// The keys facts of `predicates` name as the workspace's members, in
+    /// word order.
+    pub fn keys(&self, predicates: &[PredicateId]) -> Vec<WordId> {
         let mut keys: Vec<WordId> = Vec::new();
-        let relations: &[&Expanded] = if with_groups_only {
-            &[&graph.group, &graph.declared_at]
-        } else {
-            &[
-                &graph.member,
-                &graph.root,
-                &graph.member_package,
-                &graph.group,
-                &graph.declared_at,
-                &graph.written_at,
-                &graph.defined_at,
-            ]
-        };
-        for relation in relations {
+        for &predicate in predicates {
+            let relation = self.graph.relation(predicate);
             keys.extend_from_slice(relation.column_within(&[self.workspace]));
         }
         keys.sort_unstable();
@@ -360,27 +351,33 @@ impl<'g> WorkspaceFacts<'g> {
 
     /// Sorted, with no repeats.
     pub fn groups(&self, key: WordId) -> &'g [NodeId] {
-        self.graph.group.column_within(&[self.workspace, key])
+        self.graph
+            .relation(built_in::GROUP)
+            .column_within(&[self.workspace, key])
     }
 
     pub fn packages(&self, key: WordId) -> &'g [WordId] {
         self.graph
-            .member_package
+            .relation(built_in::MEMBER_PACKAGE)
             .column_within(&[self.workspace, key])
     }
 
     pub fn unreached(&self) -> &'g [NodeId] {
-        self.graph.unreached.column_within(&[self.workspace])
+        self.graph
+            .relation(built_in::UNREACHED)
+            .column_within(&[self.workspace])
     }
 
     /// Sorted; a dependency declared at two locations is listed twice.
     pub fn declared(&self, key: WordId) -> &'g [NodeId] {
-        self.graph.declared_at.column_within(&[self.workspace, key])
+        self.graph
+            .relation(built_in::DECLARED_AT)
+            .column_within(&[self.workspace, key])
     }
 
     /// The `writtenAt` facts of a member: dependencies and location values.
     pub fn written_at(&self, key: WordId) -> (&'g [NodeId], &'g [u32]) {
-        let relation = &self.graph.written_at;
+        let relation = self.graph.relation(built_in::WRITTEN_AT);
         if relation.len() == 0 {
             return (&[], &[]);
         }
@@ -392,7 +389,9 @@ impl<'g> WorkspaceFacts<'g> {
     }
 
     pub fn defined_at(&self, key: WordId) -> &'g [u32] {
-        self.graph.defined_at.column_within(&[self.workspace, key])
+        self.graph
+            .relation(built_in::DEFINED_AT)
+            .column_within(&[self.workspace, key])
     }
 }
 

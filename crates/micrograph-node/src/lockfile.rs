@@ -264,6 +264,7 @@ impl Task for FinishTask {
             dependency_of,
             groups,
             unreached,
+            ..
         } = guarded(&self.state, |state| state.workspace.finish(&self.rank))?;
         let (depends_on_starts, depends_on) = flat(depends_on.into_iter());
         let (replacement_starts, replacements) = flat(groups.iter().map(|group| {

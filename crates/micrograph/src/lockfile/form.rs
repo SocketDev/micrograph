@@ -1,13 +1,15 @@
+use std::convert::Infallible;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::graph::document::NodeProblem;
 use crate::graph::records::Records;
 use crate::graph::unknown::reaching_unknown;
-use crate::lockfile::encoding::{Encoding, Graph, Workspace};
+use crate::lockfile::compare::{FormDiff, Stated, StatedGroup, compare};
+use crate::lockfile::encoding::{Graph, Workspace};
 use crate::spec::{Extension, Param, Spec};
 use crate::util::bytes::HeapBytes;
 use crate::util::js::compare_code_units;
-use crate::util::refine::{Rankable, rank_by_first};
 use crate::work::{Done, error};
 
 /// The paths of the overlay the extension's `declarations` names: each
@@ -487,12 +489,6 @@ impl<'a> MemberTrees<'a> {
     }
 }
 
-struct Group {
-    at: i32,
-    direct: Vec<i32>,
-    replacements: Vec<(i32, i32)>,
-}
-
 const UNWRITTEN: &str = "its dependencies are not the ones its trees are written as";
 
 impl Document<'_> {
@@ -515,8 +511,11 @@ impl Document<'_> {
         let mut context_ids: FxHashMap<Vec<(i32, i32)>, usize> = FxHashMap::default();
         context_ids.insert(Vec::new(), 0);
         let mut contexts: Vec<FxHashMap<i32, i32>> = vec![FxHashMap::default()];
-        let mut groups: Vec<Group> = Vec::new();
-        for &member in self.targets(workspace, shape.members) {
+        let mut groups: Vec<i32> = Vec::new();
+        let mut stated_groups: Vec<StatedGroup<i32>> = Vec::new();
+        let mut all_declared: Vec<Vec<i32>> = Vec::new();
+        let members = self.targets(workspace, shape.members);
+        for &member in members {
             let mut trees = MemberTrees::new(self.records, shape.depends_on, labels);
             let mut member_contexts: Vec<usize> = Vec::new();
             let mut directs: Vec<Vec<u32>> = Vec::new();
@@ -549,16 +548,18 @@ impl Document<'_> {
                         .collect(),
                 );
                 trees.read(&contexts);
-                groups.push(Group {
-                    at: group,
+                groups.push(group);
+                stated_groups.push(StatedGroup {
                     direct,
                     replacements,
                 });
             }
-            let declared: Vec<u32> = self
+            let member_declared = self
                 .declared_by
                 .as_ref()
-                .map_or(&[][..], |declared| declared.of(workspace, member))
+                .map_or(&[][..], |declared| declared.of(workspace, member));
+            all_declared.push(member_declared.to_vec());
+            let declared: Vec<u32> = member_declared
                 .iter()
                 .map(|&dependency| {
                     let context = member_contexts
@@ -576,134 +577,36 @@ impl Document<'_> {
             unread.position(0, dependency);
         }
         encoder.add_member(&unread.graph(&contexts), &[], &[], &[]);
-        self.differs(
-            labels,
-            &encoder.finish(&labels.identity),
-            &groups,
+        let stated = Stated {
+            groups: &stated_groups,
             unreached,
-        )
-    }
-
-    fn differs(
-        &self,
-        labels: &Labels,
-        encoding: &Encoding,
-        groups: &[Group],
-        unreached: &[i32],
-    ) -> Option<String> {
-        let shape = self.shape;
-        let mut recorded: Vec<i32> = Vec::new();
-        let mut local_of: FxHashMap<i32, u32> = FxHashMap::default();
-        let local =
-            |local_of: &mut FxHashMap<i32, u32>, dependency: i32, recorded: &mut Vec<i32>| -> u32 {
-                *local_of.entry(dependency).or_insert_with(|| {
-                    recorded.push(dependency);
-                    (recorded.len() - 1) as u32
-                })
-            };
-        for Group {
-            direct,
-            replacements,
-            ..
-        } in groups
-        {
-            for &dependency in direct {
-                local(&mut local_of, dependency, &mut recorded);
+            declared: &all_declared,
+            listing: self.declared_by.is_some(),
+        };
+        let children = |dependency: i32, below: &mut Vec<i32>| {
+            below.extend_from_slice(self.targets(dependency, shape.depends_on));
+            Ok(())
+        };
+        let encoding = encoder.finish(&labels.identity);
+        let Ok(found) = compare::<_, Infallible>(&stated, &encoding, children, |at| labels.of(at));
+        Some(match found? {
+            FormDiff::Unwritten => UNWRITTEN.into(),
+            FormDiff::Direct(at) => format!(
+                "{} has direct dependencies its tree does not write",
+                self.group_named(groups[at])
+            ),
+            FormDiff::Replacements(at) => format!(
+                "{} has replacements its tree does not write",
+                self.group_named(groups[at])
+            ),
+            FormDiff::Listed(dependency) => {
+                format!("it lists {dependency} as unreached, which a group reads alike")
             }
-            for &(from, to) in replacements {
-                local(&mut local_of, from, &mut recorded);
-                local(&mut local_of, to, &mut recorded);
-            }
-        }
-        for &dependency in unreached {
-            local(&mut local_of, dependency, &mut recorded);
-        }
-        let mut edges = Rankable::new();
-        let mut at = 0;
-        while at < recorded.len() {
-            for &child in self.targets(recorded[at], shape.depends_on) {
-                edges.target(local(&mut local_of, child, &mut recorded) as i32);
-            }
-            edges.end_list(false);
-            edges.end_node();
-            at += 1;
-        }
-        let written = recorded.len();
-        if encoding.contents.len() != written {
-            return Some(UNWRITTEN.into());
-        }
-        for targets in &encoding.depends_on {
-            for &target in targets {
-                edges.target((target as usize + written) as i32);
-            }
-            edges.end_list(false);
-            edges.end_node();
-        }
-        let size = 2 * written;
-        let firsts = recorded
-            .iter()
-            .map(|&dependency| labels.of(dependency))
-            .chain(encoding.contents.iter().copied());
-        let rank = rank_by_first(&edges, firsts);
-        let of_document = |dependency: i32| rank[local_of[&dependency] as usize];
-        let of_encoding = |dependency: u32| rank[dependency as usize + written];
-        let mut sides = vec![0u8; size];
-        for at in 0..written {
-            sides[rank[at] as usize] |= 1;
-            sides[rank[at + written] as usize] |= 2;
-        }
-        if sides.iter().any(|&side| side == 1 || side == 2) {
-            return Some(UNWRITTEN.into());
-        }
-        for (index, group) in groups.iter().enumerate() {
-            let encoded = encoding.groups.get(index);
-            let same_direct = encoded.is_some_and(|encoded| {
-                group
-                    .direct
-                    .iter()
-                    .map(|&dependency| of_document(dependency))
-                    .eq(encoded
-                        .direct
-                        .iter()
-                        .map(|&dependency| of_encoding(dependency)))
-            });
-            let Some(encoded) = encoded.filter(|_| same_direct) else {
-                return Some(format!(
-                    "{} has direct dependencies its tree does not write",
-                    self.group_named(group.at)
-                ));
-            };
-            let mut have: Vec<_> = group
-                .replacements
-                .iter()
-                .map(|&(from, to)| (of_document(from), of_document(to)))
-                .collect();
-            let mut want: Vec<_> = encoded
-                .replacements
-                .iter()
-                .map(|&(from, to)| (of_encoding(from), of_encoding(to)))
-                .collect();
-            have.sort_unstable();
-            want.sort_unstable();
-            if have != want {
-                return Some(format!(
-                    "{} has replacements its tree does not write",
-                    self.group_named(group.at)
-                ));
-            }
-        }
-        self.declared_by.as_ref()?;
-        // Which dependencies a member records is not in the document, so only the
-        // unreached it lists are checked, not the ones it might leave out.
-        let listable: FxHashSet<u32> = encoding
-            .unreached
-            .iter()
-            .map(|&dependency| of_encoding(dependency))
-            .collect();
-        unreached
-            .iter()
-            .find(|&&dependency| !listable.contains(&of_document(dependency)))
-            .map(|unlisted| format!("it lists {unlisted} as unreached, which a group reads alike"))
+            FormDiff::Unlisted(member, dependency) => format!(
+                "member {} declares {dependency}, which none of its groups reaches, and it is not listed as unreached",
+                members[member]
+            ),
+        })
     }
 }
 

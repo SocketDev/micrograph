@@ -64,6 +64,9 @@ pub struct Encoding {
     pub dependency_of: Vec<i32>,
     pub groups: Vec<EncodedGroup>,
     pub unreached: Vec<u32>,
+    /// Each member, by the order added, and dependency it declares that
+    /// none of its groups reaches: listed in `unreached`.
+    pub declared_unreached: Vec<(usize, u32)>,
 }
 
 struct Group {
@@ -326,13 +329,15 @@ impl Workspace {
                 }
             })
             .collect();
-        let unreached = self.unreached_dependencies(&encoded, &depends_on, &dependency_at);
+        let (unreached, declared_unreached) =
+            self.unreached_dependencies(&encoded, &depends_on, &dependency_at);
         Encoding {
             contents,
             depends_on,
             dependency_of,
             groups: encoded,
             unreached,
+            declared_unreached,
         }
     }
 
@@ -392,13 +397,14 @@ impl Workspace {
         encoded: &[EncodedGroup],
         depends_on: &[Vec<u32>],
         dependency_at: &impl Fn(u32) -> u32,
-    ) -> Vec<u32> {
+    ) -> (Vec<u32>, Vec<(usize, u32)>) {
         let read = self.read_alike(encoded, depends_on, dependency_at);
         // A listed declaration's dependency may still be one a group of its
         // member reaches, read with a replacement below it; the document then
         // reads the declaration through that group (§5).
         let mut reached_by: Option<(usize, FxHashSet<u32>)> = None;
         let mut unreached = Vec::new();
+        let mut declared = Vec::new();
         for &Unreached { id, listed, member } in &self.unreached {
             let dependency = dependency_at(id);
             let unread = listed && {
@@ -417,11 +423,16 @@ impl Workspace {
                     .as_ref()
                     .is_some_and(|(_, reached)| reached.contains(&dependency))
             };
+            if unread {
+                declared.push((member, dependency));
+            }
             if unread || !read.contains(&dependency) {
                 unreached.push(dependency);
             }
         }
-        distinct(unreached.into_iter())
+        declared.sort_unstable();
+        declared.dedup();
+        (distinct(unreached.into_iter()), declared)
     }
 
     // The unreached dependencies a group reads with no replacement in its

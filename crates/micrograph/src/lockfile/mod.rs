@@ -1,3 +1,4 @@
+pub(crate) mod compare;
 pub mod encoding;
 pub mod form;
 pub mod roles;

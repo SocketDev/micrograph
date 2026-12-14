@@ -1,6 +1,6 @@
 //! Corpus cases of W13 and §7's projection, run on fact documents through the bridge.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use micrograph::bridge::{Bridged, Overlaid, Stated, bridge};
 use micrograph::facts::Document;
 use micrograph::workspace::{
-    Completeness, Projector, RecordOf, lockfile_form_breaks, project_workspace,
+    Completeness, FormBreakKind, Projector, RecordOf, lockfile_form_breaks, project_workspace,
 };
 use micrograph::{Done, LoadOptions, Meter, Records, Refusal, Registry, Spec, Work, load_overlays};
 
@@ -173,20 +173,38 @@ impl Overlaid for Declared {
     }
 }
 
-fn broken_at(case: &Value) -> BTreeSet<i64> {
+// The kind of break the old store's wording names.
+fn kind_of(detail: &str) -> FormBreakKind {
+    let kinds = [
+        ("its trees are written as", FormBreakKind::Unwritten),
+        ("has direct dependencies", FormBreakKind::Direct),
+        ("has replacements", FormBreakKind::Replacements),
+        ("which a group reads alike", FormBreakKind::Listed),
+        ("which none of its groups reaches", FormBreakKind::Unlisted),
+    ];
+    match kinds.iter().find(|(wording, _)| detail.contains(wording)) {
+        Some(&(_, kind)) => kind,
+        None => panic!("no kind of break: {detail}"),
+    }
+}
+
+fn broken_at(case: &Value) -> BTreeMap<i64, FormBreakKind> {
     case["expected"]
         .as_array()
         .expect("expected problems")
         .iter()
-        .map(|problem| problem["at"].as_i64().expect("a workspace"))
+        .map(|problem| {
+            let at = problem["at"].as_i64().expect("a workspace");
+            (at, kind_of(problem["detail"].as_str().expect("a detail")))
+        })
         .collect()
 }
 
 const UNDECLARED: &str = ", no declarations overlay";
 
-// W13's breaks by workspace record, as the case expects them and
-// the facts' through the bridge: a workspace two producers list breaks
-// where either of its graphs' copies does. Every reader knows `declaredAt`,
+// W13's breaks by workspace record and kind, as the case expects them and
+// the facts' through the bridge: a workspace two producers list breaks as
+// either of its graphs' copies does. Every reader knows `declaredAt`,
 // so a case read without the declarations overlay breaks as its twin with it.
 #[test]
 fn lockfile_form_corpus() {
@@ -214,23 +232,29 @@ fn lockfile_form_corpus() {
         let (spec, records, bridged) = bridged_with(text, Some(&mut declared));
         let start = starts(&spec, &records)["workspace"] as i32;
         let found = lockfile_form_breaks(&bridged.document, &mut work()).expect("checked");
-        let broken: BTreeSet<i64> = bridged
-            .workspaces
-            .iter()
-            .filter(|(_, (graph, workspace))| {
-                found
-                    .iter()
-                    .any(|at| at.graph == *graph && at.workspace == *workspace)
-            })
-            .map(|(&(_, workspace), _)| i64::from(workspace - start))
-            .collect();
+        let mut kinds: BTreeMap<i64, Vec<FormBreakKind>> = BTreeMap::new();
+        for (&(_, workspace), (graph, local)) in &bridged.workspaces {
+            let copy = found
+                .iter()
+                .find(|at| at.graph == *graph && at.workspace == *local);
+            if let Some(copy) = copy {
+                kinds
+                    .entry(i64::from(workspace - start))
+                    .or_default()
+                    .push(copy.kind);
+            }
+        }
         let expected = match name.strip_suffix(UNDECLARED) {
             Some(twin) => broken_at(by_name[twin]),
             None => broken_at(case),
         };
-        if broken != expected {
+        let agree = kinds.len() == expected.len()
+            && expected
+                .iter()
+                .all(|(at, kind)| kinds.get(at).is_some_and(|found| found.contains(kind)));
+        if !agree {
             failed.push(format!(
-                "{name}\n  expected {expected:?}\n  found    {broken:?} {:?}",
+                "{name}\n  expected {expected:?}\n  found    {kinds:?} {:?}",
                 found.iter().map(|at| &at.detail).collect::<Vec<_>>()
             ));
         }
