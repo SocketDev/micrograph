@@ -238,6 +238,14 @@ impl<T: Task + 'static> ToNapiValue for Queued<T> {
     }
 }
 
+/// Runs `work` on the engine's threads, its outcome unseen.
+pub(crate) fn in_background(work: impl FnOnce() + Send + 'static) -> napi::Result<()> {
+    POOL.queue(Box::new(move || {
+        work();
+        Box::new(|| {})
+    }))
+}
+
 pub(crate) fn engine_thread(work: impl FnOnce() + Send + 'static) -> napi::Result<()> {
     thread::Builder::new()
         .name("micrograph".into())

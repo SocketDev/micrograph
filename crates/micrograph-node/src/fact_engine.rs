@@ -1,6 +1,6 @@
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::sync::{Arc, Mutex, RwLock, TryLockError, Weak};
 use std::time::Instant;
 
 use napi::{Env, Task};
@@ -12,10 +12,8 @@ use micrograph::{
 };
 
 use crate::facts::NativeFactDocument;
-use crate::pool::Queued;
-use crate::{
-    LARGEST_STRING, Options, Release, bytes, closed, drawing, failed, invalid, locked, thrown,
-};
+use crate::pool::{Queued, in_background};
+use crate::{LARGEST_STRING, Options, bytes, closed, drawing, failed, invalid, locked, thrown};
 
 // An engine and the cursors of its runs, all dropped once it closes; a run in
 // flight holds the engine until it ends.
@@ -37,9 +35,18 @@ pub struct Held {
 }
 
 impl Held {
+    // A run that ends early leaves the cache to settle (§8 B6), off the JS
+    // thread; one being written ends in its own task.
     fn release(&self) {
         self.closed.store(true, Ordering::Release);
-        self.run.release();
+        let taken = match self.run.try_lock() {
+            Ok(mut run) => run.take(),
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner().take(),
+            Err(TryLockError::WouldBlock) => None,
+        };
+        if let Some(run) = taken {
+            let _ = in_background(move || ended_early(run));
+        }
     }
 
     fn closed(&self) -> bool {
@@ -154,6 +161,11 @@ impl Slot {
         self.release_on(engine);
         Err(failed("engine", cause))
     }
+}
+
+fn ended_early((engine, cursor): (Arc<FactEngine>, FactCursor)) {
+    drop(cursor);
+    engine.settle();
 }
 
 fn stream_closed() -> napi::Error {
@@ -364,8 +376,12 @@ impl Task for FactNextTask {
             cursor.next(engine, self.max_bytes, LARGEST_STRING)
         });
         let ended = chunk.as_ref().map_or(true, |chunk| chunk.end);
-        if ended || self.held.closed() || self.slot.closed() {
+        if ended {
             *run = None;
+        } else if (self.held.closed() || self.slot.closed())
+            && let Some(early) = run.take()
+        {
+            ended_early(early);
         }
         chunk.map(|chunk| chunk.json)
     }
