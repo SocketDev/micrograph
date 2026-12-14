@@ -108,9 +108,11 @@ export class MicroSBOMScope extends FactScope {
       this.walked('unreached', [this.term<'workspace'>(source), this.term<'dependency'>(node)] as const),
   }
 
-  readonly closure = {
-    dependsOn: (from?: FactSlot<'dependency'>, to?: FactSlot<'dependency'>, options: FactClosureOptions = {}): readonly [FactVar<'dependency'>, FactVar<'dependency'>] =>
-      this.closed('dependsOn', [this.term<'dependency'>(from), this.term<'dependency'>(to)] as const, options),
+  get closure() {
+    return {
+      dependsOn: (from?: FactSlot<'dependency'>, to?: FactSlot<'dependency'>, options: FactClosureOptions = {}): readonly [FactVar<'dependency'>, FactVar<'dependency'>] =>
+        this.closed('dependsOn', [this.term<'dependency'>(from), this.term<'dependency'>(to)] as const, options),
+    }
   }
 
   /** `package(dependency, packageTerm)`, identifying. */

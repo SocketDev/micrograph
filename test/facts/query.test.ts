@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { factEngine } from '@socketsecurity/micrograph/fact-engine'
-import { FactParamQuery, eq, field, glob } from '@socketsecurity/micrograph/fact-query'
+import { FactParamQuery, cmp, eq, field, glob } from '@socketsecurity/micrograph/fact-query'
 import { microSBOMBuilder, microSBOMQueries } from '@socketsecurity/micrograph/micro-sbom-facts'
 
 import { DECLARATIONS, builder, queries } from '../helpers/example-facts.generated.js'
@@ -217,6 +217,41 @@ describe('typed fact queries', () => {
     await expect(engine.run(q.terms('dependency'))).rejects.toThrow(/closed/)
   })
 
+  it('pass infinite budgets and limits, and name a non-finite depth or bound', async () => {
+    const engine = await factEngine(await reactor())
+    const all = await engine.run(q.terms('dependency'), {
+      budget: Infinity,
+      timeLimitMs: Infinity,
+      memoryLimit: Infinity,
+      limits: { maxDepth: Infinity, maxNodes: Infinity, maxParamValues: Infinity },
+    })
+    expect(items(all)).toHaveLength(6)
+    const below = q.match(($, test) => {
+      const [, k, , value] = $.declaredAt()
+      test(value, field('start', cmp('<', Infinity)))
+      return [k]
+    })
+    await expect(engine.run(below)).rejects.toThrow(/finite number, not Infinity/)
+    await expect(engine.run(q.dependents(packageNamed(FA1), { depth: Infinity }))).rejects.toThrow(/positive whole depth, not Infinity/)
+    const at = q.match(($, test) => {
+      const [, k, , value] = $.declaredAt()
+      test(value, field('start', eq(Infinity)))
+      return [k]
+    })
+    await expect(engine.run(at)).rejects.toThrow('eq takes JSON values')
+    const onDate = eq(new Date(0).toJSON())
+    Object.assign(onDate.json, { value: new Date(0) })
+    const dated = q.match(($, test) => {
+      const [, k, , value] = $.declaredAt()
+      test(value, field('file', onDate))
+      return [k]
+    })
+    await expect(engine.run(dated)).rejects.toThrow('eq takes JSON values')
+    const nan = { maxDepth: Number.NaN, maxNodes: 4096, maxParamValues: 1 }
+    await expect(engine.run(q.terms('dependency'), { limits: nan })).rejects.toThrow('The depth limit is no number')
+    engine.close()
+  })
+
   it('read a sub-query anew for each rows pattern, and through nested ones', async () => {
     const engine = await factEngine(await reactor())
     const guavas = dependencyOf(GUAVA)
@@ -301,6 +336,43 @@ describe('typed fact queries', () => {
     const spec = await factEngine(document)
     await expect(spec.run(remote)).rejects.toThrow(/example\.registry/)
     spec.close()
+  })
+
+  it("close over a client's predicate of two columns of one sort", async () => {
+    const b = builder()
+    const producer = b.producer({ tool: 'example' })
+    const workspace = producer.workspace()
+    const app = workspace.member('app')
+    const [alpha, beta, gamma] = ['alpha@1.0.0', 'beta@1.0.0', 'gamma@1.0.0'].map((id) => workspace.dependency(id))
+    if (alpha === undefined || beta === undefined || gamma === undefined) {
+      throw new Error('No dependencies')
+    }
+    app.group('main').direct(alpha, beta, gamma)
+    b.state.example.uses(producer.terms(app.dependency(alpha), app.dependency(beta)))
+    b.state.example.uses(producer.terms(app.dependency(beta), app.dependency(gamma)))
+    await workspace.commit()
+    const client = queries()
+    const reached = client.match(($) => {
+      const [a] = $.package(undefined, 'alpha@1.0.0')
+      const [, d] = $.closure.example.uses(a)
+      const [, x] = $.package(d)
+      return [x]
+    })
+    const engine = await factEngine(await b.finish(), { predicates: DECLARATIONS })
+    const answer = await engine.run(reached)
+    expect(items(answer)).toHaveLength(2)
+    const spec = await engine.run(client.match(($) => [$.closure.dependsOn()[1]]))
+    expect(spec.status).toBe('ok')
+    engine.close()
+  })
+
+  it('refuse a marks query that would read a non-JSON value', async () => {
+    const marks = q.match(($, test) => {
+      const [, , d, value] = $.declaredAt()
+      test(value, field('start', eq(Number.NaN)))
+      return [d]
+    })
+    await expect(factEngine(await reactor(), { marks })).rejects.toThrow('eq takes JSON values')
   })
 
   it('count marked dependencies as unresolved', async () => {
