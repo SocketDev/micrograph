@@ -6,7 +6,7 @@ use crate::facts::predicates::{
     DEPENDS_ON, DIRECT, GROUP, MEMBER, NAME, PACKAGE, REPLACED, ROOT, UNREACHED, UNRESOLVED,
     WRITTEN_AT,
 };
-use crate::facts::{BNode, Builder, Document, Sort, Term, Value};
+use crate::facts::{BNode, Builder, Document, Sort, Term, Value, Values};
 use crate::testing::Random;
 use crate::work::unmetered;
 
@@ -365,6 +365,34 @@ fn stored_values_and_predicates_carry_over() {
 }
 
 #[test]
+fn a_held_value_states_what_the_value_itself_states() {
+    let value = json!({"file": "package-lock.json", "lines": [1, 2.5, -3], "ok": true});
+    let mut held = Values::default();
+    let id = held.json(&value);
+    let documents: Vec<Vec<u8>> = [Term::Value(&value), Term::Held(&held, id)]
+        .into_iter()
+        .map(|term| {
+            let mut builder = Builder::new(&mut unmetered());
+            let note = builder
+                .declare(
+                    "test.note",
+                    &[Sort::Word],
+                    Some(&json!({"type": "json"})),
+                    &[],
+                )
+                .unwrap();
+            let word = builder.word("w").unwrap();
+            builder
+                .graph()
+                .state(note, &[Term::Word(word), term])
+                .unwrap();
+            text_of(&builder.finish(&mut unmetered()).unwrap())
+        })
+        .collect();
+    assert_eq!(documents[0], documents[1]);
+}
+
+#[test]
 fn numbering_maps_what_was_staged() {
     let mut builder = Builder::new(&mut unmetered());
     let b = package(&mut builder, "b");
@@ -599,6 +627,12 @@ fn reach_of(
 }
 
 fn uses(seed: u64) -> Uses {
+    uses_stated(seed, false)
+}
+
+/// With `every`, each fact stated for every value of a covered column is
+/// stated once, as `Term::Every`.
+fn uses_stated(seed: u64, every_term: bool) -> Uses {
     let mut random = Random(seed);
     let mut builder = Builder::new(&mut unmetered());
     let count = 3 + random.index(8);
@@ -691,8 +725,25 @@ fn uses(seed: u64) -> Uses {
         for (node, &dependency) in nodes.iter().enumerate() {
             for value in ["x", "y"] {
                 let every = random.below(2) == 0;
+                if every_term && every && reached.iter().any(|reached| reached.contains(&node)) {
+                    graph
+                        .state(
+                            written,
+                            &[
+                                Term::Workspace(workspace),
+                                Term::Every,
+                                Term::Node(dependency),
+                                Term::Value(&json!(value)),
+                            ],
+                        )
+                        .unwrap();
+                }
                 for (key, &word) in keys.iter().enumerate() {
                     let state = if reached[key].contains(&node) {
+                        if every_term && every {
+                            facts.insert(format!("at k{key} p{node} {value}"));
+                            continue;
+                        }
                         every || random.below(2) == 0
                     } else {
                         random.below(5) == 0
@@ -719,8 +770,26 @@ fn uses(seed: u64) -> Uses {
                 let reach = reach_of(group, &direct, &replaced, &children);
                 for value in ["a", "b", "c"] {
                     let every = random.below(2) == 0;
+                    if every_term && every {
+                        graph
+                            .state(
+                                used,
+                                &[
+                                    Term::Workspace(workspace),
+                                    Term::Word(word),
+                                    Term::Node(group_node),
+                                    Term::Every,
+                                    Term::Value(&json!(value)),
+                                ],
+                            )
+                            .unwrap();
+                    }
                     for (node, &dependency) in nodes.iter().enumerate() {
                         let state = if reach.contains(&node) {
+                            if every_term && every {
+                                facts.insert(format!("k{key} g{group} p{node} {value}"));
+                                continue;
+                            }
                             every || random.below(2) == 0
                         } else {
                             random.below(5) == 0
@@ -1242,4 +1311,231 @@ fn what_no_fact_names_changes_no_bytes() {
     };
     builder.raw(Some(graph), UNREACHED, &[7, a]).unwrap();
     assert_eq!(text_of(&builder.finish(&mut unmetered()).unwrap()), text);
+}
+
+#[test]
+fn every_states_what_each_fact_states() {
+    let bytes = |document: &Document| {
+        let mut text = Vec::new();
+        document.write(&mut text, &mut unmetered()).unwrap();
+        text
+    };
+    for seed in 1..300 {
+        let (full, every) = (uses_stated(seed, false), uses_stated(seed, true));
+        assert_eq!(every.stated, full.stated, "seed {seed}");
+        assert_eq!(use_facts(&every.document), every.stated, "seed {seed}");
+        assert_eq!(bytes(&every.document), bytes(&full.document), "seed {seed}");
+        for (x, y) in every.document.graphs().zip(full.document.graphs()) {
+            for ((_, x), (_, y)) in x.relations().zip(y.relations()) {
+                assert_eq!(x.len(), y.len(), "seed {seed}");
+            }
+        }
+    }
+}
+
+#[test]
+fn every_takes_only_a_covered_column() {
+    let mut builder = Builder::new(&mut unmetered());
+    let used = builder
+        .declare(
+            "test.use",
+            &[Sort::Workspace, Sort::Word, Sort::Group, Sort::Dependency],
+            None,
+            &[],
+        )
+        .unwrap();
+    let group = builder.group().unwrap();
+    let key = builder.word("k").unwrap();
+    assert!(
+        builder
+            .define(NAME, &[Term::Node(group), Term::Every])
+            .is_err()
+    );
+    let mut graph = builder.graph();
+    let workspace = graph.workspace();
+    let at = |column: usize| {
+        let mut terms = vec![
+            Term::Workspace(workspace),
+            Term::Word(key),
+            Term::Node(group),
+            Term::Every,
+        ];
+        terms.swap(column, 3);
+        terms
+    };
+    for column in 0..3 {
+        assert!(graph.state(used, &at(column)).is_err(), "column {column}");
+    }
+    graph.state(used, &at(3)).unwrap();
+    assert!(builder.finish(&mut unmetered()).unwrap().graphs().len() == 0);
+}
+
+#[test]
+fn every_counts_in_the_order_of_workspaces() {
+    let build = |every: bool, values: [&str; 2]| {
+        let mut builder = Builder::new(&mut unmetered());
+        let nodes = [package(&mut builder, "a"), package(&mut builder, "b")];
+        edge(&mut builder, nodes[0], nodes[1]);
+        let group = builder.group().unwrap();
+        let name = builder.word("g").unwrap();
+        builder
+            .define(NAME, &[Term::Node(group), Term::Word(name)])
+            .unwrap();
+        builder
+            .define(DIRECT, &[Term::Node(group), Term::Node(nodes[0])])
+            .unwrap();
+        let used = builder
+            .declare(
+                "test.use",
+                &[Sort::Workspace, Sort::Word, Sort::Group, Sort::Dependency],
+                Some(&json!({"type": "string"})),
+                &[],
+            )
+            .unwrap();
+        let key = builder.word("k").unwrap();
+        let mut graph = builder.graph();
+        for value in values {
+            let workspace = graph.workspace();
+            let at = || {
+                [
+                    Term::Workspace(workspace),
+                    Term::Word(key),
+                    Term::Node(group),
+                ]
+            };
+            graph.state(GROUP, &at()).unwrap();
+            let value = json!(value);
+            if every {
+                graph
+                    .state(
+                        used,
+                        &[
+                            Term::Workspace(workspace),
+                            Term::Word(key),
+                            Term::Node(group),
+                            Term::Every,
+                            Term::Value(&value),
+                        ],
+                    )
+                    .unwrap();
+            } else {
+                for node in nodes {
+                    graph
+                        .state(
+                            used,
+                            &[
+                                Term::Workspace(workspace),
+                                Term::Word(key),
+                                Term::Node(group),
+                                Term::Node(node),
+                                Term::Value(&value),
+                            ],
+                        )
+                        .unwrap();
+                }
+            }
+        }
+        let mut text = Vec::new();
+        builder
+            .finish(&mut unmetered())
+            .unwrap()
+            .write(&mut text, &mut unmetered())
+            .unwrap();
+        text
+    };
+    for values in [["x", "y"], ["y", "x"]] {
+        assert_eq!(build(true, values), build(false, values));
+        assert_eq!(build(true, values), build(true, ["x", "y"]));
+    }
+}
+
+#[test]
+fn a_workspace_only_covered_facts_name_is_numbered() {
+    let mut builder = Builder::new(&mut unmetered());
+    let used = builder
+        .declare(
+            "test.use",
+            &[Sort::Workspace, Sort::Word, Sort::Group, Sort::Dependency],
+            None,
+            &[],
+        )
+        .unwrap();
+    let a = package(&mut builder, "a");
+    let group = builder.group().unwrap();
+    let name = builder.word("main").unwrap();
+    builder
+        .define(NAME, &[Term::Node(group), Term::Word(name)])
+        .unwrap();
+    builder
+        .define(DIRECT, &[Term::Node(group), Term::Node(a)])
+        .unwrap();
+    let key = builder.word("k").unwrap();
+    let mut graph = builder.graph();
+    let workspace = graph.workspace();
+    graph
+        .state(
+            used,
+            &[
+                Term::Workspace(workspace),
+                Term::Word(key),
+                Term::Node(group),
+                Term::Every,
+            ],
+        )
+        .unwrap();
+    let document = builder.finish(&mut unmetered()).unwrap();
+    assert_eq!(document.graph(0).workspaces(), 1);
+    assert!(
+        String::from_utf8(text_of(&document))
+            .unwrap()
+            .contains("test.use")
+    );
+}
+
+fn noted(notes: bool) -> Document {
+    let mut builder = Builder::new(&mut unmetered());
+    package(&mut builder, "alpha");
+    let note = builder
+        .declare("test.note", &[Sort::Workspace, Sort::Word], None, &[])
+        .unwrap();
+    let keys = ["b", "a", "c"].map(|key| builder.word(key).unwrap());
+    let only = builder.word("only-a-note").unwrap();
+    let mut graph = builder.graph();
+    for (at, &key) in keys.iter().enumerate() {
+        let workspace = graph.workspace();
+        graph
+            .state(MEMBER, &[Term::Workspace(workspace), Term::Word(keys[0])])
+            .unwrap();
+        if notes {
+            let noted = if at == 0 { only } else { key };
+            graph
+                .state(note, &[Term::Workspace(workspace), Term::Word(noted)])
+                .unwrap();
+        }
+    }
+    builder.finish(&mut unmetered()).unwrap()
+}
+
+#[test]
+fn a_document_writes_without_a_predicate_as_one_never_stating_it() {
+    let note = noted(true)
+        .predicates()
+        .iter()
+        .position(|predicate| &*predicate.name == "test.note")
+        .unwrap() as u32;
+    let mut text = Vec::new();
+    noted(true)
+        .write_without(&[note], &mut text, &mut unmetered())
+        .unwrap();
+    assert_eq!(text, text_of(&noted(false)));
+    let mut unchanged = Vec::new();
+    noted(false)
+        .write_without(&[note], &mut unchanged, &mut unmetered())
+        .unwrap();
+    assert_eq!(unchanged, text_of(&noted(false)));
+    assert!(
+        noted(true)
+            .write_without(&[PACKAGE], &mut Vec::new(), &mut unmetered())
+            .is_err()
+    );
 }

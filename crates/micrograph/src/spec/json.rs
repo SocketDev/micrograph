@@ -2,7 +2,9 @@ use std::fmt;
 
 use rustc_hash::FxHashSet;
 
-use crate::util::i_json::{GRAPH_MAX_DEPTH, has_lone_surrogate, is_noncharacter, nests_too_deep};
+use crate::util::i_json::{
+    GRAPH_MAX_DEPTH, first_noncharacter, has_lone_surrogate, nests_too_deep,
+};
 use crate::util::js::array_index;
 use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 
@@ -49,11 +51,7 @@ impl Json {
         while let Some(part) = pending.pop() {
             match part {
                 Part::Text(text) => {
-                    if let Some(point) = text
-                        .chars()
-                        .map(u32::from)
-                        .find(|&point| is_noncharacter(point))
-                    {
+                    if let Some(point) = first_noncharacter(text) {
                         return Some(point);
                     }
                 }

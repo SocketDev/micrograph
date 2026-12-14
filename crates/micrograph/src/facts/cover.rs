@@ -380,50 +380,119 @@ impl<'d> Contexts<'d> {
 const MEMBERS_BOUND: usize = 4;
 
 /// `stored` split into the facts kept as they are and those a cover
-/// stands for, and how many facts both hold.
+/// stands for, with `given`, covered rows as stated, and how many facts
+/// both hold.
 pub(crate) fn cover(
     stored: Stored,
+    given: Option<Stored>,
     omitted: usize,
     universe: Universe,
     contexts: &mut Contexts,
     groups: Option<&dyn Rows>,
 ) -> Part {
-    let width = stored.columns.len();
+    let given = given.unwrap_or_default();
+    let width = stored.columns.len().max(given.columns.len() + 1);
     let after = omitted + 1..width;
     let mut keep = vec![true; stored.len];
     let mut covered: Vec<u32> = Vec::new();
     let mut keys: HashMap<Box<[u32]>, u64> = HashMap::default();
     let mut tally: HashMap<u64, (u32, u32, usize)> = HashMap::default();
+    let mut stands: HashMap<u64, ()> = HashMap::default();
     let mut row_keys: Vec<Option<u64>> = Vec::new();
     let mut reached: Vec<NodeId> = Vec::new();
     let mut scratch: Vec<u32> = Vec::with_capacity(width);
-    let mut count = 0;
-    let mut start = 0;
-    while start < stored.len {
-        let same = |row: usize| {
-            (0..omitted).all(|column| stored.columns[column][row] == stored.columns[column][start])
-        };
-        let mut end = start + 1;
-        while end < stored.len && same(end) {
-            end += 1;
+    let mut key_of = |values: &mut dyn Iterator<Item = u32>| -> u64 {
+        scratch.clear();
+        scratch.extend(values);
+        match scratch.len() {
+            0 => 0,
+            1 => u64::from(scratch[0]),
+            2 => u64::from(scratch[0]) << 32 | u64::from(scratch[1]),
+            _ => {
+                let fresh = keys.len() as u64;
+                match keys.get(scratch.as_slice()) {
+                    Some(&id) => id,
+                    None => *keys.entry(scratch.as_slice().into()).or_insert(fresh),
+                }
+            }
         }
+    };
+    fn prefix(table: &Stored, row: usize, omitted: usize) -> impl Iterator<Item = u32> + '_ {
+        (0..omitted).map(move |column| table.columns[column][row])
+    }
+    let mut count = 0;
+    let (mut start, mut given_start) = (0, 0);
+    while start < stored.len || given_start < given.len {
+        let order = match (start < stored.len, given_start < given.len) {
+            (true, true) => {
+                prefix(&stored, start, omitted).cmp(prefix(&given, given_start, omitted))
+            }
+            (true, false) => std::cmp::Ordering::Less,
+            _ => std::cmp::Ordering::Greater,
+        };
+        let mut end = start;
+        if order.is_le() {
+            end += 1;
+            while end < stored.len
+                && prefix(&stored, end, omitted).eq(prefix(&stored, start, omitted))
+            {
+                end += 1;
+            }
+        }
+        let mut given_end = given_start;
+        if order.is_ge() {
+            given_end += 1;
+            while given_end < given.len
+                && prefix(&given, given_end, omitted).eq(prefix(&given, given_start, omitted))
+            {
+                given_end += 1;
+            }
+        }
+        let first = |column: usize| {
+            if end > start {
+                stored.columns[column][start]
+            } else {
+                given.columns[column][given_start]
+            }
+        };
+        let stating = given_end > given_start;
         let within = match universe {
             Universe::Reach { group } => {
                 reached.clear();
-                if let Some(found) = contexts.reach(stored.columns[group][start], end - start) {
+                let most = if stating { usize::MAX } else { end - start };
+                if let Some(found) = contexts.reach(first(group), most) {
                     reached.extend_from_slice(found);
                 }
                 !reached.is_empty()
             }
-            Universe::Members => contexts.workspace(
-                groups,
-                stored.columns[0][start],
-                MEMBERS_BOUND * (end - start),
-            ),
+            Universe::Members => {
+                let most = if stating {
+                    usize::MAX
+                } else {
+                    MEMBERS_BOUND * (end - start)
+                };
+                contexts.workspace(groups, first(0), most)
+            }
         };
         if !within {
-            start = end;
+            (start, given_start) = (end, given_end);
             continue;
+        }
+        stands.clear();
+        for row in given_start..given_end {
+            let size = match universe {
+                Universe::Reach { .. } => reached.len() as u32,
+                Universe::Members => contexts.reaching[given.columns[1][row] as usize],
+            };
+            if size == 0 {
+                continue;
+            }
+            stands.insert(
+                key_of(&mut (omitted..width - 1).map(|column| given.columns[column][row])),
+                (),
+            );
+            covered.extend(given.columns.iter().map(|column| column[row]));
+            count += size as usize;
         }
         let members = contexts.members.as_deref().unwrap_or_default();
         tally.clear();
@@ -448,23 +517,12 @@ pub(crate) fn cover(
                 row_keys.push(None);
                 continue;
             }
-            let key = match after.len() {
-                0 => 0,
-                1 => u64::from(stored.columns[after.start][row]),
-                2 => {
-                    u64::from(stored.columns[after.start][row]) << 32
-                        | u64::from(stored.columns[after.start + 1][row])
-                }
-                _ => {
-                    scratch.clear();
-                    scratch.extend(after.clone().map(|column| stored.columns[column][row]));
-                    let fresh = keys.len() as u64;
-                    match keys.get(scratch.as_slice()) {
-                        Some(&id) => id,
-                        None => *keys.entry(scratch.as_slice().into()).or_insert(fresh),
-                    }
-                }
-            };
+            let key = key_of(&mut after.clone().map(|column| stored.columns[column][row]));
+            if stands.contains_key(&key) {
+                keep[row] = false;
+                row_keys.push(None);
+                continue;
+            }
             row_keys.push(Some(key));
             let size = match universe {
                 Universe::Reach { .. } => reached.len() as u32,
@@ -488,10 +546,10 @@ pub(crate) fn cover(
                 count += times as usize;
             }
         }
-        start = end;
+        (start, given_start) = (end, given_end);
     }
     let kept = keep.iter().filter(|&&keep| keep).count();
-    if kept == stored.len {
+    if kept == stored.len && covered.is_empty() {
         return Part::stated(stored);
     }
     let covered = Stored::from_rows(width - 1, covered);
@@ -512,7 +570,7 @@ pub(crate) fn cover(
         .collect();
     Part {
         stated: Stored { len: kept, columns },
-        covered: Some(covered),
+        covered: (covered.len > 0).then_some(covered),
         len: kept + count,
     }
 }

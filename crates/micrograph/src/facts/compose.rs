@@ -1,17 +1,28 @@
 use crate::facts::build::{BNode, BWord, Builder, Term};
-use crate::facts::model::{Document, Place, Sort};
+use crate::facts::model::{Document, Place, PredicateId, Sort};
 use crate::work::{Done, Work};
 
 /// The union of the documents' facts, nodes merged by §5; equal graphs are one.
 pub fn compose(documents: &[&Document], work: &mut Work) -> Done<Document> {
     let mut builder = Builder::new(work);
     for document in documents {
-        add(&mut builder, document)?;
+        add(&mut builder, document, &[])?;
     }
     builder.finish(work)
 }
 
-fn add(builder: &mut Builder, document: &Document) -> Done<()> {
+/// `document` as if it stated no fact of the graph predicates `omitted`.
+pub(crate) fn without(
+    document: &Document,
+    omitted: &[PredicateId],
+    work: &mut Work,
+) -> Done<Document> {
+    let mut builder = Builder::new(work);
+    add(&mut builder, document, omitted)?;
+    builder.finish(work)
+}
+
+fn add(builder: &mut Builder, document: &Document, omitted: &[PredicateId]) -> Done<()> {
     let predicates = (0..document.predicates.len() as u32)
         .map(|predicate| builder.declare_from(document, predicate))
         .collect::<Done<Vec<_>>>()?;
@@ -56,6 +67,9 @@ fn add(builder: &mut Builder, document: &Document) -> Done<()> {
             .map(|_| staged.workspace())
             .collect();
         for (predicate, relation) in graph.relations() {
+            if omitted.contains(&predicate) {
+                continue;
+            }
             let declared = &document.predicates[predicate as usize];
             let mut stated = Ok(());
             expander.each_fact(relation, |tuple| {

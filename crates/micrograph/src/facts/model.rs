@@ -10,7 +10,7 @@ use crate::facts::value::Values;
 use crate::overlay::types::{ValueType, same_type};
 use crate::util::js::compare_code_units;
 use crate::util::seeded::HashMap;
-use crate::work::{Done, Work};
+use crate::work::{Done, Work, error};
 
 pub type WordId = u32;
 /// Dependencies are `0..D`, groups `D..D + G`, in every dependency and group column; a
@@ -661,6 +661,37 @@ impl Document {
 
     pub fn write(&self, out: &mut impl std::io::Write, work: &mut Work) -> Done<()> {
         codec::write(self, out, work)
+    }
+
+    /// Writes the document as if it stated no fact of the graph predicates
+    /// `unwritten`: their facts, declarations, and the words and numbers only
+    /// they use are left out.
+    pub fn write_without(
+        &self,
+        unwritten: &[PredicateId],
+        out: &mut impl std::io::Write,
+        work: &mut Work,
+    ) -> Done<()> {
+        for &predicate in unwritten {
+            match self.predicates.get(predicate as usize) {
+                Some(declared) if declared.place == Place::Graph => {}
+                Some(declared) => {
+                    return error(format!(
+                        "Predicate {} states no graph's facts",
+                        declared.name
+                    ));
+                }
+                None => return error(format!("No predicate {predicate}")),
+            }
+        }
+        if unwritten
+            .iter()
+            .any(|&predicate| self.stated_in_graphs(predicate))
+        {
+            crate::facts::compose::without(self, unwritten, work)?.write(out, work)
+        } else {
+            self.write(out, work)
+        }
     }
 
     pub fn words(&self) -> &Words {
