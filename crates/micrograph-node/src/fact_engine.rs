@@ -1,6 +1,6 @@
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::sync::{Arc, Mutex, RwLock, TryLockError, Weak};
 use std::time::Instant;
 
 use napi::{Env, Task};
@@ -12,10 +12,8 @@ use micrograph::{
 };
 
 use crate::facts::NativeFactDocument;
-use crate::pool::Queued;
-use crate::{
-    LARGEST_STRING, Options, Release, bytes, closed, drawing, failed, invalid, locked, thrown,
-};
+use crate::pool::{Queued, in_background};
+use crate::{LARGEST_STRING, Options, bytes, closed, drawing, failed, invalid, locked, thrown};
 
 // An engine and the cursors of its runs, all dropped once it closes; a run in
 // flight holds the engine until it ends.
@@ -37,9 +35,18 @@ pub struct Held {
 }
 
 impl Held {
+    // A run that ends early leaves the cache to settle (§8 B6), off the JS
+    // thread; one being written ends in its own task.
     fn release(&self) {
         self.closed.store(true, Ordering::Release);
-        self.run.release();
+        let taken = match self.run.try_lock() {
+            Ok(mut run) => run.take(),
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner().take(),
+            Err(TryLockError::WouldBlock) => None,
+        };
+        if let Some(run) = taken {
+            let _ = in_background(move || ended_early(run));
+        }
     }
 
     fn closed(&self) -> bool {
@@ -156,6 +163,13 @@ impl Slot {
     }
 }
 
+// Settling an engine a panic left half changed may panic again; that engine
+// is being replaced, so its cache need not settle.
+fn ended_early((engine, cursor): (Arc<FactEngine>, FactCursor)) {
+    drop(cursor);
+    let _ = panic::catch_unwind(AssertUnwindSafe(|| engine.settle()));
+}
+
 fn stream_closed() -> napi::Error {
     thrown(Fail::Error("The query's stream is closed".into()))
 }
@@ -217,7 +231,7 @@ impl NativeFactEngine {
 
 pub struct FactEngineTask {
     document: Arc<Document>,
-    predicates: String,
+    predicates: Option<String>,
     marks: Option<String>,
 }
 
@@ -226,13 +240,15 @@ impl Task for FactEngineTask {
     type JsValue = NativeFactEngine;
 
     fn compute(&mut self) -> napi::Result<NativeFactEngine> {
-        let predicates: serde_json::Value = serde_json::from_str(&self.predicates)
-            .map_err(|problem| invalid(format!("Predicates are no JSON: {problem}")))?;
-        let spec = Arc::new(
-            FactSpec::micro_sbom()
-                .declaring(&predicates)
-                .map_err(thrown)?,
-        );
+        let spec = match &self.predicates {
+            Some(predicates) => {
+                let predicates: serde_json::Value = serde_json::from_str(predicates)
+                    .map_err(|problem| invalid(format!("Predicates are no JSON: {problem}")))?;
+                FactSpec::micro_sbom().declaring(&predicates)
+            }
+            None => FactSpec::micro_sbom().declaring_from(&self.document),
+        };
+        let spec = Arc::new(spec.map_err(thrown)?);
         let engine =
             built(self.document.clone(), spec.clone(), self.marks.as_deref()).map_err(drawing)?;
         Ok(NativeFactEngine {
@@ -254,12 +270,12 @@ impl Task for FactEngineTask {
 
 /// The fact query engine of `document`, built on the engine's threads, over
 /// MicroSBOM's predicates and `predicates`, a client's declarations in the
-/// writer's form; `marks`, a query of one column of dependencies, names those
-/// the host could not resolve.
+/// writer's form, or else those `document` declares; `marks`, a query of one
+/// column of dependencies, names those the host could not resolve.
 #[napi(ts_return_type = "Promise<NativeFactEngine>")]
 pub fn fact_engine_of(
     document: &NativeFactDocument,
-    predicates: String,
+    predicates: Option<String>,
     marks: Option<String>,
 ) -> Queued<FactEngineTask> {
     Queued::new(FactEngineTask {
@@ -294,6 +310,7 @@ impl Task for FactStartTask {
         })?;
         let held = self.slot.cursor(engine, cursor);
         if self.slot.closed() {
+            held.release();
             return Err(closed("engine"));
         }
         if held.closed() {
@@ -304,6 +321,7 @@ impl Task for FactStartTask {
 
     fn resolve(&mut self, _: Env, held: Arc<Held>) -> napi::Result<NativeFactCursor> {
         if self.slot.closed() {
+            held.release();
             return Err(closed("engine"));
         }
         Ok(NativeFactCursor {
@@ -357,15 +375,29 @@ impl Task for FactNextTask {
             return Err(closed("engine"));
         }
         let mut run = locked(&self.held.run);
-        let Some((engine, cursor)) = run.as_mut().filter(|_| !self.held.closed()) else {
+        if self.held.closed() {
+            if let Some(early) = run.take() {
+                ended_early(early);
+            }
+            return Err(stream_closed());
+        }
+        let Some((engine, cursor)) = run.as_mut() else {
             return Err(stream_closed());
         };
         let chunk = self.slot.guarded(engine, |engine| {
             cursor.next(engine, self.max_bytes, LARGEST_STRING)
         });
-        let ended = chunk.as_ref().map_or(true, |chunk| chunk.end);
-        if ended || self.held.closed() || self.slot.closed() {
+        if chunk.as_ref().is_ok_and(|chunk| chunk.end) {
             *run = None;
+        } else if (chunk.is_err() || self.held.closed() || self.slot.closed())
+            && let Some(early) = run.take()
+        {
+            ended_early(early);
+        }
+        drop(run);
+        // A close that found the run locked left it to this task.
+        if self.held.closed() {
+            self.held.release();
         }
         chunk.map(|chunk| chunk.json)
     }

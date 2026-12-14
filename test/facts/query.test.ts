@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { MicroSBOMBuilder } from '@socketsecurity/micrograph/fact-builder'
-import { factEngine } from '@socketsecurity/micrograph/fact-engine'
+import { FactQueryError, factEngine } from '@socketsecurity/micrograph/fact-engine'
 import { FactParamQuery, cmp, eq, field, glob } from '@socketsecurity/micrograph/fact-query'
 import { MICRO_SBOM_DECLARATIONS, microSBOMBuilder, microSBOMQueries } from '@socketsecurity/micrograph/micro-sbom-facts'
 
@@ -204,6 +204,32 @@ describe('typed fact queries', () => {
     engine.close()
   })
 
+  it('answer runs in flight together as each answers alone', async () => {
+    const engine = await factEngine(await reactor())
+    const runs = EXAMPLES.flatMap((query) => (query instanceof FactParamQuery ? [] : [query]))
+    const alone = []
+    for (const query of runs) {
+      alone.push(items(await engine.run(query)))
+    }
+    const streams = runs.map((query) => engine.stream(query, { maxChunkBytes: 1 })[Symbol.asyncIterator]())
+    const together: unknown[][] = runs.map(() => [])
+    const open = new Set(streams.keys())
+    while (open.size > 0) {
+      const pulled = await Promise.all([...open].map(async (at) => [at, await streams[at]?.next()] as const))
+      for (const [at, next] of pulled) {
+        if (next === undefined || next.done === true) {
+          open.delete(at)
+        } else if (next.value.chunk === 'items') {
+          together[at]?.push(...next.value.value.items)
+        } else {
+          expect(next.value.status).toBe('ok')
+        }
+      }
+    }
+    expect(together).toEqual(alone)
+    engine.close()
+  })
+
   it('type rows by their variables', async () => {
     const engine = await factEngine(await reactor())
     const answer = await engine.run(
@@ -226,9 +252,15 @@ describe('typed fact queries', () => {
     expect(memory.status === 'error' ? memory.error.kind : memory.status).toBe('memory')
     const missing = await engine.run(ids, { params: { ids: [] } })
     expect(items(missing)).toEqual([])
-    await expect(engine.run(q.match(($) => [$.package()[0]]), { limits: { maxDepth: 64, maxNodes: 1, maxParamValues: 1 } })).rejects.toThrow(/limit/)
+    const refused = engine.run(q.match(($) => [$.package()[0]]), { limits: { maxDepth: 64, maxNodes: 1, maxParamValues: 1 } })
+    await expect(refused).rejects.toBeInstanceOf(FactQueryError)
+    await expect(refused).rejects.toMatchObject({ rule: 'limit', message: expect.stringMatching(/^The query/) })
+    expect(() => engine.stream(q.terms('dependency'), { maxChunkBytes: -1 })).toThrow(RangeError)
+    expect(() => {
+      engine.cacheLimit = Number.NaN
+    }).toThrow(TypeError)
     engine.close()
-    await expect(engine.run(q.terms('dependency'))).rejects.toThrow(/closed/)
+    await expect(engine.run(q.terms('dependency'))).rejects.toThrow(/^The engine is closed$/)
   })
 
   it('pass infinite budgets and limits, and name a non-finite depth or bound', async () => {
@@ -292,6 +324,32 @@ describe('typed fact queries', () => {
     engine.close()
   })
 
+  it('refuse a rows pattern whose columns repeat or capture a variable', () => {
+    const twice = q.union(
+      q.match(($) => {
+        const [d] = $.package()
+        return [d, d]
+      }),
+      q.match(($) => {
+        const [d, child] = $.dependsOn()
+        return [d, child]
+      }),
+    )
+    expect(() => q.match(($) => $.rows(twice))).toThrow('left rows repeat a variable')
+    const same = q.match(($) => {
+      const [d] = $.package()
+      return [d, d]
+    })
+    expect(q.match(($) => $.rows(same)).json['patterns']).toHaveLength(1)
+    expect(() =>
+      q.match(($) => {
+        const [outer] = $.package()
+        const captured = q.match(() => [outer])
+        return $.rows(captured)
+      }),
+    ).toThrow('selects variables of its own')
+  })
+
   it('read the domain sources by the names they select', async () => {
     const engine = await factEngine(await reactor())
     expect(q.domainSources.json['select']).toEqual(q.domainSources.names)
@@ -347,8 +405,8 @@ describe('typed fact queries', () => {
     expect(items(advisories)).toEqual([[{ id: 'EX-1', severity: 'high' }]])
     expect(items(pairs)).toEqual([['pinned-by', 3]])
     engine.close()
-    const spec = await factEngine(document)
-    await expect(spec.run(remote)).rejects.toThrow(/example\.registry/)
+    const spec = await factEngine(document, { predicates: {} })
+    await expect(spec.run(remote)).rejects.toMatchObject({ rule: 'predicate', message: expect.stringMatching(/example\.registry/) })
     spec.close()
   })
 
@@ -387,6 +445,42 @@ describe('typed fact queries', () => {
       return [d]
     })
     await expect(factEngine(await reactor(), { marks })).rejects.toThrow('eq takes JSON values')
+  })
+
+  it('read counts and totals past 2^53 as bigints', async () => {
+    const b = microSBOMBuilder()
+    const workspace = b.producer({ tool: 'maven' }).workspace()
+    let below = workspace.dependency('pkg:x/end@1')
+    for (let at = 0; at < 54; at += 1) {
+      below = workspace.dependency(`pkg:x/d${at}@1`).dependsOn(workspace.dependency(`pkg:x/a${at}@1`).dependsOn(below), workspace.dependency(`pkg:x/b${at}@1`).dependsOn(below))
+    }
+    workspace.member('app').group('main').direct(below)
+    await workspace.commit()
+    const engine = await factEngine(await b.finish())
+    const end = q.match(($) => [$.package(undefined, 'pkg:x/end@1')[0]])
+    const counted = await engine.run(q.count(q.paths('group', q.terms('group'), end)))
+    expect(items(counted)).toEqual([{ source: expect.any(Number), target: expect.any(Number), count: 2n ** 54n }])
+    const why = await engine.run(q.why({ packages: packageNamed('pkg:x/end@1'), k: 1, total: true, bySource: false }))
+    expect(why.status === 'ok' ? why.items.map((item) => item.total) : why).toEqual([2n ** 54n])
+    engine.close()
+  })
+
+  it('write a workspace read flat in chains and places', async () => {
+    const b = microSBOMBuilder()
+    const workspace = b.producer({ tool: 'maven' }).workspace()
+    const leaf = workspace.dependency('pkg:x/leaf@1')
+    workspace.dependency('pkg:x/lone@1').dependsOn(leaf)
+    workspace.member('app').group('main').direct(workspace.dependency('pkg:x/other@1'))
+    await workspace.commit()
+    const engine = await factEngine(await b.finish())
+    const paths = q.paths('unreached', q.terms('workspace'), q.match(($) => [$.package(undefined, 'pkg:x/leaf@1')[0]]))
+    const [shortest, all] = await Promise.all([engine.run(q.shortest(paths, 2)), engine.run(q.all(paths))])
+    const chains = shortest.status === 'ok' ? shortest.items.flatMap((item) => item.chains) : []
+    const nodes: readonly FactTerm<'dependency'>[] = chains.map(([, , node]) => node)
+    expect(chains).toEqual([[0, 0, 0], [0, 0, 1, 0]])
+    expect(nodes).toEqual([0, 1])
+    expect(all.status === 'ok' ? all.items.flatMap((item) => item.places) : all).toEqual([[0, 0, 0], [0, 0, 1, 0]])
+    engine.close()
   })
 
   it('count marked dependencies as unresolved', async () => {

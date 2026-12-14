@@ -1,7 +1,9 @@
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
+use std::time::Instant;
 
 #[expect(
     clippy::disallowed_types,
@@ -13,14 +15,15 @@ use napi::{Env, Task};
 use napi_derive::napi;
 
 use micrograph::facts::Document;
+use micrograph::workspace::lockfile_form_breaks;
 use micrograph::writer::{
     Built, Statements, WorkspaceInput, Writer, compose_documents, read_document,
 };
-use micrograph::{Fail, i_json_string};
+use micrograph::{Drawn, Fail, Memory, Work, i_json_string};
 
 use crate::copied::Copied;
 use crate::pool::{Queued, engine_thread};
-use crate::{failed, invalid, locked, thrown};
+use crate::{Options, draw, drawing, failed, invalid, locked, thrown};
 
 /// The engine's fact builder: producers write into it at once, each
 /// workspace encoded on the engine's threads.
@@ -48,9 +51,8 @@ impl NativeFactWriter {
     /// Takes `[name, declaration]` pairs as JSON.
     #[napi(constructor, catch_unwind)]
     pub fn new(declarations: String) -> napi::Result<Self> {
-        let declarations: serde_json::Value = serde_json::from_str(&declarations)
-            .map_err(|problem| invalid(format!("Declarations are no JSON: {problem}")))?;
-        let (writer, predicates) = Writer::new(&declarations).map_err(thrown)?;
+        let (writer, predicates) =
+            Writer::new(&declarations, Memory::engine().clone()).map_err(drawing)?;
         Ok(NativeFactWriter {
             writer: Mutex::new(Some(Arc::new(writer))),
             predicates,
@@ -92,7 +94,6 @@ impl NativeFactWriter {
             words,
             statements: Statements {
                 rows: rows.into_vec(),
-                words: Vec::new(),
                 terms: terms.into_vec(),
                 texts: texts.into_vec(),
                 ends: ends.into_vec(),
@@ -139,7 +140,6 @@ impl NativeFactWriter {
                 direct: direct.into_vec(),
                 statements: Statements {
                     rows: rows.into_vec(),
-                    words: Vec::new(),
                     terms: terms.into_vec(),
                     texts: texts.into_vec(),
                     ends: ends.into_vec(),
@@ -167,6 +167,15 @@ impl NativeFactWriter {
     }
 }
 
+fn words_bytes(words: &[Utf16String]) -> usize {
+    words.iter().map(|units| units.len() * 2).sum()
+}
+
+fn statements_bytes(statements: &Statements) -> usize {
+    (statements.rows.len() + statements.terms.len() + statements.ends.len()) * 4
+        + statements.texts.len()
+}
+
 fn texts(units: Vec<Utf16String>) -> napi::Result<Vec<String>> {
     units
         .into_iter()
@@ -186,10 +195,11 @@ impl Task for StateTask {
     type JsValue = ();
 
     fn compute(&mut self) -> napi::Result<()> {
-        self.statements.words = texts(std::mem::take(&mut self.words))?;
+        let _input = draw(words_bytes(&self.words) + statements_bytes(&self.statements))?;
+        let words = texts(std::mem::take(&mut self.words))?;
         self.writer
-            .state(self.producer, &self.statements)
-            .map_err(thrown)
+            .state(self.producer, &words, &self.statements)
+            .map_err(drawing)
     }
 
     fn resolve(&mut self, _: Env, _: ()) -> napi::Result<()> {
@@ -209,9 +219,24 @@ impl Task for CommitTask {
     type JsValue = Vec<String>;
 
     fn compute(&mut self) -> napi::Result<Vec<String>> {
+        let input = &self.input;
+        let numbers = input.entries.len()
+            + input.depends_on.len()
+            + input.members.len()
+            + input.roots.len()
+            + input.member_packages.len()
+            + input.groups.len()
+            + input.direct.len();
+        let _input = draw(
+            words_bytes(&self.words)
+                + numbers * 4
+                + input.entry_flags.len()
+                + input.group_flags.len()
+                + statements_bytes(&input.statements),
+        )?;
         self.input.words = texts(std::mem::take(&mut self.words))?;
         let input = std::mem::take(&mut self.input);
-        self.writer.commit(self.producer, input).map_err(thrown)
+        self.writer.commit(self.producer, input).map_err(drawing)
     }
 
     fn resolve(&mut self, _: Env, unnamed: Vec<String>) -> napi::Result<Vec<String>> {
@@ -232,7 +257,7 @@ impl Task for FinishTask {
             .writer
             .take()
             .ok_or_else(|| invalid("The builder has finished".into()))?;
-        writer.finish().map_err(thrown)
+        writer.finish().map_err(drawing)
     }
 
     fn resolve(&mut self, _: Env, built: Built) -> napi::Result<NativeFactDocument> {
@@ -272,16 +297,24 @@ impl NativeFactDocument {
         }
         let (pieces, received) = sync_channel(2);
         let built = self.built.clone();
+        let closed = Arc::new(AtomicBool::new(false));
+        let mut out = Pieces {
+            pieces,
+            piece: Vec::new(),
+            drawn: draw(0)?,
+            size: size as usize,
+            short: None,
+            closed: closed.clone(),
+        };
+        out.open()
+            .map_err(|_| drawing(out.short.take().expect("a refused draw")))?;
         engine_thread(move || {
-            let mut out = Pieces {
-                pieces,
-                piece: Vec::with_capacity(piece_room(size)),
-                size: size as usize,
-            };
             let written = panic::catch_unwind(AssertUnwindSafe(|| {
-                built.write(&mut out).map_err(thrown)?;
-                out.flush_piece()
-                    .map_err(|problem| thrown(Fail::Error(problem.to_string())))
+                let written = built.write(&mut out).and_then(|()| {
+                    out.flush_piece()
+                        .map_err(|problem| Fail::Error(problem.to_string()))
+                });
+                written.map_err(|fail| drawing(out.short.take().unwrap_or(fail)))
             }))
             .unwrap_or_else(|cause| Err(failed("write", cause)));
             if let Err(problem) = written {
@@ -290,6 +323,8 @@ impl NativeFactDocument {
         })?;
         Ok(NativeFactText {
             pieces: Arc::new(Mutex::new(Some(received))),
+            pending: Arc::new(AtomicBool::new(false)),
+            closed,
         })
     }
 
@@ -306,44 +341,169 @@ impl NativeFactDocument {
             .map(|graph| graph.workspaces())
             .collect()
     }
+
+    #[napi]
+    pub fn words(&self) -> u32 {
+        self.built.document.words().len() as u32
+    }
+
+    #[napi]
+    pub fn word(&self, word: u32) -> napi::Result<String> {
+        let words = self.built.document.words();
+        if word as usize >= words.len() {
+            return Err(invalid(format!(
+                "No word {word} of the document's {}",
+                words.len()
+            )));
+        }
+        Ok(words.get(word).to_string())
+    }
+
+    #[napi]
+    pub fn word_of(&self, text: Utf16String) -> Option<u32> {
+        let text = i_json_string(&text).ok()?;
+        self.built.document.words().find(&text)
+    }
+
+    /// The host's declarations, `[name, entry]` pairs as JSON.
+    #[napi]
+    pub fn declarations(&self) -> napi::Result<String> {
+        self.built.declarations().map_err(thrown)
+    }
+}
+
+/// A workspace not in lockfile form (W13).
+#[napi(object)]
+pub struct NativeFormBreak {
+    pub graph: u32,
+    pub workspace: u32,
+    pub detail: String,
+}
+
+/// W13 of every workspace of `document`, within `options`' budgets.
+#[napi(ts_return_type = "Promise<NativeFormBreak[]>")]
+pub fn fact_form_breaks(
+    document: &NativeFactDocument,
+    options: String,
+) -> napi::Result<Queued<FormBreaksTask>> {
+    let options: Options =
+        serde_json::from_str(&options).map_err(|problem| invalid(problem.to_string()))?;
+    Ok(Queued::new(FormBreaksTask {
+        document: document.document(),
+        options,
+        asked: Instant::now(),
+    }))
+}
+
+pub struct FormBreaksTask {
+    document: Arc<Document>,
+    options: Options,
+    asked: Instant,
+}
+
+impl Task for FormBreaksTask {
+    type Output = Vec<NativeFormBreak>;
+    type JsValue = Vec<NativeFormBreak>;
+
+    fn compute(&mut self) -> napi::Result<Vec<NativeFormBreak>> {
+        let meter = self.options.meter(self.asked);
+        meter.checked().map_err(thrown)?;
+        let breaks = lockfile_form_breaks(&self.document, &mut Work::new("check", &meter))
+            .map_err(thrown)?;
+        Ok(breaks
+            .into_iter()
+            .map(|found| NativeFormBreak {
+                graph: found.graph,
+                workspace: found.workspace,
+                detail: found.detail,
+            })
+            .collect())
+    }
+
+    fn resolve(
+        &mut self,
+        _: Env,
+        breaks: Vec<NativeFormBreak>,
+    ) -> napi::Result<Vec<NativeFormBreak>> {
+        Ok(breaks)
+    }
 }
 
 const MOST_PIECE: u32 = 1 << 30;
 
 // A large size grows its piece as written instead of reserving it whole.
-fn piece_room(size: u32) -> usize {
-    size.min(1 << 20) as usize
+fn piece_room(size: usize) -> usize {
+    size.min(1 << 20)
 }
 
-type Piece = napi::Result<Vec<u8>>;
+/// A piece, drawn from the engine until the host holds it.
+type Piece = napi::Result<(Vec<u8>, Drawn)>;
 
 struct Pieces {
     pieces: SyncSender<Piece>,
     piece: Vec<u8>,
+    drawn: Drawn,
     size: usize,
+    short: Option<Fail>,
+    closed: Arc<AtomicBool>,
 }
 
 impl Pieces {
+    fn refused(&mut self, short: Fail) -> io::Error {
+        self.short = Some(short);
+        io::Error::other("the engine is short of memory")
+    }
+
+    fn open(&mut self) -> io::Result<()> {
+        self.piece = Vec::with_capacity(piece_room(self.size));
+        let room = self.piece.capacity();
+        self.drawn
+            .resize(TEXT, room)
+            .map_err(|short| self.refused(short))
+    }
+
     fn flush_piece(&mut self) -> io::Result<()> {
         if self.piece.is_empty() {
             return Ok(());
         }
-        let piece = std::mem::replace(
-            &mut self.piece,
-            Vec::with_capacity(piece_room(self.size as u32)),
-        );
+        if self.closed.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "the text was closed",
+            ));
+        }
+        let piece = std::mem::take(&mut self.piece);
+        let mut drawn = self.drawn.memory().none();
+        std::mem::swap(&mut drawn, &mut self.drawn);
+        drawn.settle(piece.capacity());
         self.pieces
-            .send(Ok(piece))
+            .send(Ok((piece, drawn)))
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "the text was dropped"))
     }
 }
 
+const TEXT: &str = "A fact text";
+
 impl io::Write for Pieces {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "the text was closed",
+            ));
+        }
         let mut rest = bytes;
         while !rest.is_empty() {
+            // Opened only for more bytes, so the last piece draws nothing past the text.
+            if self.piece.capacity() == 0 {
+                self.open()?;
+            }
             let taken = rest.len().min(self.size - self.piece.len());
             self.piece.extend_from_slice(&rest[..taken]);
+            let room = self.piece.capacity();
+            self.drawn
+                .resize(TEXT, room)
+                .map_err(|short| self.refused(short))?;
             rest = &rest[taken..];
             if self.piece.len() >= self.size {
                 self.flush_piece()?;
@@ -357,10 +517,13 @@ impl io::Write for Pieces {
     }
 }
 
-/// A document's text in pieces; the writer waits while two are unread.
+/// A document's text in pieces; the writer waits while two are unread. One
+/// piece is asked for at a time, so pieces come in order.
 #[napi]
 pub struct NativeFactText {
     pieces: Received,
+    pending: Arc<AtomicBool>,
+    closed: Arc<AtomicBool>,
 }
 
 type Received = Arc<Mutex<Option<Receiver<Piece>>>>;
@@ -368,21 +531,33 @@ type Received = Arc<Mutex<Option<Receiver<Piece>>>>;
 #[napi]
 impl NativeFactText {
     #[napi(ts_return_type = "Promise<Buffer | null>")]
-    pub fn next(&self) -> Queued<PieceTask> {
-        Queued::alone(PieceTask {
+    pub fn next(&self) -> napi::Result<Queued<PieceTask>> {
+        if self.pending.swap(true, Ordering::AcqRel) {
+            return Err(invalid("A piece is pending".into()));
+        }
+        Ok(Queued::alone(PieceTask {
             pieces: self.pieces.clone(),
-        })
+            pending: self.pending.clone(),
+            closed: self.closed.clone(),
+        }))
     }
 
-    /// Stops the writer; later pieces are none.
+    /// Stops the writer; later pieces are none. Never waits for a pending piece.
     #[napi]
     pub fn close(&self) {
-        locked(&self.pieces).take();
+        self.closed.store(true, Ordering::Release);
+        match self.pieces.try_lock() {
+            Ok(mut pieces) => drop(pieces.take()),
+            Err(TryLockError::Poisoned(poisoned)) => drop(poisoned.into_inner().take()),
+            Err(TryLockError::WouldBlock) => {}
+        }
     }
 }
 
 pub struct PieceTask {
     pieces: Received,
+    pending: Arc<AtomicBool>,
+    closed: Arc<AtomicBool>,
 }
 
 #[expect(
@@ -390,19 +565,31 @@ pub struct PieceTask {
     reason = "handed to the host, never read from it"
 )]
 impl Task for PieceTask {
-    type Output = Option<Vec<u8>>;
+    type Output = Option<(Vec<u8>, Drawn)>;
     type JsValue = Option<Buffer>;
 
-    fn compute(&mut self) -> napi::Result<Option<Vec<u8>>> {
-        let pieces = locked(&self.pieces);
-        match pieces.as_ref().map(Receiver::recv) {
+    fn compute(&mut self) -> napi::Result<Option<(Vec<u8>, Drawn)>> {
+        let mut pieces = locked(&self.pieces);
+        let piece = match pieces.as_ref().map(Receiver::recv) {
             Some(Ok(piece)) => piece.map(Some),
             Some(Err(_)) | None => Ok(None),
+        };
+        if self.closed.load(Ordering::Acquire) {
+            pieces.take();
+            return Ok(None);
         }
+        piece
     }
 
-    fn resolve(&mut self, _: Env, piece: Option<Vec<u8>>) -> napi::Result<Option<Buffer>> {
-        Ok(piece.map(Buffer::from))
+    fn resolve(&mut self, _: Env, piece: Option<(Vec<u8>, Drawn)>) -> napi::Result<Option<Buffer>> {
+        Ok(piece.map(|(piece, _drawn)| Buffer::from(piece)))
+    }
+}
+
+// On drop, not in `finally`: a task that never queues frees the text too.
+impl Drop for PieceTask {
+    fn drop(&mut self) {
+        self.pending.store(false, Ordering::Release);
     }
 }
 
@@ -424,7 +611,8 @@ impl Task for ReadTask {
 
     fn compute(&mut self) -> napi::Result<Built> {
         let bytes = std::mem::take(&mut self.bytes);
-        read_document(&bytes).map_err(thrown)
+        let _input = draw(bytes.len())?;
+        read_document(&bytes, Memory::engine().clone()).map_err(drawing)
     }
 
     fn resolve(&mut self, _: Env, built: Built) -> napi::Result<NativeFactDocument> {
@@ -453,7 +641,7 @@ impl Task for ComposeTask {
 
     fn compute(&mut self) -> napi::Result<Built> {
         let documents: Vec<&Built> = self.documents.iter().map(Arc::as_ref).collect();
-        compose_documents(&documents).map_err(thrown)
+        compose_documents(&documents, Memory::engine().clone()).map_err(drawing)
     }
 
     fn resolve(&mut self, _: Env, built: Built) -> napi::Result<NativeFactDocument> {

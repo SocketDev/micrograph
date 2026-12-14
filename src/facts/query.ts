@@ -36,7 +36,13 @@ type Cells<S> = S extends 'workspace'
       : never
 
 /** A row of columns `C`, flat: a workspace takes two cells, a union's term one (§6). */
-export type FactRow<C> = C extends readonly [infer Head, ...infer Rest] ? readonly [...Cells<Head>, ...FactRow<Rest>] : readonly []
+export type FactRow<C> = C extends readonly [infer Head, ...infer Rest]
+  ? readonly [...Cells<Head>, ...FactRow<Rest>]
+  : C extends readonly []
+    ? readonly []
+    : C extends readonly (infer Column)[]
+      ? readonly Cells<Column>[number][]
+      : never
 
 /** A term of sort `S` written alone: a workspace as a pair. */
 export type FactSingle<S> = S extends 'workspace' ? readonly [FactTerm<'graph'>, FactTerm<'workspace'>] : Cells<S>[0]
@@ -84,6 +90,7 @@ const MEMBERS: readonly FactUnionMember[] = ['word', 'dependency', 'group', 'wor
 
 class Cell {
   uses = 0
+  readonly born = cells
   constructor(
     public name: string,
     readonly sort: Sorted,
@@ -119,7 +126,7 @@ declare const sorted: unique symbol
 let variable: <S>(cell: Cell) => FactVar<S>
 let cellOf: (variable: FactVar<unknown>) => Cell
 
-/** A variable of a query, of sort `S`; only a pattern that binds it makes one. */
+/** A variable of a query, of sort `S`; only a pattern that binds it makes one, for the query it is made in. */
 export class FactVar<S> {
   declare readonly [sorted]: S
   readonly #cell: Cell
@@ -338,6 +345,11 @@ function slotJson(slot: SlotRecord): SlotJson {
   }
 }
 
+function pair(terms: readonly SlotJson[], name: string): readonly [SlotJson, SlotJson] {
+  const [one, other] = terms
+  return terms.length === 2 && one !== undefined && other !== undefined ? [one, other] : fail(`${name} takes two slots, not ${terms.length}`)
+}
+
 function patternJson(pattern: PatternRecord): PatternJson {
   const terms = pattern.slots.map(slotJson)
   switch (pattern.kind) {
@@ -345,10 +357,15 @@ function patternJson(pattern: PatternRecord): PatternJson {
       return pattern.graph !== undefined && pattern.graph.uses > 0
         ? { fact: pattern.name, terms, graph: pattern.graph.name }
         : { fact: pattern.name, terms }
-    case 'walk':
-      return { walk: pattern.name, source: terms[0] ?? '_', node: terms[1] ?? '_' }
-    case 'closure':
-      return { closure: pattern.name, from: terms[0] ?? '_', to: terms[1] ?? '_', ...pattern.options }
+    case 'walk': {
+      const [source, node] = pair(terms, pattern.name)
+      return { walk: pattern.name, source, node }
+    }
+    case 'closure': {
+      const [from, to] = pair(terms, pattern.name)
+      const { depth, reflexive } = pattern.options
+      return { closure: pattern.name, from, to, ...(depth === undefined ? {} : { depth }), ...(reflexive === true ? { reflexive } : {}) }
+    }
     case 'rows':
       return { rows: pattern.rows, terms }
   }
@@ -368,7 +385,11 @@ export class FactScope {
 
   /** The rows of `rows`, a variable for each column. */
   rows<V extends FactColumns>(rows: FactRows<V>): V {
+    const before = cells
     const columns = columnsOf(rows)()
+    if (columns.some((column) => cellOf(column).born <= before)) {
+      fail('A rows pattern reads rows whose query selects variables of its own')
+    }
     for (const column of columns) {
       this.#pend({ kind: 'var', cell: cellOf(column) })
     }
@@ -535,8 +556,12 @@ export class FactExpr<K extends FactKind, T, B extends FactBinding = 'bindable'>
 /** Variables of a row's columns, in order. */
 export type FactColumns = readonly FactVar<FactSort>[]
 
-/** The sorts of variables `V`. */
-export type FactSorts<V> = { readonly [K in keyof V]: V[K] extends FactVar<infer S> ? S : never }
+/** The sorts of variables `V`, position by position, as a stated fact's tuple and its `graph` is no tuple to map or infer from. */
+export type FactSorts<V> = V extends readonly unknown[] ? (number extends V['length'] ? readonly SortOf<V[number]>[] : SortsFrom<V>) : never
+
+type SortsFrom<V extends readonly unknown[], S extends readonly unknown[] = readonly []> = S['length'] extends V['length']
+  ? S
+  : SortsFrom<V, readonly [...S, SortOf<V[S['length']]>]>
 
 type SortOf<V> = V extends FactVar<infer S> ? S : never
 
@@ -597,11 +622,12 @@ export type FactItem<Q> = Q extends FactParamQuery<infer E, FactParamKinds> ? It
 /** The params a run of `Q` supplies. */
 export type FactParamsOf<Q> = Q extends FactParamQuery<unknown, infer P> ? FactParamValues<P> : undefined
 
-export type FactChain<F> =
-  | readonly [read: FactSingle<F>, node: FactTerm<'dependency'>]
-  | readonly [read: FactSingle<F>, node: FactTerm<'dependency'>, next: number]
+/** A state: its read written in place, flat as a row (§6), then its node. */
+export type FactState<F> = readonly [...FactRow<readonly [F]>, node: FactTerm<'dependency'>]
 
-export type FactPlace<F> = readonly [read: FactSingle<F>, node: FactTerm<'dependency'>, ...next: number[]]
+export type FactChain<F> = FactState<F> | readonly [...FactState<F>, next: number]
+
+export type FactPlace<F> = readonly [...FactState<F>, ...next: number[]]
 
 export type FactFlagged = { readonly dependencies?: readonly FactTerm<'dependency'>[]; readonly groups?: readonly FactTerm<'group'>[] }
 
@@ -708,7 +734,7 @@ export type FactKeyCount<S, Path, C, B> =
 
 export type FactExplanation<F, Attached> = {
   readonly package: FactTerm<'word'>
-  readonly states: readonly (readonly [read: FactSingle<F>, node: FactTerm<'dependency'>])[]
+  readonly states: readonly FactState<F>[]
   readonly edges: readonly (readonly [number, number])[]
   readonly attributions: readonly {
     [Name in keyof Attached & string]: { readonly state: number; readonly name: Name; readonly value: FactSingle<Attached[Name]> }
@@ -1196,7 +1222,16 @@ export class FactQueries<S extends FactSpecShape, Scope extends FactScope> {
   }
 
   #set<A extends FactColumns, B extends FactBinding>(operation: string, left: FactRows<A, B>, right: FactAnyRows<FactColumns>): FactRows<A, B> {
-    return expression<'rows', A, B>('rows', { op: 'set', operation, left: left.json, right: right.json }, left.names, sortsOf(left), freshOf(left))
+    const columns = freshOf(left)
+    // A union's rows need not hold the equal columns of its left's.
+    const distinct =
+      operation === 'union' && columns !== undefined
+        ? () => {
+            const given = columns()
+            return new Set(given.map(cellOf)).size === given.length ? given : fail('A rows pattern reads a union whose left rows repeat a variable')
+          }
+        : columns
+    return expression<'rows', A, B>('rows', { op: 'set', operation, left: left.json, right: right.json }, left.names, sortsOf(left), distinct)
   }
 
   #reach(op: string, packages: FactAnyRows<Words>, options: FactReachOptions): FactRows<Words> {

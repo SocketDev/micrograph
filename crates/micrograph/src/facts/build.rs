@@ -13,10 +13,11 @@ use crate::facts::value::Values;
 use crate::memory::Share;
 use crate::overlay::ordered::Json;
 use crate::overlay::types::{Type, TypeError, ValueType, fail, same_type, value_type};
+use crate::util::bytes::{HeapBytes, shared_bytes, table_bytes};
 use crate::util::js::compare_code_units;
 use crate::util::refine::{Rankable, rank_by_first};
 use crate::util::seeded::HashMap;
-use crate::work::{Done, Work, error};
+use crate::work::{Done, Fail, Work, error};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BWord(u32);
@@ -59,6 +60,7 @@ pub struct Builder {
     types: Vec<Type>,
     words: Vec<Box<str>>,
     word_at: HashMap<Box<str>, u32>,
+    word_bytes: usize,
     dependencies: u32,
     groups: u32,
     values: Values,
@@ -106,6 +108,12 @@ impl Staging {
             columns: self.columns.into_iter().map(Packer::finish).collect(),
             tail: self.tail.into(),
         }
+    }
+}
+
+impl HeapBytes for Staging {
+    fn heap_bytes(&self) -> usize {
+        self.columns.heap_bytes() + self.tail.heap_bytes()
     }
 }
 
@@ -158,6 +166,7 @@ impl Builder {
             types: Vec::new(),
             words: Vec::new(),
             word_at: HashMap::default(),
+            word_bytes: 0,
             dependencies: 0,
             groups: 0,
             values: Values::default(),
@@ -290,7 +299,28 @@ impl Builder {
         let word = self.words.len() as u32;
         self.words.push(text.into());
         self.word_at.insert(text.into(), word);
+        self.word_bytes += text.len();
         Ok(BWord(word))
+    }
+
+    /// What the builder holds on the heap but for its graphs' facts.
+    pub(crate) fn shared_heap_bytes(&self) -> usize {
+        self.predicates.heap_bytes()
+            + self.types.capacity() * size_of::<Type>()
+            + self.types.iter().map(shared_bytes).sum::<usize>()
+            + self.words.capacity() * size_of::<Box<str>>()
+            + table_bytes::<(Box<str>, u32)>(self.word_at.capacity())
+            + 2 * self.word_bytes
+            + self.values.heap_bytes()
+            + self.define.heap_bytes()
+            + self.graphs.capacity() * size_of::<Staged>()
+            + self.row.heap_bytes()
+    }
+
+    /// What graph `at`'s facts hold on the heap.
+    pub(crate) fn graph_heap_bytes(&self, at: u32) -> usize {
+        let staged = &self.graphs[at as usize];
+        staged.facts.heap_bytes() + staged.covered.heap_bytes()
     }
 
     /// Provisional; identity is settled by §5 at `finish`.
@@ -542,11 +572,19 @@ impl Builder {
                     .collect();
                 facts.sort_unstable_by_key(|(predicate, _)| *predicate);
                 let mut covered = Vec::with_capacity(staged.covered.len());
+                let mut reached = Reached::default();
                 for (predicate, staging) in staged.covered {
                     let provisional = provisional
                         .get_or_insert_with(|| Provisional::of(&define, dependencies, groups));
                     let columns = &predicates[predicate as usize].columns;
-                    let rows = provisional.standing(columns, &staging.finish(), &facts);
+                    let rows = provisional.standing(
+                        columns,
+                        &staging.finish(),
+                        &facts,
+                        &define,
+                        words.len(),
+                        &mut reached,
+                    );
                     if !rows.is_empty() {
                         covered.push((predicate, rows));
                     }
@@ -614,13 +652,16 @@ impl Builder {
             }
             graph_numbers.push(Some(kept));
             kept += 1;
-            let (parts, order, count) = numbers.graph(&predicates, &ranks, staged, &mut contexts);
+            let (parts, order, count) =
+                numbers.graph(&predicates, &ranks, staged, &mut contexts)?;
             counts.push(count);
             workspaces.push(order);
             let mut parts = parts.into_iter().peekable();
             for (predicate, pooler) in poolers.iter_mut().enumerate() {
                 let part = parts.next_if(|(at, _)| *at as usize == predicate);
-                pooler.push(part.as_ref().map(|(_, part)| part));
+                pooler
+                    .push(part.as_ref().map(|(_, part)| part))
+                    .map_err(|fail| located(fail, &predicates[predicate].name))?;
             }
         }
         let pools = poolers.into_iter().map(Pooler::finish).collect();
@@ -942,6 +983,8 @@ fn rank_groups(
     rank
 }
 
+type NumberedGraph = (Vec<(PredicateId, Part)>, Vec<Option<u32>>, u32);
+
 struct Numbers<'a> {
     words: &'a [u32],
     values: &'a [u32],
@@ -989,7 +1032,7 @@ impl Numbers<'_> {
         ranks: &[u32],
         staged: Finished,
         contexts: &mut Contexts,
-    ) -> (Vec<(PredicateId, Part)>, Vec<Option<u32>>, u32) {
+    ) -> Done<NumberedGraph> {
         let mut facts: Vec<(PredicateId, Vec<u32>)> = staged
             .facts
             .into_iter()
@@ -1014,12 +1057,18 @@ impl Numbers<'_> {
             predicates[predicate as usize]
                 .columns
                 .iter()
-                .any(|sort| matches!(sort, Sort::Workspace))
+                .any(|sort| sort.holds(&Sort::Workspace))
         };
         let names_one = || {
-            facts
-                .iter()
-                .any(|(predicate, rows)| !rows.is_empty() && ordering(*predicate))
+            facts.iter().any(|(predicate, rows)| {
+                let columns = &predicates[*predicate as usize].columns;
+                ordering(*predicate)
+                    && rows.chunks_exact(columns.len()).any(|row| {
+                        row.iter()
+                            .zip(columns)
+                            .any(|(&number, sort)| workspace_of(sort, number).is_some())
+                    })
+            })
         };
         let ordered: Vec<&(PredicateId, Vec<u32>)> = covered
             .iter()
@@ -1070,8 +1119,8 @@ impl Numbers<'_> {
         let mut parts: Vec<(PredicateId, Part)> = relations
             .into_iter()
             .map(|(predicate, stored)| {
-                let columns = &predicates[predicate as usize].columns;
-                let part = match omitted(columns) {
+                let declared = &predicates[predicate as usize];
+                let part = match omitted(&declared.columns) {
                     Some((omitted, universe)) => cover(
                         stored,
                         covered.remove(&predicate),
@@ -1079,17 +1128,25 @@ impl Numbers<'_> {
                         universe,
                         contexts,
                         groups.as_ref().map(|groups| groups as &dyn Rows),
-                    ),
+                    )
+                    .map_err(|fail| located(fail, &declared.name))?,
                     None => Part::stated(stored),
                 };
-                (predicate, part)
+                Ok((predicate, part))
             })
-            .collect();
+            .collect::<Done<_>>()?;
         if let Some(groups) = groups {
             let at = parts.partition_point(|(predicate, _)| *predicate < GROUP);
             parts.insert(at, (GROUP, Part::stated(groups)));
         }
-        (parts, order, count)
+        Ok((parts, order, count))
+    }
+}
+
+fn located(fail: Fail, name: &str) -> Fail {
+    match fail {
+        Fail::Error(message) => Fail::Error(format!("{name}: {message}")),
+        fail => fail,
     }
 }
 
@@ -1245,11 +1302,31 @@ fn kept_columns(columns: &[Sort]) -> Vec<Sort> {
 
 /// Reach over `define` as staged, before §5 numbers its nodes.
 struct Provisional {
+    dependencies: u32,
+    groups: u32,
     child_start: Vec<u32>,
     children: Vec<u32>,
     direct: Vec<Vec<u32>>,
-    replaced: Vec<Vec<(u32, u32)>>,
+    classes: Option<Classes>,
     seen: Vec<bool>,
+}
+
+/// §5's merging of alike dependencies, as covered *M* rows are kept by what
+/// the document's nodes reach, not the builder's.
+struct Classes {
+    of: Vec<u32>,
+    /// Per group, each replacement's class of `from` and its `to`, sorted.
+    replaced: Vec<Vec<(u32, u32)>>,
+}
+
+#[derive(Default)]
+struct Reached {
+    /// By workspace.
+    groups: Option<HashMap<u32, Vec<u32>>>,
+    /// By group, sorted.
+    by_group: HashMap<u32, Vec<u32>>,
+    /// By workspace, sorted.
+    by_workspace: HashMap<u32, Vec<u32>>,
 }
 
 impl Provisional {
@@ -1271,25 +1348,45 @@ impl Provisional {
         for row in rows(define, DIRECT, 2) {
             direct[row[0] as usize].push(row[1]);
         }
-        let mut replaced = vec![Vec::new(); groups as usize];
-        for row in rows(define, REPLACED, 3) {
-            replaced[row[0] as usize].push((row[1], row[2]));
-        }
         Provisional {
+            dependencies,
+            groups,
             child_start,
             children,
             direct,
-            replaced,
+            classes: None,
             seen: vec![false; dependencies as usize],
         }
     }
 
-    /// Every dependency `group` reaches, added to `found`.
-    fn reach(&mut self, group: u32, found: &mut Vec<u32>) {
+    fn classes(&mut self, define: &[Vec<u32>], words: usize) -> Classes {
+        self.classes.take().unwrap_or_else(|| {
+            let identity: Vec<u32> = (0..words as u32).collect();
+            let of = rank_dependencies(self.dependencies, define, &identity);
+            let mut replaced = vec![Vec::new(); self.groups as usize];
+            for row in rows(define, REPLACED, 3) {
+                replaced[row[0] as usize].push((of[row[1] as usize], row[2]));
+            }
+            replaced.iter_mut().for_each(|pairs| pairs.sort_unstable());
+            Classes { of, replaced }
+        })
+    }
+
+    /// The classes of every dependency `group` reaches, added to `found`.
+    fn reach(&mut self, classes: &Classes, group: u32, found: &mut Vec<u32>) {
+        let Provisional {
+            child_start,
+            children,
+            direct,
+            seen,
+            ..
+        } = self;
+        let replaced = &classes.replaced[group as usize];
         let start = found.len();
-        let replaced = &self.replaced[group as usize];
         let mut stack = Vec::new();
-        let push = |node: u32, seen: &mut [bool], found: &mut Vec<u32>, stack: &mut Vec<u32>| {
+        let mut push = |node: u32, found: &mut Vec<u32>, stack: &mut Vec<u32>| {
+            let class = classes.of[node as usize];
+            let first = replaced.partition_point(|&(from, _)| from < class);
             let mut reach = |node: u32| {
                 if !seen[node as usize] {
                     seen[node as usize] = true;
@@ -1298,7 +1395,10 @@ impl Provisional {
                 }
             };
             let mut any = false;
-            for &(_, to) in replaced.iter().filter(|(from, _)| *from == node) {
+            for &(_, to) in replaced[first..]
+                .iter()
+                .take_while(|(from, _)| *from == class)
+            {
                 any = true;
                 reach(to);
             }
@@ -1306,18 +1406,19 @@ impl Provisional {
                 reach(node);
             }
         };
-        for &node in &self.direct[group as usize] {
-            push(node, &mut self.seen, found, &mut stack);
+        for &node in &direct[group as usize] {
+            push(node, found, &mut stack);
         }
         while let Some(node) = stack.pop() {
-            let children = self.child_start[node as usize] as usize
-                ..self.child_start[node as usize + 1] as usize;
-            for &child in &self.children[children] {
-                push(child, &mut self.seen, found, &mut stack);
+            let range =
+                child_start[node as usize] as usize..child_start[node as usize + 1] as usize;
+            for &child in &children[range] {
+                push(child, found, &mut stack);
             }
         }
-        for &node in &found[start..] {
-            self.seen[node as usize] = false;
+        for node in &mut found[start..] {
+            seen[*node as usize] = false;
+            *node = classes.of[*node as usize];
         }
     }
 
@@ -1328,6 +1429,9 @@ impl Provisional {
         columns: &[Sort],
         covered: &Stated,
         facts: &[(PredicateId, Stated)],
+        define: &[Vec<u32>],
+        words: usize,
+        reached: &mut Reached,
     ) -> Vec<u32> {
         let width = columns.len() - 1;
         let mut rows = covered.rows(width);
@@ -1341,31 +1445,41 @@ impl Provisional {
                     .collect();
             }
             Some((_, Universe::Members)) => {
-                let groups = facts
-                    .iter()
-                    .find(|(predicate, _)| *predicate == GROUP)
-                    .map(|(_, stated)| stated.rows(3))
-                    .unwrap_or_default();
-                let mut reached: HashMap<u32, Vec<u32>> = HashMap::default();
+                let classes = self.classes(define, words);
+                let groups = reached.groups.get_or_insert_with(|| {
+                    let mut groups: HashMap<u32, Vec<u32>> = HashMap::default();
+                    if let Some((_, stated)) =
+                        facts.iter().find(|(predicate, _)| *predicate == GROUP)
+                    {
+                        for fact in stated.rows(3).as_chunks::<3>().0 {
+                            groups.entry(fact[0]).or_default().push(fact[2]);
+                        }
+                    }
+                    groups
+                });
                 let mut kept = Vec::with_capacity(rows.len());
                 for row in rows.chunks_exact(width) {
-                    let found = reached.entry(row[0]).or_insert_with(|| {
+                    let found = reached.by_workspace.entry(row[0]).or_insert_with(|| {
                         let mut found = Vec::new();
-                        for fact in groups
-                            .as_chunks::<3>()
-                            .0
-                            .iter()
-                            .filter(|fact| fact[0] == row[0])
-                        {
-                            self.reach(fact[2], &mut found);
+                        for &group in groups.get(&row[0]).into_iter().flatten() {
+                            let reach = reached.by_group.entry(group).or_insert_with(|| {
+                                let mut reach = Vec::new();
+                                self.reach(&classes, group, &mut reach);
+                                reach.sort_unstable();
+                                reach.dedup();
+                                reach
+                            });
+                            found.extend_from_slice(reach);
                         }
                         found.sort_unstable();
+                        found.dedup();
                         found
                     });
-                    if found.binary_search(&row[1]).is_ok() {
+                    if found.binary_search(&classes.of[row[1] as usize]).is_ok() {
                         kept.extend_from_slice(row);
                     }
                 }
+                self.classes = Some(classes);
                 rows = kept;
             }
             None => unreachable!("only a covered relation stages covered rows"),

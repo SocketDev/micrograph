@@ -3,7 +3,9 @@ use std::ops::Range;
 
 use crate::facts::model::{NodeId, Part, Sort, Stored, Table, Tuples, WordId};
 use crate::facts::predicates::{DEPENDS_ON, DIRECT, REPLACED};
+use crate::util::bytes::HeapBytes;
 use crate::util::seeded::HashMap;
+use crate::work::{Done, error};
 
 /// The dependencies a group reaches: its direct ones, then what they
 /// depend on, each replaced as the group replaces it.
@@ -154,6 +156,10 @@ impl<R: Rows> Reach<R> {
             self.seen[node as usize] = false;
         }
     }
+
+    fn heap_bytes(&self) -> usize {
+        self.children.heap_bytes() + self.seen.heap_bytes()
+    }
 }
 
 /// Tuples sorted.
@@ -250,6 +256,9 @@ pub(crate) struct Contexts<'d> {
     members: Option<Vec<(WordId, Vec<NodeId>)>>,
     /// By dependency, how many of the workspace's members reach it.
     reaching: Vec<u32>,
+    /// The bytes of the reach `reached` keeps, and of `members`' lists.
+    kept: usize,
+    listed: usize,
 }
 
 impl<'d> Contexts<'d> {
@@ -270,7 +279,23 @@ impl<'d> Contexts<'d> {
             workspace: None,
             members: None,
             reaching: vec![0; dependencies as usize],
+            kept: 0,
+            listed: 0,
         }
+    }
+
+    /// The most bytes `new` or `indexed` takes for a document of `dependencies`.
+    pub fn bytes_of(dependencies: u32, indexed: bool) -> usize {
+        let dependencies = dependencies as usize;
+        let children = match indexed {
+            true => (dependencies + 1) * size_of::<u32>(),
+            false => 0,
+        };
+        children + dependencies * (size_of::<bool>() + size_of::<u32>())
+    }
+
+    pub fn heap_bytes(&self) -> usize {
+        self.reach.heap_bytes() + self.kept + self.listed + self.reaching.heap_bytes()
     }
 
     pub fn next_graph(&mut self) {
@@ -279,6 +304,7 @@ impl<'d> Contexts<'d> {
                 self.reaching[dependency as usize] = 0;
             }
         }
+        self.listed = 0;
         self.workspace = None;
     }
 
@@ -293,6 +319,10 @@ impl<'d> Contexts<'d> {
             let found = match self.reach.within(group, most) {
                 Some(found) => Reached::All(found.into_boxed_slice()),
                 None => Reached::Over(most),
+            };
+            self.kept = match &found {
+                Reached::All(found) => found.len() * size_of::<NodeId>(),
+                Reached::Over(_) => 0,
             };
             self.reached = Some((group, found));
         }
@@ -352,6 +382,7 @@ impl<'d> Contexts<'d> {
                 self.reaching[dependency as usize] += 1;
             }
         }
+        self.listed = members.heap_bytes();
         self.members = Some(members);
         true
     }
@@ -388,7 +419,7 @@ const MEMBERS_BOUND: usize = 4;
 
 /// `stored` split into the facts kept as they are and those a cover
 /// stands for, with `given`, covered rows as stated, and how many facts
-/// both hold.
+/// both hold; refused if a pool could not count them.
 pub(crate) fn cover(
     stored: Stored,
     given: Option<Stored>,
@@ -396,7 +427,7 @@ pub(crate) fn cover(
     universe: Universe,
     contexts: &mut Contexts,
     groups: Option<&dyn Rows>,
-) -> Part {
+) -> Done<Part> {
     let given = given.unwrap_or_default();
     let width = stored.columns.len().max(given.columns.len() + 1);
     let after = omitted + 1..width;
@@ -556,8 +587,11 @@ pub(crate) fn cover(
         (start, given_start) = (end, given_end);
     }
     let kept = keep.iter().filter(|&&keep| keep).count();
+    if u32::try_from(kept + count).is_err() {
+        return error("A graph's facts of one predicate pass 2^32");
+    }
     if kept == stored.len && covered.is_empty() {
-        return Part::stated(stored);
+        return Ok(Part::stated(stored));
     }
     let covered = Stored::from_rows(width - 1, covered);
     let columns = stored
@@ -575,9 +609,9 @@ pub(crate) fn cover(
             kept_column
         })
         .collect();
-    Part {
+    Ok(Part {
         stated: Stored { len: kept, columns },
         covered: (covered.len > 0).then_some(covered),
         len: kept + count,
-    }
+    })
 }

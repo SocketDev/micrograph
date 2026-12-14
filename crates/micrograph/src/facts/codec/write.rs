@@ -19,6 +19,7 @@ use crate::facts::value::{Value, Values};
 use crate::overlay::json::write_string;
 use crate::overlay::ordered::Json;
 use crate::overlay::types::{Type, ValueType, same_type};
+use crate::util::i_json::{GRAPH_MAX_DEPTH, nests_too_deep};
 use crate::util::js::compare_code_units;
 use crate::util::seeded::HashMap;
 use crate::util::stack::deeper;
@@ -521,6 +522,11 @@ pub fn text(document: &Document, work: &mut Work) -> Done<String> {
         }
     }
     out.push_str("]}");
+    if nests_too_deep(out.as_bytes()) {
+        return error(format!(
+            "A value would nest the text deeper than {GRAPH_MAX_DEPTH}"
+        ));
+    }
     Ok(out)
 }
 
