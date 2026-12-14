@@ -154,13 +154,17 @@ impl Listing {
         format!("{labels:?}")
     }
 
-    fn terms(&self, of: &[Of<'_, u32>]) -> Vec<Item> {
+    fn terms(&mut self, of: &[Of<'_, u32>]) -> Vec<Item> {
         of.iter()
             .map(|term| match *term {
                 Of::Word(word) => Item::Word(word),
                 Of::Node(node) => Item::Node(node),
                 Of::Workspace(workspace) => Item::Workspace(workspace),
-                Of::Value(value) => Item::Value(canonical_json(value)),
+                Of::Value(value) => {
+                    let values = self.compiler.values_mut();
+                    let id = values.json(value);
+                    Item::Value(values.canonical(id))
+                }
                 Of::Natural(natural) => Item::Value(natural.to_string()),
             })
             .collect()
@@ -1298,6 +1302,66 @@ fn naturals_from_2_to_the_128_are_refused() {
         .expect("no natural holds it");
         assert!(refusal.contains("No natural holds"), "{refusal}");
     }
+}
+
+fn stated_values(value_type: Json, values: Vec<Json>) -> Result<BTreeSet<String>, String> {
+    let listing = stating(&mut Stating {
+        name: "example.stated",
+        subject: "producer",
+        value_type,
+        path: vec![-1],
+        values,
+    })?;
+    Ok(listing
+        .graphs
+        .iter()
+        .flat_map(|(_, facts)| facts)
+        .flat_map(|(_, items)| items)
+        .filter_map(|item| match item {
+            Item::Value(value) => Some(value.clone()),
+            _ => None,
+        })
+        .collect())
+}
+
+#[test]
+fn naturals_within_values_bridge_exactly_to_2_to_the_64() {
+    let big = || binary64(2f64.powi(60));
+    let cases = [
+        (
+            serde_json::json!({"type": "list", "items": {"type": "natural"}}),
+            Json::Array(vec![big()]),
+            "[1152921504606846976]",
+        ),
+        (
+            serde_json::json!({"type": "map", "values": {"type": "natural"}}),
+            serde_json::json!({"a": big()}),
+            r#"{"a":1152921504606846976}"#,
+        ),
+        (
+            serde_json::json!({"type": "object", "properties": {"at": {"type": "natural"}, "as": {"type": "json"}}, "required": []}),
+            serde_json::json!({"at": big(), "as": big()}),
+            r#"{"as":1152921504606847000,"at":1152921504606846976}"#,
+        ),
+        (
+            serde_json::json!({"type": "union", "alternatives": {"n": {"type": "natural"}, "z": {"type": "null"}}}),
+            big(),
+            "1152921504606846976",
+        ),
+    ];
+    for (value_type, value, exact) in cases {
+        let stated = stated_values(value_type, vec![value]).expect("naturals bridge");
+        assert_eq!(stated, BTreeSet::from([exact.to_string()]));
+    }
+    let refusal = stated_values(
+        serde_json::json!({"type": "list", "items": {"type": "natural"}}),
+        vec![Json::Array(vec![binary64(2f64.powi(64))])],
+    )
+    .expect_err("no natural within a value holds it");
+    assert!(
+        refusal.contains("No natural within a value holds"),
+        "{refusal}"
+    );
 }
 
 #[test]

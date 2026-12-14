@@ -119,6 +119,79 @@ fn natural_of<W>(value: &Json) -> Done<Of<'_, W>> {
     }
 }
 
+// Within a value JSON holds integers exactly only to u64, so a natural past it is refused.
+fn exact_within(value_type: &ValueType, value: &Json) -> Done<Option<Json>> {
+    let natural = |alternative: &(String, Arc<ValueType>)| {
+        matches!(alternative.1.named(), ValueType::Natural)
+    };
+    match (value_type.named(), value) {
+        (ValueType::Natural, Json::Number(number)) => exact_number(number, value),
+        (ValueType::Union(alternatives), Json::Number(number))
+            if alternatives.iter().any(natural) =>
+        {
+            exact_number(number, value)
+        }
+        (ValueType::Union(alternatives), _) => {
+            for (_, alternative) in alternatives {
+                if let Some(exact) = deeper(|| exact_within(alternative, value))? {
+                    return Ok(Some(exact));
+                }
+            }
+            Ok(None)
+        }
+        (ValueType::List { items, .. }, Json::Array(list)) => {
+            let mut changed: Option<Vec<Json>> = None;
+            for (at, item) in list.iter().enumerate() {
+                if let Some(exact) = deeper(|| exact_within(items, item))? {
+                    changed.get_or_insert_with(|| list.clone())[at] = exact;
+                }
+            }
+            Ok(changed.map(Json::Array))
+        }
+        (ValueType::Map { values, .. }, Json::Object(members)) => {
+            exact_members(members, |_| Some(values))
+        }
+        (ValueType::Object { properties, .. }, Json::Object(members)) => {
+            exact_members(members, |name| {
+                let property = properties.iter().find(|(property, _)| property == name);
+                property.map(|(_, value_type)| value_type)
+            })
+        }
+        _ => Ok(None),
+    }
+}
+
+fn exact_members<'t>(
+    members: &serde_json::Map<String, Json>,
+    type_of: impl Fn(&str) -> Option<&'t Arc<ValueType>>,
+) -> Done<Option<Json>> {
+    let mut changed: Option<serde_json::Map<String, Json>> = None;
+    for (name, member) in members {
+        let Some(value_type) = type_of(name) else {
+            continue;
+        };
+        if let Some(exact) = deeper(|| exact_within(value_type, member))? {
+            changed
+                .get_or_insert_with(|| members.clone())
+                .insert(name.clone(), exact);
+        }
+    }
+    Ok(changed.map(Json::Object))
+}
+
+fn exact_number(number: &serde_json::Number, value: &Json) -> Done<Option<Json>> {
+    const U64S: f64 = 18_446_744_073_709_551_616.0;
+    match number.as_f64() {
+        Some(whole) if number.as_u64().is_none() && whole >= 0.0 && whole.fract() == 0.0 => {
+            match whole < U64S {
+                true => Ok(Some(Json::from(whole as u64))),
+                false => error(format!("No natural within a value holds {value}")),
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
 pub(crate) struct Staged {
     pub workspaces: HashMap<(i32, i32), (u32, u32)>,
     pub nodes: Vec<Option<BNode>>,
@@ -652,13 +725,14 @@ impl<'a, S: Sink> Mapping<'a, S> {
             };
             let shape = Shape::of(&stated.subject).map_err(about)?;
             let predicate = self.predicate(stated, shape)?;
-            let natural = matches!(
-                self.sink.predicates()[predicate as usize].columns.last(),
-                Some(Sort::Value(value_type)) if matches!(value_type.named(), ValueType::Natural)
-            );
+            let value_type = match self.sink.predicates()[predicate as usize].columns.last() {
+                Some(Sort::Value(value_type)) => Some(Arc::clone(value_type)),
+                _ => None,
+            };
             let mut known = Vec::new();
             let mut placed: Option<Placed<'static, S::Word>> = None;
             overlaid.each_value(at, &mut |path, value| {
+                let mut exact: Option<Json> = None;
                 let Placed {
                     graph,
                     mut terms,
@@ -671,9 +745,13 @@ impl<'a, S: Sink> Mapping<'a, S> {
                         *placed.insert(self.place(shape, path).map_err(about)?)
                     }
                 };
-                terms[len] = match natural {
-                    true => natural_of(value).map_err(about)?,
-                    false => Of::Value(value),
+                terms[len] = match value_type.as_deref().map(ValueType::named) {
+                    Some(ValueType::Natural) => natural_of(value).map_err(about)?,
+                    Some(value_type) => match exact_within(value_type, value).map_err(about)? {
+                        Some(within) => Of::Value(exact.insert(within)),
+                        None => Of::Value(value),
+                    },
+                    None => Of::Value(value),
                 };
                 self.stated(graph, predicate, &terms[..=len])
             })?;
