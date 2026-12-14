@@ -231,7 +231,7 @@ impl NativeFactEngine {
 
 pub struct FactEngineTask {
     document: Arc<Document>,
-    predicates: String,
+    predicates: Option<String>,
     marks: Option<String>,
 }
 
@@ -240,13 +240,15 @@ impl Task for FactEngineTask {
     type JsValue = NativeFactEngine;
 
     fn compute(&mut self) -> napi::Result<NativeFactEngine> {
-        let predicates: serde_json::Value = serde_json::from_str(&self.predicates)
-            .map_err(|problem| invalid(format!("Predicates are no JSON: {problem}")))?;
-        let spec = Arc::new(
-            FactSpec::micro_sbom()
-                .declaring(&predicates)
-                .map_err(thrown)?,
-        );
+        let spec = match &self.predicates {
+            Some(predicates) => {
+                let predicates: serde_json::Value = serde_json::from_str(predicates)
+                    .map_err(|problem| invalid(format!("Predicates are no JSON: {problem}")))?;
+                FactSpec::micro_sbom().declaring(&predicates)
+            }
+            None => FactSpec::micro_sbom().declaring_from(&self.document),
+        };
+        let spec = Arc::new(spec.map_err(thrown)?);
         let engine =
             built(self.document.clone(), spec.clone(), self.marks.as_deref()).map_err(drawing)?;
         Ok(NativeFactEngine {
@@ -268,12 +270,12 @@ impl Task for FactEngineTask {
 
 /// The fact query engine of `document`, built on the engine's threads, over
 /// MicroSBOM's predicates and `predicates`, a client's declarations in the
-/// writer's form; `marks`, a query of one column of dependencies, names those
-/// the host could not resolve.
+/// writer's form, or else those `document` declares; `marks`, a query of one
+/// column of dependencies, names those the host could not resolve.
 #[napi(ts_return_type = "Promise<NativeFactEngine>")]
 pub fn fact_engine_of(
     document: &NativeFactDocument,
-    predicates: String,
+    predicates: Option<String>,
     marks: Option<String>,
 ) -> Queued<FactEngineTask> {
     Queued::new(FactEngineTask {

@@ -2,6 +2,7 @@ use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 #[expect(
     clippy::disallowed_types,
@@ -13,14 +14,15 @@ use napi::{Env, Task};
 use napi_derive::napi;
 
 use micrograph::facts::Document;
+use micrograph::workspace::lockfile_form_breaks;
 use micrograph::writer::{
     Built, Statements, WorkspaceInput, Writer, compose_documents, read_document,
 };
-use micrograph::{Fail, i_json_string};
+use micrograph::{Fail, Work, i_json_string};
 
 use crate::copied::Copied;
 use crate::pool::{Queued, engine_thread};
-use crate::{failed, invalid, locked, thrown};
+use crate::{Options, failed, invalid, locked, thrown};
 
 /// The engine's fact builder: producers write into it at once, each
 /// workspace encoded on the engine's threads.
@@ -301,6 +303,92 @@ impl NativeFactDocument {
             .graphs()
             .map(|graph| graph.workspaces())
             .collect()
+    }
+
+    #[napi]
+    pub fn words(&self) -> u32 {
+        self.built.document.words().len() as u32
+    }
+
+    #[napi]
+    pub fn word(&self, word: u32) -> napi::Result<String> {
+        let words = self.built.document.words();
+        if word as usize >= words.len() {
+            return Err(invalid(format!(
+                "No word {word} of the document's {}",
+                words.len()
+            )));
+        }
+        Ok(words.get(word).to_string())
+    }
+
+    #[napi]
+    pub fn word_of(&self, text: Utf16String) -> Option<u32> {
+        let text = i_json_string(&text).ok()?;
+        self.built.document.words().find(&text)
+    }
+
+    /// The host's declarations, `[name, entry]` pairs as JSON.
+    #[napi]
+    pub fn declarations(&self) -> napi::Result<String> {
+        self.built.declarations().map_err(thrown)
+    }
+}
+
+/// A workspace not in lockfile form (W13).
+#[napi(object)]
+pub struct NativeFormBreak {
+    pub graph: u32,
+    pub workspace: u32,
+    pub detail: String,
+}
+
+/// W13 of every workspace of `document`, within `options`' budgets.
+#[napi(ts_return_type = "Promise<NativeFormBreak[]>")]
+pub fn fact_form_breaks(
+    document: &NativeFactDocument,
+    options: String,
+) -> napi::Result<Queued<FormBreaksTask>> {
+    let options: Options =
+        serde_json::from_str(&options).map_err(|problem| invalid(problem.to_string()))?;
+    Ok(Queued::new(FormBreaksTask {
+        document: document.document(),
+        options,
+        asked: Instant::now(),
+    }))
+}
+
+pub struct FormBreaksTask {
+    document: Arc<Document>,
+    options: Options,
+    asked: Instant,
+}
+
+impl Task for FormBreaksTask {
+    type Output = Vec<NativeFormBreak>;
+    type JsValue = Vec<NativeFormBreak>;
+
+    fn compute(&mut self) -> napi::Result<Vec<NativeFormBreak>> {
+        let meter = self.options.meter(self.asked);
+        meter.checked().map_err(thrown)?;
+        let breaks = lockfile_form_breaks(&self.document, &mut Work::new("check", &meter))
+            .map_err(thrown)?;
+        Ok(breaks
+            .into_iter()
+            .map(|found| NativeFormBreak {
+                graph: found.graph,
+                workspace: found.workspace,
+                detail: found.detail,
+            })
+            .collect())
+    }
+
+    fn resolve(
+        &mut self,
+        _: Env,
+        breaks: Vec<NativeFormBreak>,
+    ) -> napi::Result<Vec<NativeFormBreak>> {
+        Ok(breaks)
     }
 }
 

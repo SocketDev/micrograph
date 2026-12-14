@@ -812,6 +812,27 @@ fn a_column_takes_any_union_of_two_or_more_sorts() {
 }
 
 #[test]
+fn declarations_refuse_types_too_many_written_out() {
+    let mut declarations = vec![json!(["t0", {"value": {"type": "string"}}])];
+    for at in 1..=20 {
+        let below = json!({"type": "ref", "name": format!("t{}", at - 1)});
+        let value = json!({"type": "object", "properties": {"a": below, "b": below}});
+        declarations.push(json!([format!("t{at}"), {"value": value}]));
+    }
+    let deep = json!({"context": ["word"], "value": {"type": "ref", "name": "t20"}});
+    declarations.push(json!(["test.deep", deep]));
+    let (writer, _) = declare(json!(declarations)).unwrap();
+    let built = writer.finish().unwrap();
+    let Err(Fail::Error(message)) = built.declarations() else {
+        panic!("written out");
+    };
+    assert!(
+        message.starts_with("The declarations hold more than"),
+        "{message}"
+    );
+}
+
+#[test]
 fn a_built_in_redeclared_unwritten_or_apart_is_refused() {
     for declarations in [
         json!([["member", {"context": ["workspace", "word"], "written": false}]]),

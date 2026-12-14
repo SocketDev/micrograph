@@ -389,21 +389,53 @@ impl ValueType {
     /// it names, by name; none where it names two types one name.
     pub fn json(self: &Arc<Self>) -> Option<(Json, Vec<(String, Type)>)> {
         let mut named: Vec<(String, Type)> = Vec::new();
-        let json = type_json(self, &mut named)?;
+        let json = type_json(self, &mut named, None).ok()?;
         Some((json, named))
+    }
+
+    /// As `json`, but as the writer's declarations name a named type, with
+    /// its type within, counting down `room` for each type written.
+    pub fn writer_json(
+        self: &Arc<Self>,
+        room: &mut usize,
+    ) -> Result<(Json, Vec<(String, Type)>), Unwritten> {
+        let mut named: Vec<(String, Type)> = Vec::new();
+        let json = type_json(self, &mut named, Some(room))?;
+        Ok((json, named))
     }
 }
 
-fn type_json(at: &Type, named: &mut Vec<(String, Type)>) -> Option<Json> {
+/// Why a type's JSON is not written.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Unwritten {
+    TwoOfOneName,
+    NoRoom,
+}
+
+fn type_json(
+    at: &Type,
+    named: &mut Vec<(String, Type)>,
+    mut room: Option<&mut usize>,
+) -> Result<Json, Unwritten> {
+    if let Some(room) = room.as_deref_mut() {
+        *room = room.checked_sub(1).ok_or(Unwritten::NoRoom)?;
+    }
     let kind = |name: &str| ("type".to_string(), Json::String(name.to_string()));
-    Some(match &**at {
-        ValueType::Named { name, .. } => {
+    Ok(match &**at {
+        ValueType::Named { name, value, .. } => {
             match named.iter().find(|(known, _)| known == name) {
-                Some((_, known)) if !same_type(known, at) => return None,
+                Some((_, known)) if !same_type(known, at) => return Err(Unwritten::TwoOfOneName),
                 Some(_) => {}
                 None => named.push((name.clone(), at.clone())),
             }
-            Json::Object(vec![("ref".to_string(), Json::String(name.clone()))])
+            match room {
+                Some(room) => Json::Object(vec![
+                    kind("ref"),
+                    ("name".to_string(), Json::String(name.clone())),
+                    ("value".to_string(), type_json(value, named, Some(room))?),
+                ]),
+                None => Json::Object(vec![("ref".to_string(), Json::String(name.clone()))]),
+            }
         }
         ValueType::Enum(values) => Json::Object(vec![
             kind("enum"),
@@ -416,7 +448,10 @@ fn type_json(at: &Type, named: &mut Vec<(String, Type)>) -> Option<Json> {
             [
                 vec![
                     kind("map"),
-                    ("values".to_string(), type_json(values, named)?),
+                    (
+                        "values".to_string(),
+                        type_json(values, named, room.as_deref_mut())?,
+                    ),
                 ],
                 min_items_json(*min_items),
             ]
@@ -426,7 +461,10 @@ fn type_json(at: &Type, named: &mut Vec<(String, Type)>) -> Option<Json> {
             [
                 vec![
                     kind("list"),
-                    ("items".to_string(), type_json(items, named)?),
+                    (
+                        "items".to_string(),
+                        type_json(items, named, room.as_deref_mut())?,
+                    ),
                 ],
                 min_items_json(*min_items),
             ]
@@ -435,7 +473,10 @@ fn type_json(at: &Type, named: &mut Vec<(String, Type)>) -> Option<Json> {
         ValueType::Union(alternatives) => {
             let mut members = Vec::with_capacity(alternatives.len());
             for (name, alternative) in alternatives {
-                members.push((name.clone(), type_json(alternative, named)?));
+                members.push((
+                    name.clone(),
+                    type_json(alternative, named, room.as_deref_mut())?,
+                ));
             }
             Json::Object(vec![
                 kind("union"),
@@ -449,7 +490,10 @@ fn type_json(at: &Type, named: &mut Vec<(String, Type)>) -> Option<Json> {
         } => {
             let mut members = Vec::with_capacity(properties.len());
             for (name, property) in properties {
-                members.push((name.clone(), type_json(property, named)?));
+                members.push((
+                    name.clone(),
+                    type_json(property, named, room.as_deref_mut())?,
+                ));
             }
             let mut sorted: Vec<String> = Vec::new();
             for name in required {
