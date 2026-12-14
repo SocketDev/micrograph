@@ -73,6 +73,12 @@ impl<T: HeapBytes> HeapBytes for Option<T> {
     }
 }
 
+impl HeapBytes for Box<str> {
+    fn heap_bytes(&self) -> usize {
+        self.len()
+    }
+}
+
 impl HeapBytes for String {
     fn heap_bytes(&self) -> usize {
         self.capacity()

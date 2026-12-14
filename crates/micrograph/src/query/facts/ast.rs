@@ -166,7 +166,7 @@ pub struct RowsPattern {
     pub terms: Vec<Slot>,
 }
 
-/// A variable (`?name`), `_`, or any of the words given.
+/// A variable (`?name`), `_`, or any of the words given, bound to `var` if named.
 #[derive(Deserialize, Debug)]
 #[serde(untagged)]
 pub enum Slot {
@@ -178,6 +178,7 @@ pub enum Slot {
 #[serde(deny_unknown_fields)]
 pub struct WordSlot {
     pub word: Arg,
+    pub var: Option<String>,
 }
 
 #[derive(Deserialize, Debug)]

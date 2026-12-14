@@ -34,7 +34,7 @@ impl Order {
         }
     }
 
-    fn holds(self, x: f64, y: f64) -> bool {
+    pub(crate) fn holds(self, x: f64, y: f64) -> bool {
         match self {
             Order::Below => x < y,
             Order::AtMost => x <= y,

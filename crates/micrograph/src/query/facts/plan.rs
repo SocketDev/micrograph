@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
-use crate::facts::{Document, PredicateId, Sort, Union};
-use crate::overlay::types::{Type, ValueType};
+use crate::facts::{Document, Predicate, PredicateId, Sort, Union};
+use crate::overlay::types::{Type, ValueType, same_type};
 use crate::query::facts::ast::{Attach, Pattern, Query, Slot, Test};
 use crate::query::facts::spec::{Column, FactSpec, TermSort};
 use crate::query::node::{Arg, Limits, SetOperation};
@@ -79,14 +79,23 @@ fn of_sort(sort: &Sort) -> Option<VSort> {
     })
 }
 
-/// A predicate a query may name: the spec's, or one the document declares.
+/// A predicate a query may name: one the spec declares.
 pub struct Known {
     pub name: String,
-    /// Its relations in the document; none where the document holds no fact of it.
-    pub id: Option<PredicateId>,
+    /// The document's declarations of its name and signature, whose facts are its.
+    pub ids: Vec<PredicateId>,
     pub columns: Vec<VSort>,
-    pub roles: Vec<String>,
     pub define: bool,
+}
+
+impl Known {
+    /// How many columns hold terms, before a value column.
+    pub fn terms(&self) -> usize {
+        self.columns
+            .iter()
+            .take_while(|sort| !matches!(sort, VSort::Value(_)))
+            .count()
+    }
 }
 
 pub struct KnownWalk {
@@ -135,8 +144,39 @@ fn spec_sort(spec: &FactSpec, column: &Column) -> Done<VSort> {
                 ),
             }
         }
-        Column::Value => Ok(VSort::Value(Arc::new(ValueType::Json))),
+        Column::Value(type_) => Ok(VSort::Value(type_.clone())),
     }
+}
+
+pub(super) fn declarations(
+    held: &[Predicate],
+    name: &str,
+    define: bool,
+    columns: &[VSort],
+) -> Vec<PredicateId> {
+    held.iter()
+        .enumerate()
+        .filter(|(_, held)| {
+            *held.name == *name
+                && (held.place == crate::facts::Place::Define) == define
+                && fits(held, columns)
+        })
+        .map(|(id, _)| id as PredicateId)
+        .collect()
+}
+
+fn fits(held: &Predicate, stated: &[VSort]) -> bool {
+    held.columns.len() == stated.len()
+        && held
+            .columns
+            .iter()
+            .map(of_sort)
+            .zip(stated)
+            .all(|(held, stated)| match (&held, stated) {
+                (Some(VSort::Value(held)), VSort::Value(stated)) => same_type(held, stated),
+                (Some(held), _) => held.same(stated),
+                (None, _) => false,
+            })
 }
 
 impl Catalog {
@@ -144,92 +184,23 @@ impl Catalog {
         let mut predicates = Vec::new();
         let mut by_name = FxHashMap::default();
         for predicate in &spec.predicates {
-            let id = document.predicate(&predicate.name);
-            let columns = match id {
-                Some(id) => {
-                    let held = &document.predicates()[id as usize].columns;
-                    match held.iter().map(of_sort).collect() {
-                        Some(columns) => columns,
-                        None => {
-                            return query_error(
-                                Rule::Spec,
-                                format!(
-                                    "The document's {} has a union no query takes",
-                                    predicate.name
-                                ),
-                            );
-                        }
-                    }
-                }
-                None => predicate
-                    .columns
-                    .iter()
-                    .map(|column| spec_sort(&spec, column))
-                    .collect::<Done<Vec<VSort>>>()?,
-            };
-            if id.is_some_and(|id| {
-                (document.predicates()[id as usize].place == crate::facts::Place::Define)
-                    != predicate.define
-            }) {
-                return query_error(
-                    Rule::Spec,
-                    format!(
-                        "The document states {} where the spec does not",
-                        predicate.name
-                    ),
-                );
-            }
-            if columns.len() != predicate.roles.len() {
-                return query_error(
-                    Rule::Spec,
-                    format!(
-                        "The document's {} has other columns than the spec's",
-                        predicate.name
-                    ),
-                );
-            }
+            let columns: Vec<VSort> = predicate
+                .columns
+                .iter()
+                .map(|column| spec_sort(&spec, column))
+                .collect::<Done<_>>()?;
+            let ids = declarations(
+                document.predicates(),
+                &predicate.name,
+                predicate.define,
+                &columns,
+            );
             by_name.insert(predicate.name.clone(), predicates.len());
             predicates.push(Known {
                 name: predicate.name.clone(),
-                id,
+                ids,
                 columns,
-                roles: predicate.roles.clone(),
                 define: predicate.define,
-            });
-        }
-        for (id, predicate) in document.predicates().iter().enumerate() {
-            if by_name.contains_key(&*predicate.name) {
-                continue;
-            }
-            let Some(columns) = predicate
-                .columns
-                .iter()
-                .map(of_sort)
-                .collect::<Option<Vec<VSort>>>()
-            else {
-                continue;
-            };
-            let mut roles: Vec<String> = Vec::new();
-            for column in &columns {
-                let base = match column {
-                    VSort::Value(_) => "value",
-                    other => other.name(),
-                };
-                let mut role = base.to_string();
-                let mut at = 1;
-                while roles.contains(&role) {
-                    at += 1;
-                    role = format!("{base}{at}");
-                }
-                roles.push(role);
-            }
-            by_name.insert(predicate.name.to_string(), predicates.len());
-            predicates.push(Known {
-                name: predicate.name.to_string(),
-                id: Some(id as PredicateId),
-                columns,
-                roles,
-                define: predicate.place == crate::facts::Place::Define,
             });
         }
         let mut walks = Vec::new();
@@ -252,11 +223,11 @@ impl Catalog {
                 .chain(walk.replace.map(|replace| (replace, true)));
             for (predicate, define) in read {
                 let known = &predicates[at(predicate)];
-                if known.id.is_none() || known.define != define {
+                if known.ids.len() != 1 || known.define != define {
                     return query_error(
                         Rule::Spec,
                         format!(
-                            "Walk {} reads {}, which the document does not state {}",
+                            "Walk {} reads {}, which the document does not declare once {}",
                             walk.name,
                             known.name,
                             if define {
@@ -281,6 +252,17 @@ impl Catalog {
                 flags,
             });
         }
+        if let Some(domain) = &spec.domain
+            && predicates[domain.package].ids.len() > 1
+        {
+            return query_error(
+                Rule::Spec,
+                format!(
+                    "The domain's package predicate {} has several declarations",
+                    predicates[domain.package].name
+                ),
+            );
+        }
         Ok(Catalog {
             spec,
             predicates,
@@ -291,6 +273,13 @@ impl Catalog {
 
     pub fn predicate(&self, name: &str) -> Option<usize> {
         self.by_name.get(name).copied()
+    }
+
+    fn named(&self, name: &str) -> Done<usize> {
+        match self.predicate(name) {
+            Some(at) => Ok(at),
+            None => query_error(Rule::Predicate, format!("No predicate {name}")),
+        }
     }
 
     pub fn walk(&self, name: &str) -> Option<usize> {
@@ -466,9 +455,11 @@ pub enum Plan {
 }
 
 pub struct Compiled {
-    pub plan: Plan,
-    pub params: Vec<String>,
-    pub slots: usize,
+    pub(crate) engine: u64,
+    pub(crate) plan: Plan,
+    pub(crate) params: Vec<String>,
+    pub(crate) slots: usize,
+    pub(crate) max_param_values: f64,
 }
 
 #[derive(Clone)]
@@ -484,6 +475,7 @@ struct Compiler<'a> {
     count: f64,
     slots: usize,
     scopes: Vec<(String, Scoped)>,
+    other_value_types: Vec<(usize, Type)>,
 }
 
 fn sort_error<T>(message: String) -> Done<T> {
@@ -500,7 +492,7 @@ fn positive(value: f64, what: &str, op: &str) -> Done<u32> {
     Ok(value as u32)
 }
 
-pub fn compile(catalog: &Catalog, query: &Query, limits: Limits) -> Done<Compiled> {
+pub fn compile(engine: u64, catalog: &Catalog, query: &Query, limits: Limits) -> Done<Compiled> {
     let mut compiler = Compiler {
         catalog,
         limits,
@@ -508,12 +500,18 @@ pub fn compile(catalog: &Catalog, query: &Query, limits: Limits) -> Done<Compile
         count: 0.0,
         slots: 0,
         scopes: Vec::new(),
+        other_value_types: Vec::new(),
     };
     let plan = compiler.any(query, 1)?;
+    if let Plan::Paths(_) = plan {
+        return sort_error("Paths give an answer through a selector such as count or all".into());
+    }
     Ok(Compiled {
+        engine,
         plan,
         params: compiler.params,
         slots: compiler.slots,
+        max_param_values: limits.max_param_values,
     })
 }
 
@@ -553,34 +551,32 @@ impl Compiler<'_> {
     }
 
     fn any(&mut self, query: &Query, depth: usize) -> Done<Plan> {
-        match query {
-            Query::Paths { .. } => Ok(Plan::Paths(self.paths(query, depth)?)),
-            Query::Ref { name } => match self.lookup(name)? {
-                Scoped::Rows(..) => Ok(Plan::Rows(self.rows(query, depth)?)),
-                Scoped::Paths(..) => Ok(Plan::Paths(self.paths(query, depth)?)),
-            },
-            Query::Let { body, .. } => match self.any_kind(body)? {
-                Kind::Rows => Ok(Plan::Rows(self.rows(query, depth)?)),
-                Kind::Paths => Ok(Plan::Paths(self.paths(query, depth)?)),
-                Kind::Answer => Ok(Plan::Answer(self.answer(query, depth)?)),
-            },
-            _ => match self.any_kind(query)? {
-                Kind::Rows => Ok(Plan::Rows(self.rows(query, depth)?)),
-                Kind::Paths => Ok(Plan::Paths(self.paths(query, depth)?)),
-                Kind::Answer => Ok(Plan::Answer(self.answer(query, depth)?)),
-            },
+        match self.any_kind(query, &mut Vec::new())? {
+            Kind::Rows => Ok(Plan::Rows(self.rows(query, depth)?)),
+            Kind::Paths => Ok(Plan::Paths(self.paths(query, depth)?)),
+            Kind::Answer => Ok(Plan::Answer(self.answer(query, depth)?)),
         }
     }
 
-    // The kind a query gives, a `let` its body's and a `ref` its binding's.
-    fn any_kind(&self, query: &Query) -> Done<Kind> {
+    // The kind a query gives, a `let` its body's and a `ref` its binding's; `local` holds the
+    // lets entered on the way, which are not yet in scope.
+    fn any_kind<'q>(&self, query: &'q Query, local: &mut Vec<(&'q str, Kind)>) -> Done<Kind> {
         Ok(match query {
             Query::Paths { .. } => Kind::Paths,
-            Query::Ref { name } => match self.lookup(name)? {
-                Scoped::Rows(..) => Kind::Rows,
-                Scoped::Paths(..) => Kind::Paths,
+            Query::Ref { name } => match local.iter().rev().find(|(bound, _)| bound == name) {
+                Some(&(_, kind)) => kind,
+                None => match self.lookup(name)? {
+                    Scoped::Rows(..) => Kind::Rows,
+                    Scoped::Paths(..) => Kind::Paths,
+                },
             },
-            Query::Let { body, .. } => self.any_kind(body)?,
+            Query::Let { name, value, body } => {
+                let kind = self.any_kind(value, local)?;
+                local.push((name, kind));
+                let kind = self.any_kind(body, local);
+                local.pop();
+                kind?
+            }
             Query::IntroducedBy { by_package, .. } => match by_package {
                 Some(true) => Kind::Answer,
                 _ => Kind::Rows,
@@ -699,16 +695,18 @@ impl Compiler<'_> {
                 };
                 (sorts, names, node)
             }
-            Query::IntroducedBy { packages, .. } => {
+            Query::IntroducedBy {
+                packages,
+                by_package,
+            } => {
+                if *by_package == Some(true) {
+                    return sort_error("introducedBy byPackage gives an answer, not rows".into());
+                }
                 let domain = self.domain("introducedBy")?;
                 let packages = self.words(packages, "introducedBy", next)?;
                 let sources = &catalog.spec.predicates[domain.sources];
                 let known = self.known(&sources.name);
-                let terms = known
-                    .columns
-                    .iter()
-                    .take_while(|sort| !matches!(sort, VSort::Value(_)))
-                    .count();
+                let terms = known.terms();
                 let mut sorts = known.columns[..terms].to_vec();
                 let mut names: Vec<String> = sources.roles[..terms]
                     .iter()
@@ -901,16 +899,9 @@ impl Compiler<'_> {
         }
         let predicate = &self.catalog.spec.predicates[domain.sources];
         let known = self.known(&predicate.name);
-        let terms = known
-            .columns
-            .iter()
-            .take_while(|sort| !matches!(sort, VSort::Value(_)))
-            .count();
-        let at = self
-            .catalog
-            .predicate(&predicate.name)
-            .expect("a spec predicate");
-        let names: Vec<String> = known.roles[..terms]
+        let terms = known.terms();
+        let at = domain.sources;
+        let names: Vec<String> = predicate.roles[..terms]
             .iter()
             .map(|role| format!("?{role}"))
             .collect();
@@ -1081,7 +1072,12 @@ impl Compiler<'_> {
                 let packages = self.words(packages, "explain", next)?;
                 let sources = self.default_sources(sources.as_deref(), "explain", next)?;
                 let slot = self.slots;
-                self.slots += 1;
+                let states = RowsPlan {
+                    sorts: [&sources.sorts[..], &[VSort::Dependency]].concat(),
+                    names: [&sources.names[..], &["?dependency".to_string()]].concat(),
+                    node: RowsNode::Ref(slot + 1),
+                };
+                self.slots += 2;
                 let mut attached: Vec<Attached> = Vec::new();
                 for Attach {
                     name,
@@ -1096,13 +1092,16 @@ impl Compiler<'_> {
                         );
                     }
                     let uses_node = patterns_use(patterns, "?dependency");
-                    let mut select: Vec<String> = sources.names.clone();
-                    if uses_node {
-                        select.push("?dependency".into());
+                    if uses_node && sources.names.iter().any(|name| name == "?dependency") {
+                        return sort_error("explain's sources name no ?dependency".into());
                     }
+                    let given = match uses_node {
+                        true => (&states, slot + 1),
+                        false => (&sources, slot),
+                    };
+                    let mut select: Vec<String> = given.0.names.clone();
                     select.push(value.clone());
-                    let plan =
-                        self.matched(patterns, &[], &select, Some((&sources, slot)), next)?;
+                    let plan = self.matched(patterns, &[], &select, Some(given), next)?;
                     if uses_node
                         && !matches!(
                             plan.vars[plan.select[sources.names.len()]].sort,
@@ -1147,20 +1146,32 @@ impl Compiler<'_> {
         given: Option<(&RowsPlan, usize)>,
         depth: usize,
     ) -> Done<MatchPlan> {
+        let outer = std::mem::take(&mut self.other_value_types);
+        let plan = self.match_plan(patterns, tests, select, given, depth);
+        self.other_value_types = outer;
+        plan
+    }
+
+    fn match_plan(
+        &mut self,
+        patterns: &[Pattern],
+        tests: &[Test],
+        select: &[String],
+        given: Option<(&RowsPlan, usize)>,
+        depth: usize,
+    ) -> Done<MatchPlan> {
         let mut plan = MatchPlan {
             vars: Vec::new(),
             atoms: Vec::new(),
             tests: Vec::new(),
             select: Vec::new(),
         };
-        let mut used: Vec<bool> = Vec::new();
         if let Some((rows, slot)) = given {
             for (name, sort) in rows.names.iter().zip(&rows.sorts) {
                 plan.vars.push(Var {
                     name: name.clone(),
                     sort: sort.clone(),
                 });
-                used.push(true);
             }
             plan.atoms.push(Atom::Rows {
                 rows: Box::new(input_ref(rows, slot)),
@@ -1169,18 +1180,20 @@ impl Compiler<'_> {
         }
         for pattern in patterns {
             self.enter(depth)?;
-            self.pattern(pattern, &mut plan, &mut used, depth + 1)?;
+            self.pattern(pattern, &mut plan, depth + 1)?;
         }
         for test in tests {
             self.enter(depth)?;
-            let Some(at) = plan.vars.iter().position(|var| var.name == test.var) else {
+            let Some(at) = bound(&plan, &test.var) else {
                 return sort_error(format!("No pattern binds {}", test.var));
             };
-            if !used[at] {
-                return sort_error(format!("No pattern binds {}", test.var));
-            }
             match &plan.vars[at].sort {
-                VSort::Value(type_) => check(&test.test, type_, &test.var)?,
+                VSort::Value(type_) => {
+                    check(&test.test, type_, &test.var)?;
+                    for (_, type_) in self.other_value_types.iter().filter(|(var, _)| *var == at) {
+                        check(&test.test, type_, &test.var)?;
+                    }
+                }
                 VSort::Word => check(&test.test, &ValueType::String, &test.var)?,
                 other => {
                     return query_error(
@@ -1197,99 +1210,74 @@ impl Compiler<'_> {
             plan.tests.push((at, TestPlan::Pred(test.test.clone())));
         }
         for name in select {
-            match plan.vars.iter().position(|var| &var.name == name) {
-                Some(at) if used[at] => plan.select.push(at),
+            match bound(&plan, name) {
+                Some(at) => plan.select.push(at),
                 _ => return sort_error(format!("No pattern binds {name}")),
             }
         }
         Ok(plan)
     }
 
-    fn var(
-        &mut self,
-        slot: &Slot,
-        sort: &VSort,
-        plan: &mut MatchPlan,
-        used: &mut Vec<bool>,
-    ) -> Done<Option<usize>> {
+    fn var(&mut self, slot: &Slot, sort: &VSort, plan: &mut MatchPlan) -> Done<Option<usize>> {
         match slot {
             Slot::Name(name) if name == "_" => Ok(None),
-            Slot::Name(name) if name.starts_with('?') => {
-                match plan.vars.iter().position(|var| &var.name == name) {
-                    Some(at) => {
-                        let Some(met) = plan.vars[at].sort.meet(sort) else {
-                            return sort_error(format!(
-                                "{name} is bound to a {} and a {}",
-                                plan.vars[at].sort.name(),
-                                sort.name()
-                            ));
-                        };
-                        plan.vars[at].sort = met;
-                        used[at] = true;
-                        Ok(Some(at))
-                    }
-                    None => {
-                        plan.vars.push(Var {
-                            name: name.clone(),
-                            sort: sort.clone(),
-                        });
-                        used.push(true);
-                        Ok(Some(plan.vars.len() - 1))
-                    }
-                }
-            }
+            Slot::Name(name) if name.starts_with('?') => self.variable(name, sort, plan).map(Some),
             Slot::Name(name) => sort_error(format!("{name} is neither a variable nor _")),
             Slot::Word(word) => {
                 if !matches!(sort, VSort::Word) {
                     return sort_error(format!("A word stands where a {} goes", sort.name()));
                 }
                 self.arg(&word.word);
-                plan.vars.push(Var {
-                    name: String::new(),
-                    sort: VSort::Word,
-                });
-                used.push(true);
-                let at = plan.vars.len() - 1;
+                let at = match &word.var {
+                    Some(name) if name.starts_with('?') => self.variable(name, sort, plan)?,
+                    Some(name) => {
+                        return sort_error(format!("A word slot binds a ?variable, not {name}"));
+                    }
+                    None => fresh(plan, sort),
+                };
                 plan.tests.push((at, TestPlan::Words(word.word.clone())));
                 Ok(Some(at))
             }
         }
     }
 
-    // `_` where a walk, closure or rows pattern needs a term: one no other slot names.
-    fn named_var(
-        &mut self,
-        slot: &Slot,
-        sort: &VSort,
-        plan: &mut MatchPlan,
-        used: &mut Vec<bool>,
-    ) -> Done<usize> {
-        match self.var(slot, sort, plan, used)? {
-            Some(at) => Ok(at),
-            None => {
-                plan.vars.push(Var {
-                    name: String::new(),
-                    sort: sort.clone(),
-                });
-                used.push(true);
-                Ok(plan.vars.len() - 1)
-            }
+    fn variable(&mut self, name: &str, sort: &VSort, plan: &mut MatchPlan) -> Done<usize> {
+        let Some(at) = plan.vars.iter().position(|var| var.name == name) else {
+            plan.vars.push(Var {
+                name: name.to_string(),
+                sort: sort.clone(),
+            });
+            return Ok(plan.vars.len() - 1);
+        };
+        let Some(met) = plan.vars[at].sort.meet(sort) else {
+            return sort_error(format!(
+                "{name} is bound to a {} and a {}",
+                plan.vars[at].sort.name(),
+                sort.name()
+            ));
+        };
+        if let (VSort::Value(held), VSort::Value(more)) = (&plan.vars[at].sort, sort)
+            && !same_type(held, more)
+        {
+            self.other_value_types.push((at, more.clone()));
         }
+        plan.vars[at].sort = met;
+        Ok(at)
     }
 
-    fn pattern(
-        &mut self,
-        pattern: &Pattern,
-        plan: &mut MatchPlan,
-        used: &mut Vec<bool>,
-        depth: usize,
-    ) -> Done<()> {
+    // `_` where a walk, closure or rows pattern needs a term: one no other slot names.
+    fn named_var(&mut self, slot: &Slot, sort: &VSort, plan: &mut MatchPlan) -> Done<usize> {
+        Ok(match self.var(slot, sort, plan)? {
+            Some(at) => at,
+            None => fresh(plan, sort),
+        })
+    }
+
+    fn pattern(&mut self, pattern: &Pattern, plan: &mut MatchPlan, depth: usize) -> Done<()> {
         let catalog = self.catalog;
         match pattern {
             Pattern::Fact(fact) => {
-                let Some(at) = catalog.predicate(&fact.fact) else {
-                    return query_error(Rule::Predicate, format!("No predicate {}", fact.fact));
-                };
+                let at = catalog.named(&fact.fact)?;
                 let known = &catalog.predicates[at];
                 if fact.terms.len() != known.columns.len() {
                     return sort_error(format!(
@@ -1304,10 +1292,10 @@ impl Compiler<'_> {
                 }
                 let mut slots = Vec::new();
                 for (slot, sort) in fact.terms.iter().zip(&known.columns) {
-                    slots.push(self.var(slot, sort, plan, used)?);
+                    slots.push(self.var(slot, sort, plan)?);
                 }
                 let graph = match &fact.graph {
-                    Some(name) => self.var(&Slot::Name(name.clone()), &VSort::Graph, plan, used)?,
+                    Some(name) => self.var(&Slot::Name(name.clone()), &VSort::Graph, plan)?,
                     None => None,
                 };
                 plan.atoms.push(Atom::Fact {
@@ -1321,8 +1309,8 @@ impl Compiler<'_> {
                     return query_error(Rule::Spec, format!("No walk {}", walk.walk));
                 };
                 let from = catalog.walks[at].from.clone();
-                let source = self.named_var(&walk.source, &from, plan, used)?;
-                let node = self.named_var(&walk.node, &VSort::Dependency, plan, used)?;
+                let source = self.named_var(&walk.source, &from, plan)?;
+                let node = self.named_var(&walk.node, &VSort::Dependency, plan)?;
                 plan.atoms.push(Atom::Walk {
                     walk: at,
                     source,
@@ -1330,12 +1318,7 @@ impl Compiler<'_> {
                 });
             }
             Pattern::Closure(closure) => {
-                let Some(at) = catalog.predicate(&closure.closure) else {
-                    return query_error(
-                        Rule::Predicate,
-                        format!("No predicate {}", closure.closure),
-                    );
-                };
+                let at = catalog.named(&closure.closure)?;
                 let known = &catalog.predicates[at];
                 let sort = match known.columns.as_slice() {
                     [one, other] if one.same(other) && !matches!(one, VSort::Value(_)) => {
@@ -1348,8 +1331,8 @@ impl Compiler<'_> {
                         ));
                     }
                 };
-                let from = self.named_var(&closure.from, &sort, plan, used)?;
-                let to = self.named_var(&closure.to, &sort, plan, used)?;
+                let from = self.named_var(&closure.from, &sort, plan)?;
+                let to = self.named_var(&closure.to, &sort, plan)?;
                 let depth = closure
                     .depth
                     .map(|reach| positive(reach, "depth", "closure"))
@@ -1373,7 +1356,7 @@ impl Compiler<'_> {
                 }
                 let mut slots = Vec::new();
                 for (slot, sort) in rows.terms.iter().zip(&plan_rows.sorts) {
-                    slots.push(self.var(slot, sort, plan, used)?);
+                    slots.push(self.var(slot, sort, plan)?);
                 }
                 plan.atoms.push(Atom::Rows {
                     rows: Box::new(plan_rows),
@@ -1385,6 +1368,23 @@ impl Compiler<'_> {
     }
 }
 
+fn fresh(plan: &mut MatchPlan, sort: &VSort) -> usize {
+    plan.vars.push(Var {
+        name: String::new(),
+        sort: sort.clone(),
+    });
+    plan.vars.len() - 1
+}
+
+// Anonymous slots are variables too, named so no `?` name finds them.
+fn bound(plan: &MatchPlan, name: &str) -> Option<usize> {
+    match name.starts_with('?') {
+        true => plan.vars.iter().position(|var| var.name == name),
+        false => None,
+    }
+}
+
+#[derive(Clone, Copy)]
 enum Kind {
     Rows,
     Paths,
@@ -1401,7 +1401,10 @@ fn input_ref(input: &RowsPlan, slot: usize) -> RowsPlan {
 }
 
 fn patterns_use(patterns: &[Pattern], name: &str) -> bool {
-    let slot_is = |slot: &Slot| matches!(slot, Slot::Name(written) if written == name);
+    let slot_is = |slot: &Slot| match slot {
+        Slot::Name(written) => written == name,
+        Slot::Word(word) => word.var.as_deref() == Some(name),
+    };
     patterns.iter().any(|pattern| match pattern {
         Pattern::Fact(fact) => fact.terms.iter().any(slot_is),
         Pattern::Walk(walk) => slot_is(&walk.source) || slot_is(&walk.node),

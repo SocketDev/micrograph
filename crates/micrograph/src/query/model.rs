@@ -214,10 +214,11 @@ impl Contexts {
         keyed_by(&self.rewrite_into, to)
     }
 
-    pub fn rewritten(&self, context: usize, node: i32) -> i32 {
-        self.replace
-            .get(context)
-            .map_or(node, |replace| replace.get(node))
+    /// What a context reads `node` as: each node it is replaced by, or itself.
+    pub fn rewritten(&self, context: usize, node: i32) -> impl Iterator<Item = i32> + '_ {
+        let replaced = self.replace.get(context).map(|replace| replace.get(node));
+        let own = replaced.is_none().then_some(node);
+        own.into_iter().chain(replaced.into_iter().flatten())
     }
 }
 
@@ -508,8 +509,8 @@ impl Model {
         let mut found = (Vec::new(), Vec::new());
         let walk = self.walk_of();
         let any = match &self.data {
-            Data::Records { flagged, .. } => flagged.clone().map(|flags| flags.contains(&true)),
-            Data::Facts(_) => [true, true],
+            Data::Records { flagged, .. } => flagged.each_ref().map(|flags| flags.contains(&true)),
+            Data::Facts(walk) => return walk.lists().flagged(held, work),
         };
         let spans = [
             (walk.node, &self.nodes, &mut found.0),
@@ -691,7 +692,10 @@ impl Model {
         let mut replace = Vec::with_capacity(contexts.contexts.len());
         for context in &contexts.contexts {
             work.tick()?;
-            replace.push(Replace::new(&context.pairs));
+            replace.push(match self.data {
+                Data::Facts(_) => Replace::every(&context.pairs),
+                Data::Records { .. } => Replace::new(&context.pairs),
+            });
         }
         contexts.replace = replace;
         let total = contexts.replace.iter().map(|replace| replace.pairs().len());
@@ -712,11 +716,10 @@ impl Model {
         let mut scratch = work.ticket();
         let mut shadows: FxMap<Vec<i32>, usize> = FxMap::default();
         for (context, replace) in contexts.contexts.iter_mut().zip(&contexts.replace) {
-            let listed = replace.nodes();
-            let bytes = listed.len() * size_of::<i32>();
+            let bytes = replace.pairs().len() * size_of::<i32>();
             scratch.add(bytes)?;
-            let mut nodes = Vec::with_capacity(listed.len());
-            for node in listed {
+            let mut nodes = Vec::with_capacity(replace.pairs().len());
+            for node in replace.nodes() {
                 work.tick()?;
                 nodes.push(node);
             }

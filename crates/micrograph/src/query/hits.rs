@@ -34,18 +34,40 @@ impl Replace {
         Replace(sorted)
     }
 
-    pub fn nodes(&self) -> impl ExactSizeIterator<Item = i32> + '_ {
-        self.0.iter().map(|&(from, _)| from)
+    /// Every pair, a node read as each node it is replaced by.
+    pub fn every(pairs: &[i32]) -> Self {
+        let mut sorted: Vec<(i32, i32)> = pairs
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[from, to]| (from, to))
+            .collect();
+        sorted.sort_unstable();
+        sorted.dedup();
+        Replace(sorted)
+    }
+
+    /// The nodes replaced, each once.
+    pub fn nodes(&self) -> impl Iterator<Item = i32> + '_ {
+        let mut last = None;
+        self.0.iter().filter_map(move |&(from, _)| {
+            let fresh = last != Some(from);
+            last = Some(from);
+            fresh.then_some(from)
+        })
     }
 
     pub fn pairs(&self) -> &[(i32, i32)] {
         &self.0
     }
 
-    pub fn get(&self, node: i32) -> i32 {
-        self.0
-            .binary_search_by_key(&node, |&(from, _)| from)
-            .map_or(node, |at| self.0[at].1)
+    /// What `node` is read as: each node it is replaced by, or itself.
+    pub fn get(&self, node: i32) -> impl Iterator<Item = i32> + '_ {
+        let start = self.0.partition_point(|&(from, _)| from < node);
+        let count = self.0[start..].partition_point(|&(from, _)| from == node);
+        let own = (count == 0).then_some(node);
+        own.into_iter()
+            .chain(self.0[start..start + count].iter().map(|&(_, to)| to))
     }
 }
 
@@ -380,19 +402,22 @@ impl Hitting<'_> {
                         .of(at(&region.frontier_of, component).unwrap_or(NONE));
                     work.steps(frontier.len())?;
                     for &source in frontier {
-                        enter(replace.get(source), &mut pending, work)?;
+                        for node in replace.get(source) {
+                            enter(node, &mut pending, work)?;
+                        }
                     }
                     continue;
                 }
                 for member in graph.members(component) {
                     for &child in self.model.step(member) {
                         work.steps(1)?;
-                        let next = if cut_at(is_from, child) {
-                            replace.get(child)
+                        if cut_at(is_from, child) {
+                            for next in replace.get(child) {
+                                enter(next, &mut pending, work)?;
+                            }
                         } else {
-                            child
-                        };
-                        enter(next, &mut pending, work)?;
+                            enter(child, &mut pending, work)?;
+                        }
                     }
                 }
             }

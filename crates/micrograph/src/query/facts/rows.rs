@@ -1,7 +1,6 @@
 use std::cmp::Ordering;
 
 use crate::query::node::SetOperation;
-use crate::util::bytes::HeapBytes;
 use crate::util::hybrid::HybridSet;
 use crate::work::{Done, Ticket, Work};
 
@@ -59,30 +58,33 @@ impl Rows {
         Ok(())
     }
 
-    /// The rows flat, each prefix's set listed.
-    pub fn flat(&self, work: &mut Work) -> Done<Rows> {
-        if self.tails.is_none() {
-            let mut held = work.ticket();
-            held.add(self.data.heap_bytes())?;
-            return Ok(Rows {
-                width: self.width,
-                data: self.data.clone(),
-                tails: None,
-                _held: held,
-            });
-        }
+    /// Flat rows held factorised: each prefix once, with the set of its last terms.
+    fn grouped(&self, below: u32, work: &mut Work) -> Done<Rows> {
+        let width = self.width;
+        let prefix = width - 1;
+        let count = self.data.len() / width;
+        let key = |at: usize| &self.data[at * width..at * width + prefix];
         let mut held = work.ticket();
-        let mut data = Vec::new();
-        held.add(self.len() * self.width * size_of::<u32>())?;
-        data.reserve(self.len() * self.width);
-        self.each(work, &mut |row| {
-            data.extend_from_slice(row);
-            Ok(())
-        })?;
+        let (mut data, mut tails) = (Vec::new(), Vec::new());
+        let mut at = 0;
+        while at < count {
+            let mut end = at + 1;
+            while end < count && key(end) == key(at) {
+                end += 1;
+            }
+            work.steps(end - at)?;
+            let last = (at..end).map(|row| self.data[row * width + prefix]);
+            let tail = HybridSet::below(last, below, work)?;
+            held.room(&mut data, prefix)?;
+            data.extend_from_slice(key(at));
+            held.room(&mut tails, 1)?;
+            tails.push(tail);
+            at = end;
+        }
         Ok(Rows {
-            width: self.width,
+            width,
             data,
-            tails: None,
+            tails: Some(tails),
             _held: held,
         })
     }
@@ -101,15 +103,23 @@ impl Rows {
         }
     }
 
-    pub fn column(&self, at: usize, work: &mut Work) -> Done<Vec<u32>> {
+    /// A column's terms, ascending and distinct, with the ticket that counts them.
+    pub fn column(&self, at: usize, work: &mut Work) -> Done<(Vec<u32>, Ticket)> {
+        let mut held = work.ticket();
         let mut found = Vec::new();
         self.each(work, &mut |row| {
-            found.push(row[at]);
+            if at > 0 || found.last() != Some(&row[0]) {
+                held.room(&mut found, 1)?;
+                found.push(row[at]);
+            }
             Ok(())
         })?;
-        found.sort_unstable();
-        found.dedup();
-        Ok(found)
+        if at > 0 {
+            work.steps(found.len() * (usize::BITS - found.len().leading_zeros()) as usize)?;
+            found.sort_unstable();
+            found.dedup();
+        }
+        Ok((found, held))
     }
 }
 
@@ -148,22 +158,27 @@ pub fn sort_rows(
     Ok(())
 }
 
-/// Prefixes sorted, and the tails of equal prefixes united.
+/// Prefixes sorted, the tails of equal prefixes united, and empty ones dropped; `held` holds
+/// the capacity of `data` and `tails`.
 pub fn sort_tails(
     width: usize,
     data: Vec<u32>,
     tails: Vec<HybridSet>,
+    held: &mut Ticket,
     work: &mut Work,
 ) -> Done<(Vec<u32>, Vec<HybridSet>)> {
     let prefix = width - 1;
     let count = tails.len();
+    work.steps(count * (usize::BITS - count.leading_zeros()) as usize + 1)?;
+    let replaced = data.capacity() * size_of::<u32>() + tails.capacity() * size_of::<HybridSet>();
+    let ordering = count * size_of::<usize>();
+    held.add(ordering + data.len() * size_of::<u32>() + count * size_of::<HybridSet>())?;
     let mut order: Vec<usize> = (0..count).collect();
-    work.steps(count + 1)?;
     let key = |at: usize| &data[at * prefix..(at + 1) * prefix];
     order.sort_by(|&x, &y| key(x).cmp(key(y)));
     let mut kept: Vec<u32> = Vec::with_capacity(data.len());
     let mut united: Vec<HybridSet> = Vec::with_capacity(count);
-    for at in order {
+    for &at in &order {
         let same = !united.is_empty() && (prefix == 0 || &kept[kept.len() - prefix..] == key(at));
         if same {
             let last = united.last_mut().expect("a tail");
@@ -173,25 +188,21 @@ pub fn sort_tails(
             united.push(tails[at].clone());
         }
     }
-    let (data, tails): (Vec<u32>, Vec<HybridSet>) = match prefix {
-        0 => (kept, united),
-        _ => {
-            let mut data = Vec::with_capacity(kept.len());
-            let mut tails = Vec::with_capacity(united.len());
-            for (at, tail) in united.into_iter().enumerate() {
-                if !tail.is_empty() {
-                    data.extend_from_slice(&kept[at * prefix..(at + 1) * prefix]);
-                    tails.push(tail);
-                }
-            }
-            (data, tails)
+    drop(order);
+    drop(tails);
+    drop(data);
+    let mut write = 0;
+    for read in 0..united.len() {
+        if !united[read].is_empty() {
+            kept.copy_within(read * prefix..(read + 1) * prefix, write * prefix);
+            united.swap(read, write);
+            write += 1;
         }
-    };
-    Ok((data, tails))
-}
-
-fn compare(x: &[u32], y: &[u32]) -> Ordering {
-    x.cmp(y)
+    }
+    kept.truncate(write * prefix);
+    united.truncate(write);
+    held.release(ordering + replaced);
+    Ok((kept, united))
 }
 
 /// ∪, ∩ or − of two sets of rows of one shape.
@@ -203,11 +214,20 @@ pub fn set_operation(
     work: &mut Work,
 ) -> Done<Rows> {
     let width = left.width;
-    if let (Some(x), Some(y)) = (&left.tails, &right.tails) {
-        return tails_operation(operation, left, x, right, y, below, work);
+    match (&left.tails, &right.tails) {
+        (Some(x), Some(y)) => return tails_operation(operation, left, x, right, y, below, work),
+        (Some(x), None) => {
+            let right = right.grouped(below, work)?;
+            let y = right.tails.as_deref().expect("grouped rows have tails");
+            return tails_operation(operation, left, x, &right, y, below, work);
+        }
+        (None, Some(y)) => {
+            let left = left.grouped(below, work)?;
+            let x = left.tails.as_deref().expect("grouped rows have tails");
+            return tails_operation(operation, &left, x, right, y, below, work);
+        }
+        (None, None) => {}
     }
-    let left = left.flat(work)?;
-    let right = right.flat(work)?;
     let mut held = work.ticket();
     let mut data = Vec::new();
     if width == 0 {
@@ -237,7 +257,7 @@ pub fn set_operation(
             (None, None) => break,
             (Some(_), None) => (true, false),
             (None, Some(_)) => (false, true),
-            (Some(a), Some(b)) => match compare(a, b) {
+            (Some(a), Some(b)) => match a.cmp(b) {
                 Ordering::Less => (true, false),
                 Ordering::Greater => (false, true),
                 Ordering::Equal => (true, true),
@@ -282,8 +302,10 @@ fn tails_operation(
     work: &mut Work,
 ) -> Done<Rows> {
     let prefix = left.width - 1;
-    let key =
-        |rows: &Rows, at: usize| -> Vec<u32> { rows.data[at * prefix..(at + 1) * prefix].to_vec() };
+    fn key(rows: &Rows, at: usize) -> &[u32] {
+        let prefix = rows.width - 1;
+        &rows.data[at * prefix..(at + 1) * prefix]
+    }
     let (mut i, mut j) = (0, 0);
     let mut data = Vec::new();
     let mut tails = Vec::new();
@@ -294,7 +316,7 @@ fn tails_operation(
         let order = match (i < x.len(), j < y.len()) {
             (true, false) => Ordering::Less,
             (false, true) => Ordering::Greater,
-            _ => key(left, i).cmp(&key(right, j)),
+            _ => key(left, i).cmp(key(right, j)),
         };
         let (row, a, b) = match order {
             Ordering::Less => (key(left, i), &x[i], &empty),
@@ -308,8 +330,8 @@ fn tails_operation(
         };
         if !tail.is_empty() {
             held.room(&mut data, prefix)?;
-            data.extend_from_slice(&row);
-            held.add(tail.heap_bytes())?;
+            data.extend_from_slice(row);
+            held.room(&mut tails, 1)?;
             tails.push(tail);
         }
         if order != Ordering::Greater {

@@ -1,7 +1,6 @@
-use serde_json::{Map, Value as Json};
-
 use crate::facts::{Document, Sort, Union, Value};
 use crate::query::facts::plan::VSort;
+use crate::util::bytes::HeapBytes;
 use crate::util::js::compare_code_units;
 use crate::work::{Done, Work, error};
 
@@ -19,20 +18,11 @@ pub struct Space {
     rank_value: Vec<u32>,
 }
 
-pub fn json_of(value: Value<'_>) -> Json {
-    match value {
-        Value::Null => Json::Null,
-        Value::Bool(flag) => Json::Bool(flag),
-        Value::Number(text) => Json::Number(text.parse().expect("Space::new reads every number")),
-        Value::Text(text) => Json::String(text.to_string()),
-        Value::List(list) => Json::Array(list.iter().map(json_of).collect()),
-        Value::Object(object) => {
-            let mut members = Map::new();
-            for (name, member) in object.iter() {
-                members.insert(name.to_string(), json_of(member));
-            }
-            Json::Object(members)
-        }
+impl HeapBytes for Space {
+    fn heap_bytes(&self) -> usize {
+        self.workspace_starts.heap_bytes()
+            + self.value_rank.heap_bytes()
+            + self.rank_value.heap_bytes()
     }
 }
 
@@ -58,14 +48,23 @@ impl Space {
                 return error(format!("The engine cannot write the number {text}"));
             }
         }
-        let texts: Vec<String> = (0..values.len() as u32)
-            .map(|at| values.canonical(at))
-            .collect();
-        let ordered = texts
-            .windows(2)
-            .all(|pair| compare_code_units(&pair[0], &pair[1]).is_lt());
+        let (mut previous, mut text) = (String::new(), String::new());
+        let mut ordered = true;
+        for at in 0..values.len() as u32 {
+            text.clear();
+            values.write_canonical(at, &mut text);
+            if at > 0 && !compare_code_units(&previous, &text).is_lt() {
+                ordered = false;
+                break;
+            }
+            std::mem::swap(&mut previous, &mut text);
+        }
+        drop((previous, text));
         let (mut value_rank, mut rank_value) = (Vec::new(), Vec::new());
         if !ordered {
+            let texts: Vec<String> = (0..values.len() as u32)
+                .map(|at| values.canonical(at))
+                .collect();
             rank_value = (0..values.len() as u32).collect();
             rank_value.sort_by(|&x, &y| compare_code_units(&texts[x as usize], &texts[y as usize]));
             value_rank = vec![0; rank_value.len()];
@@ -73,7 +72,6 @@ impl Space {
                 value_rank[value as usize] = rank as u32;
             }
         }
-        drop(texts);
         Ok(Space {
             dependencies: document.dependencies(),
             groups: document.groups(),

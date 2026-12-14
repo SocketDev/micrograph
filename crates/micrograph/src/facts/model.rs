@@ -7,7 +7,9 @@ use crate::facts::column::{Column, Packed, Packer};
 use crate::facts::cover::{Contexts, Rows, Universe, omitted};
 use crate::facts::predicates::GROUP;
 use crate::facts::value::Values;
+use crate::memory::Share;
 use crate::overlay::types::{ValueType, same_type};
+use crate::util::bytes::HeapBytes;
 use crate::util::js::compare_code_units;
 use crate::util::seeded::HashMap;
 use crate::work::{Done, Work, error};
@@ -149,6 +151,24 @@ pub struct Words {
     ends: Packed,
 }
 
+impl HeapBytes for Words {
+    fn heap_bytes(&self) -> usize {
+        self.texts.heap_bytes() + self.ends.heap_bytes()
+    }
+}
+
+impl HeapBytes for Predicate {
+    fn heap_bytes(&self) -> usize {
+        self.name.heap_bytes() + self.columns.len() * size_of::<Sort>()
+    }
+}
+
+impl HeapBytes for Skipped {
+    fn heap_bytes(&self) -> usize {
+        self.at.heap_bytes()
+    }
+}
+
 impl Words {
     pub(crate) fn sorted(words: Vec<Box<str>>) -> Words {
         debug_assert!(
@@ -265,6 +285,12 @@ impl Stored {
 pub(crate) struct Table {
     pub len: usize,
     pub columns: Box<[Packed]>,
+}
+
+impl HeapBytes for Table {
+    fn heap_bytes(&self) -> usize {
+        self.columns.heap_bytes()
+    }
 }
 
 impl Table {
@@ -401,6 +427,16 @@ impl Pooler {
             covered_at: self.covered_at.finish(),
             lens: self.lens.finish(),
         }
+    }
+}
+
+impl HeapBytes for Pool {
+    fn heap_bytes(&self) -> usize {
+        self.stated.heap_bytes()
+            + self.covered.heap_bytes()
+            + self.stated_at.heap_bytes()
+            + self.covered_at.heap_bytes()
+            + self.lens.heap_bytes()
     }
 }
 
@@ -652,6 +688,19 @@ pub struct Document {
     pub(crate) pools: Vec<Pool>,
     pub(crate) values: Values,
     pub(crate) skipped: Vec<Skipped>,
+    pub(crate) share: Share,
+}
+
+impl HeapBytes for Document {
+    fn heap_bytes(&self) -> usize {
+        self.words.heap_bytes()
+            + self.predicates.heap_bytes()
+            + self.define.heap_bytes()
+            + self.workspaces.heap_bytes()
+            + self.pools.heap_bytes()
+            + self.values.heap_bytes()
+            + self.skipped.heap_bytes()
+    }
 }
 
 impl Document {
