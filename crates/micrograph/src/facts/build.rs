@@ -1,4 +1,4 @@
-use crate::facts::model::{Document, PredicateId, Sort};
+use crate::facts::model::{Document, Predicate, PredicateId, Sort};
 use crate::work::{Done, Work};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -19,6 +19,7 @@ pub enum Term<'a> {
 }
 
 pub struct Builder {
+    predicates: Vec<Predicate>,
     words: Vec<Box<str>>,
     dependencies: u32,
     groups: u32,
@@ -39,6 +40,11 @@ impl Builder {
         todo!()
     }
 
+    /// A named type, for the `{"ref": name}` value types of later declarations.
+    pub fn declare_type(&mut self, name: &str, value_type: &serde_json::Value) -> Done<()> {
+        todo!()
+    }
+
     pub fn declare(
         &mut self,
         name: &str,
@@ -46,6 +52,11 @@ impl Builder {
         value_type: Option<&serde_json::Value>,
     ) -> Done<PredicateId> {
         todo!()
+    }
+
+    /// Indexed by `PredicateId`, as `Document::predicates`.
+    pub fn predicates(&self) -> &[Predicate] {
+        &self.predicates
     }
 
     pub fn predicate(&self, name: &str) -> Option<PredicateId> {
