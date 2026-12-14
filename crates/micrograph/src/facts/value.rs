@@ -140,6 +140,17 @@ impl Default for Values {
     }
 }
 
+fn string_len(text: &str) -> usize {
+    2 + text
+        .bytes()
+        .map(|byte| match byte {
+            b'"' | b'\\' | 0x08 | 0x0c | b'\n' | b'\r' | b'\t' => 2,
+            0..0x20 => 6,
+            _ => 1,
+        })
+        .sum::<usize>()
+}
+
 fn offset(len: usize) -> u32 {
     u32::try_from(len).expect("values within 2^32 words")
 }
@@ -291,7 +302,29 @@ impl Values {
         id
     }
 
-    fn object(&mut self, mut members: Vec<(&str, ValueId)>) -> ValueId {
+    pub(crate) fn null(&mut self) -> ValueId {
+        self.intern(Kind::Null, &[], "")
+    }
+
+    pub(crate) fn boolean(&mut self, bool: bool) -> ValueId {
+        self.intern(if bool { Kind::True } else { Kind::False }, &[], "")
+    }
+
+    /// `text` is a number's canonical text.
+    pub(crate) fn number(&mut self, text: &str) -> ValueId {
+        self.intern(Kind::Number, &[], text)
+    }
+
+    pub(crate) fn string(&mut self, text: &str) -> ValueId {
+        self.intern(Kind::Text, &[], text)
+    }
+
+    pub(crate) fn list(&mut self, items: &[ValueId]) -> ValueId {
+        self.intern(Kind::List, items, "")
+    }
+
+    /// `members` with distinct names.
+    pub(crate) fn object(&mut self, mut members: Vec<(&str, ValueId)>) -> ValueId {
         members.sort_by(|(x, _), (y, _)| compare_code_units(x, y));
         let mut words = std::mem::take(&mut self.buffer);
         words.clear();
@@ -390,6 +423,37 @@ impl Values {
         }
     }
 
+    /// Each value's canonical length; a value's items precede it.
+    fn canonical_lens(&self) -> Vec<u32> {
+        let mut lens: Vec<u32> = Vec::with_capacity(self.len());
+        for value in 0..self.len() as ValueId {
+            let len = match self.get(value) {
+                Value::Null | Value::Bool(true) => 4,
+                Value::Bool(false) => 5,
+                Value::Number(text) => text.len(),
+                Value::Text(text) => string_len(text),
+                Value::List(list) => {
+                    1 + list.len().max(1)
+                        + list
+                            .ids()
+                            .map(|item| lens[item as usize] as usize)
+                            .sum::<usize>()
+                }
+                Value::Object(object) => {
+                    1 + object.len().max(1)
+                        + object
+                            .ids()
+                            .map(|(name, member)| {
+                                string_len(name) + 1 + lens[member as usize] as usize
+                            })
+                            .sum::<usize>()
+                }
+            };
+            lens.push(offset(len));
+        }
+        lens
+    }
+
     pub fn canonical(&self, value: ValueId) -> String {
         let mut out = String::new();
         self.write_canonical(value, &mut out);
@@ -418,17 +482,25 @@ impl Values {
                 _ => {}
             }
         }
-        let mut canonical = String::new();
-        let mut ends = Vec::with_capacity(self.len());
+        let lens = self.canonical_lens();
+        let total = (0..self.len())
+            .filter(|&value| kept[value])
+            .map(|value| lens[value] as usize)
+            .sum();
+        drop(lens);
+        let mut canonical = String::with_capacity(total);
+        let mut ends: Vec<u32> = Vec::with_capacity(self.len());
         for (value, &kept) in kept.iter().enumerate() {
             if kept {
                 self.write_canonical(value as ValueId, &mut canonical);
             }
-            ends.push(canonical.len());
+            ends.push(offset(canonical.len()));
         }
+        debug_assert_eq!(canonical.len(), total);
         let text = |value: ValueId| {
             let at = value as usize;
-            &canonical[if at == 0 { 0 } else { ends[at - 1] }..ends[at]]
+            let start = if at == 0 { 0 } else { ends[at - 1] as usize };
+            &canonical[start..ends[at] as usize]
         };
         let mut sorted: Vec<ValueId> = (0..self.len() as ValueId)
             .filter(|&value| kept[value as usize])

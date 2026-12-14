@@ -2,12 +2,15 @@ use serde_json::Value as J;
 
 use crate::facts::build::Builder;
 use crate::facts::codec::columns::index;
-use crate::facts::codec::columns::{Reading, scalar_json};
+use crate::facts::codec::columns::{Reading, scalar_id};
 use crate::facts::codec::layout::{
     CONTEXTS, context, is_table_kind, is_unit, keys, named_tables, table_key, term_sort,
 };
 use crate::facts::codec::numbers::{Nat, numbers_to_tuples, read_numbers};
-use crate::facts::model::{Document, Place, Predicate, PredicateId, Skipped, Sort, TypeId};
+use crate::facts::model::{
+    Document, Place, Predicate, PredicateId, Skipped, Sort, TypeId, ValueId,
+};
+use crate::facts::value::Values;
 use crate::overlay::ordered::Json;
 use crate::overlay::types::{Type, ValueType, same_type};
 use crate::util::i_json::{text_break, whole};
@@ -19,7 +22,7 @@ use std::rc::Rc;
 pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
     let text = text_break(bytes)?;
     let document: J = whole(text, |json| serde::Deserialize::deserialize(json))?;
-    let J::Object(members) = &document else {
+    let J::Object(mut members) = document else {
         return error("A micrograph is a JSON object");
     };
     if members.get("spec").and_then(J::as_str) != Some("micro-sbom") {
@@ -38,7 +41,7 @@ pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
     }
     let mut builder = Builder::new(work);
     let mut terms = Terms::default();
-    if let Some(words) = members.get("w") {
+    if let Some(words) = members.remove("w") {
         let J::Array(words) = words else {
             return error("Words are no array");
         };
@@ -46,14 +49,17 @@ pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
             let J::String(text) = word else {
                 return error("A word is no string");
             };
-            terms.words.push(builder.word(text)?.id());
+            terms.words.push(builder.word(&text)?.id());
         }
     }
-    let strings: Vec<String> = match members.get("s") {
+    let strings: Vec<String> = match members.remove("s") {
         None => Vec::new(),
         Some(J::Array(strings)) => strings
-            .iter()
-            .map(|text| text.as_str().map(str::to_string))
+            .into_iter()
+            .map(|text| match text {
+                J::String(text) => Some(text),
+                _ => None,
+            })
             .collect::<Option<Vec<String>>>()
             .map_or_else(|| error("A pooled string is no string"), Ok)?,
         Some(_) => return error("Strings are no array"),
@@ -88,17 +94,23 @@ pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
         .map(|(name, named)| (name.as_str(), named.clone()))
         .collect();
     let named = named_tables(&built_ins, &declared_types);
-    let no_tables = serde_json::Map::new();
-    let tables = match members.get("v") {
-        None => &no_tables,
+    let tables = match members.remove("v") {
+        None => serde_json::Map::new(),
         Some(J::Object(tables)) => tables,
         Some(_) => return error("Value tables are no object"),
     };
+    let tables = &tables;
     let ticket = RefCell::new(work.ticket());
     let mut decoded = Tables {
         named: named
             .iter()
-            .filter_map(|(key, named)| Some((key.clone(), named.clone()?, None)))
+            .filter_map(|(key, named)| {
+                Some(Named {
+                    key: key.clone(),
+                    value_type: named.clone()?,
+                    ids: None,
+                })
+            })
             .collect(),
         interned: HashMap::default(),
         tables,
@@ -108,7 +120,7 @@ pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
     let named_keys: std::collections::HashSet<&str> = decoded
         .named
         .iter()
-        .map(|(named, _, _)| named.as_str())
+        .map(|named| named.key.as_str())
         .collect();
     let predicate_keys: std::collections::HashSet<&str> =
         predicate_at.keys().map(|(_, key)| key.as_str()).collect();
@@ -123,11 +135,13 @@ pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
             });
         }
     }
-    if let Some(define) = members.get("f") {
+    if let Some(define) = members.remove("f") {
         let J::Object(define) = define else {
             return error("define is no object");
         };
         for (key, relation) in define {
+            let relation = &relation;
+            let key = &key;
             match predicate_at.get(&(Place::Define, key.clone())) {
                 Some(&predicate) => {
                     let rows = decoded.relation(
@@ -138,8 +152,9 @@ pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
                         relation,
                         &[],
                     )?;
-                    for row in rows {
-                        builder.raw(None, predicate, &row)?;
+                    let width = builder.predicates()[predicate as usize].columns.len();
+                    for row in rows.chunks_exact(width) {
+                        builder.raw(None, predicate, row)?;
                     }
                 }
                 None => skipped.push(Skipped {
@@ -148,25 +163,25 @@ pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
             }
         }
     }
-    if let Some(graphs) = members.get("g") {
+    if let Some(graphs) = members.remove("g") {
         let J::Array(graphs) = graphs else {
             return error("graphs are no array");
         };
-        for (at, graph) in graphs.iter().enumerate() {
-            let J::Object(graph) = graph else {
+        for (at, graph) in graphs.into_iter().enumerate() {
+            let J::Object(mut graph) = graph else {
                 return error("A graph is no object");
             };
             let index = builder.graph().at();
             terms.workspaces.clear();
-            let contexts: Vec<&J> = match graph.get(CONTEXTS) {
+            let lists = match graph.remove(CONTEXTS) {
                 None => Vec::new(),
-                Some(J::Array(lists)) => lists.iter().collect(),
+                Some(J::Array(lists)) => lists,
                 Some(_) => return error("contexts are no array"),
             };
+            let contexts: Vec<&J> = lists.iter().collect();
             for (key, relation) in graph {
-                if key == CONTEXTS {
-                    continue;
-                }
+                let relation = &relation;
+                let key = &key;
                 match predicate_at.get(&(Place::Graph, key.clone())) {
                     Some(&predicate) => {
                         let rows = decoded.relation(
@@ -177,8 +192,9 @@ pub fn read(bytes: &[u8], work: &mut Work) -> Done<Document> {
                             relation,
                             &contexts,
                         )?;
-                        for row in rows {
-                            builder.raw(Some(index), predicate, &row)?;
+                        let width = builder.predicates()[predicate as usize].columns.len();
+                        for row in rows.chunks_exact(width) {
+                            builder.raw(Some(index), predicate, row)?;
                         }
                     }
                     None => skipped.push(Skipped {
@@ -320,8 +336,14 @@ fn declare(
     Ok(declared)
 }
 
+struct Named {
+    key: String,
+    value_type: Type,
+    ids: Option<Rc<[u32]>>,
+}
+
 struct Tables<'a> {
-    named: Vec<(String, Type, Option<Vec<J>>)>,
+    named: Vec<Named>,
     interned: HashMap<String, Rc<[u32]>>,
     tables: &'a serde_json::Map<String, J>,
     strings: &'a [String],
@@ -359,40 +381,50 @@ impl Terms {
 }
 
 impl Tables<'_> {
-    fn named_items(&mut self, value_type: &Type) -> Done<&[J]> {
+    fn named_ids(&mut self, values: &mut Values, value_type: &Type) -> Done<Rc<[u32]>> {
         let Some(at) = self
             .named
             .iter()
-            .position(|(_, known, _)| same_type(known, value_type))
+            .position(|named| same_type(&named.value_type, value_type))
         else {
             return error("A value names a type with no table");
         };
-        if self.named[at].2.is_none() {
-            let (key, value_type) = (self.named[at].0.clone(), self.named[at].1.clone());
-            let items = self.decode(&key, &value_type)?;
-            self.named[at].2 = Some(items);
+        if let Some(ids) = &self.named[at].ids {
+            return Ok(ids.clone());
         }
-        Ok(self.named[at].2.as_deref().expect("decoded"))
+        let (key, value_type) = (
+            self.named[at].key.clone(),
+            self.named[at].value_type.clone(),
+        );
+        let ids: Rc<[u32]> = self.decode(values, &key, &value_type)?.into();
+        self.named[at].ids = Some(ids.clone());
+        Ok(ids)
     }
 
-    fn decode(&mut self, key: &str, value_type: &Type) -> Done<Vec<J>> {
+    fn decode(&mut self, values: &mut Values, key: &str, value_type: &Type) -> Done<Vec<ValueId>> {
         let tables = self.tables;
         let Some(column) = tables.get(key) else {
             return error(format!("No value table {key}"));
         };
-        self.column(value_type, column, None)
+        self.column(values, value_type, column, None)
     }
 
-    fn column(&mut self, value_type: &Type, column: &J, count: Option<usize>) -> Done<Vec<J>> {
+    fn column(
+        &mut self,
+        values: &mut Values,
+        value_type: &Type,
+        column: &J,
+        count: Option<usize>,
+    ) -> Done<Vec<ValueId>> {
         let (strings, ticket) = (self.strings, self.ticket);
-        let mut item = |named: &Type, code: Nat| -> Done<J> {
-            let items = self.named_items(named)?;
-            items
-                .get(index(code))
-                .cloned()
+        let mut item = |values: &mut Values, named: &Type, code: Nat| -> Done<ValueId> {
+            let ids = self.named_ids(values, named)?;
+            ids.get(index(code))
+                .copied()
                 .map_or_else(|| error("A code is out of its table's range"), Ok)
         };
         let mut reading = Reading {
+            values,
             strings,
             ticket,
             item: &mut item,
@@ -402,37 +434,20 @@ impl Tables<'_> {
 
     fn table_ids(
         &mut self,
-        builder: &mut Builder,
+        values: &mut Values,
         key: &str,
         column: usize,
         value_columns: usize,
         value_type: &Type,
     ) -> Done<Rc<[u32]>> {
-        let named = matches!(&**value_type, ValueType::Named { .. });
-        let key = if named {
-            match self
-                .named
-                .iter()
-                .find(|(_, known, _)| same_type(known, value_type))
-            {
-                Some((key, _, _)) => key.clone(),
-                None => return error("A value names a type with no table"),
-            }
-        } else {
-            table_key(key, column, value_columns)
-        };
+        if matches!(&**value_type, ValueType::Named { .. }) {
+            return self.named_ids(values, value_type);
+        }
+        let key = table_key(key, column, value_columns);
         if let Some(ids) = self.interned.get(&key) {
             return Ok(ids.clone());
         }
-        let items = if named {
-            self.named_items(value_type)?.to_vec()
-        } else {
-            self.decode(&key, value_type)?
-        };
-        let ids: Rc<[u32]> = items
-            .iter()
-            .map(|item| builder.values_mut().json(item))
-            .collect();
+        let ids: Rc<[u32]> = self.decode(values, &key, value_type)?.into();
         self.interned.insert(key, ids.clone());
         Ok(ids)
     }
@@ -446,7 +461,7 @@ impl Tables<'_> {
         predicate: PredicateId,
         relation: &J,
         contexts: &[&J],
-    ) -> Done<Vec<Vec<u32>>> {
+    ) -> Done<Vec<u32>> {
         let declared = builder.predicates()[predicate as usize].clone();
         let (list, numbers, inline): (Option<usize>, &J, &[J]) = if relation.is_string() {
             (None, relation, &[])
@@ -498,37 +513,28 @@ impl Tables<'_> {
             })
             .collect();
         let width = usize::from(list.is_some()) + in_numbers.len();
-        let numbers = read_numbers(numbers, &mut self.ticket.borrow_mut())?;
-        let mut tuples = if width == 0 && numbers.is_empty() {
-            Vec::new()
-        } else {
-            numbers_to_tuples(&numbers, width)?
-        };
+        let mut tuples = read_numbers(numbers, &mut self.ticket.borrow_mut())?;
+        let mut count = numbers_to_tuples(&mut tuples, width)?;
         let mut placed: Vec<(usize, Vec<u32>)> = Vec::new();
         for &column in &value_columns {
             if let (Some(entry), Sort::Value(value_type)) =
                 (in_place(column), &declared.columns[column])
             {
-                let count = (width > 0).then_some(tuples.len());
-                let ids = self
-                    .column(value_type, entry, count)?
-                    .iter()
-                    .map(|value| builder.values_mut().json(value))
-                    .collect();
+                let count = (width > 0).then_some(count);
+                let ids = self.column(builder.values_mut(), value_type, entry, count)?;
                 placed.push((column, ids));
             }
         }
         if width == 0 {
-            let count = placed.first().map_or(1, |(_, ids)| ids.len());
-            tuples = vec![Vec::new(); count];
+            count = placed.first().map_or(1, |(_, ids)| ids.len());
         }
-        if placed.iter().any(|(_, ids)| ids.len() != tuples.len()) {
+        if placed.iter().any(|(_, ids)| ids.len() != count) {
             return error(format!(
                 "{}'s columns in place are not one value per fact",
                 declared.name
             ));
         }
-        let context_rows: Option<Vec<Vec<Nat>>> = match list {
+        let context_rows: Option<(Vec<Nat>, usize)> = match list {
             None => None,
             Some(list) => {
                 let Some(text) = contexts.get(list) else {
@@ -537,10 +543,9 @@ impl Tables<'_> {
                         declared.name
                     ));
                 };
-                Some(numbers_to_tuples(
-                    &read_numbers(text, &mut self.ticket.borrow_mut())?,
-                    context_width,
-                )?)
+                let mut rows = read_numbers(text, &mut self.ticket.borrow_mut())?;
+                let count = numbers_to_tuples(&mut rows, context_width)?;
+                Some((rows, count))
             }
         };
         let mut tables: HashMap<usize, Rc<[u32]>> = HashMap::default();
@@ -550,27 +555,33 @@ impl Tables<'_> {
             };
             if is_unit(value_type) {
                 let unit = if matches!(value_type.named(), ValueType::True) {
-                    J::Bool(true)
+                    builder.values_mut().boolean(true)
                 } else {
-                    J::Null
+                    builder.values_mut().null()
                 };
-                tables.insert(column, Rc::from([builder.values_mut().json(&unit)]));
+                tables.insert(column, Rc::from([unit]));
             } else if in_numbers.contains(&column) && is_table_kind(value_type, true) {
-                let ids = self.table_ids(builder, key, column, value_columns.len(), value_type)?;
+                let ids = self.table_ids(
+                    builder.values_mut(),
+                    key,
+                    column,
+                    value_columns.len(),
+                    value_type,
+                )?;
                 tables.insert(column, ids);
             }
         }
-        let mut rows = Vec::with_capacity(tuples.len());
-        for (at, tuple) in tuples.iter().enumerate() {
-            let mut row = Vec::with_capacity(declared.columns.len());
-            let mut numbers = tuple.iter();
-            if let Some(context_rows) = &context_rows {
-                let position = index(*numbers.next().expect("a position"));
-                let Some(context) = context_rows.get(position) else {
+        let mut rows = Vec::with_capacity(count * declared.columns.len());
+        for at in 0..count {
+            let row = &mut rows;
+            let mut numbers = (0..width).map(|column| tuples[column * count + at]);
+            if let Some((context_rows, contexts)) = &context_rows {
+                let position = index(numbers.next().expect("a position"));
+                if position >= *contexts {
                     return error(format!("{} names a context out of range", declared.name));
-                };
-                for (sort, &number) in context_sorts.iter().zip(context) {
-                    row.push(terms.term(sort, number)?);
+                }
+                for (column, sort) in context_sorts.iter().enumerate() {
+                    row.push(terms.term(sort, context_rows[column * contexts + position])?);
                 }
             }
             for column in context_width..declared.columns.len() {
@@ -584,21 +595,20 @@ impl Tables<'_> {
                         {
                             ids[at]
                         } else {
-                            let code = *numbers.next().expect("a code");
+                            let code = numbers.next().expect("a code");
                             match tables.get(&column) {
                                 Some(ids) => *ids.get(index(code)).map_or_else(
                                     || error("A code is out of its table's range"),
                                     Ok,
                                 )?,
-                                None => builder.values_mut().json(&scalar_json(value_type, code)?),
+                                None => scalar_id(builder.values_mut(), value_type, code)?,
                             }
                         }
                     }
-                    sort => terms.term(sort, *numbers.next().expect("a term"))?,
+                    sort => terms.term(sort, numbers.next().expect("a term"))?,
                 };
                 row.push(number);
             }
-            rows.push(row);
         }
         Ok(rows)
     }

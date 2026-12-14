@@ -185,36 +185,33 @@ pub fn tuples_to_numbers(rows: &[Vec<Nat>], width: usize) -> Vec<Nat> {
     out
 }
 
-pub fn numbers_to_tuples(numbers: &[Nat], width: usize) -> Done<Vec<Vec<Nat>>> {
+/// Undoes gaps and deltas in place; tuple `at`'s column `c` is then at `c * count + at`.
+pub fn numbers_to_tuples(numbers: &mut [Nat], width: usize) -> Done<usize> {
     if width == 0 {
-        return Ok(if numbers.is_empty() {
-            vec![Vec::new()]
+        return if numbers.is_empty() {
+            Ok(0)
         } else {
-            return error("Numbers of no column");
-        });
+            error("Numbers of no column")
+        };
     }
     if !numbers.len().is_multiple_of(width) {
         return error("Numbers hold no whole tuples");
     }
     let count = numbers.len() / width;
-    let mut rows: Vec<Vec<Nat>> = vec![Vec::with_capacity(width); count];
-    for at in 0..count {
+    for at in 1..count {
         for column in 0..width {
-            let written = numbers[column * count + at];
-            let value = match at.checked_sub(1) {
-                Some(before) if column == 0 => rows[before][0].checked_add(written),
-                Some(before) if rows[before][..column] == rows[at][..column] => {
-                    rows[before][column].checked_add(written)
-                }
-                _ => Some(written),
-            };
-            let Some(value) = value else {
-                return error("A number is out of range");
-            };
-            rows[at].push(value);
+            let same = (0..column)
+                .all(|earlier| numbers[earlier * count + at] == numbers[earlier * count + at - 1]);
+            if same {
+                let here = column * count + at;
+                let Some(value) = numbers[here].checked_add(numbers[here - 1]) else {
+                    return error("A number is out of range");
+                };
+                numbers[here] = value;
+            }
         }
     }
-    Ok(rows)
+    Ok(count)
 }
 
 #[cfg(test)]
@@ -265,11 +262,13 @@ mod tests {
             let mut text = String::new();
             numbers_json(&numbers, &mut text);
             let json: serde_json::Value = serde_json::from_str(&text).unwrap();
-            let read = read_numbers(&json, &mut crate::work::unmetered().ticket()).unwrap();
+            let mut read = read_numbers(&json, &mut crate::work::unmetered().ticket()).unwrap();
             assert_eq!(read, numbers);
-            if !rows.is_empty() {
-                assert_eq!(numbers_to_tuples(&read, width).unwrap(), rows);
-            }
+            assert_eq!(numbers_to_tuples(&mut read, width).unwrap(), rows.len());
+            let columns: Vec<Nat> = (0..width)
+                .flat_map(|column| rows.iter().map(move |row| row[column]))
+                .collect();
+            assert_eq!(read, columns);
         }
     }
 
