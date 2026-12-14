@@ -184,15 +184,37 @@ impl Values {
         out
     }
 
-    /// Renumbers the values in canonical JSON order; `order[old]` is a value's new id.
-    pub fn into_canonical(self) -> (Values, Vec<ValueId>) {
-        let texts: Vec<String> = (0..self.items.len() as ValueId)
-            .map(|value| self.canonical(value))
+    /// The values `used` holds or reaches, renumbered in canonical JSON
+    /// order; `order[old]` is a value's new id, `u32::MAX` for one dropped.
+    pub fn into_canonical(self, used: &[bool]) -> (Values, Vec<ValueId>) {
+        let mut kept = used.to_vec();
+        kept.resize(self.items.len(), false);
+        for value in (0..self.items.len()).rev() {
+            if !kept[value] {
+                continue;
+            }
+            match &self.items[value] {
+                Item::List(items) => items.iter().for_each(|&item| kept[item as usize] = true),
+                Item::Object(members) => members
+                    .iter()
+                    .for_each(|(_, member)| kept[*member as usize] = true),
+                _ => {}
+            }
+        }
+        let texts: Vec<Option<String>> = (0..self.items.len())
+            .map(|value| kept[value].then(|| self.canonical(value as ValueId)))
             .collect();
-        let mut sorted: Vec<ValueId> = (0..self.items.len() as ValueId).collect();
-        sorted.sort_by(|&x, &y| compare_code_units(&texts[x as usize], &texts[y as usize]));
+        let mut sorted: Vec<ValueId> = (0..self.items.len() as ValueId)
+            .filter(|&value| kept[value as usize])
+            .collect();
+        sorted.sort_by(|&x, &y| {
+            compare_code_units(
+                texts[x as usize].as_deref().unwrap_or_default(),
+                texts[y as usize].as_deref().unwrap_or_default(),
+            )
+        });
         drop(texts);
-        let mut order = vec![0; sorted.len()];
+        let mut order = vec![ValueId::MAX; self.items.len()];
         for (new, &old) in sorted.iter().enumerate() {
             order[old as usize] = new as ValueId;
         }
