@@ -367,11 +367,21 @@ impl Pieces {
     }
 
     fn open(&mut self) -> io::Result<()> {
-        self.piece = Vec::with_capacity(piece_room(self.size));
-        let room = self.piece.capacity();
+        self.room(piece_room(self.size))
+    }
+
+    /// Draws room for `bytes` in the piece before it is allocated.
+    fn room(&mut self, bytes: usize) -> io::Result<()> {
+        if bytes <= self.piece.capacity() {
+            return Ok(());
+        }
+        let room = bytes.max(2 * self.piece.capacity()).min(self.size);
         self.drawn
             .resize(TEXT, room)
-            .map_err(|short| self.refused(short))
+            .map_err(|short| self.refused(short))?;
+        self.piece.reserve_exact(room - self.piece.len());
+        self.drawn.settle(self.piece.capacity());
+        Ok(())
     }
 
     fn flush_piece(&mut self) -> io::Result<()> {
@@ -411,11 +421,8 @@ impl io::Write for Pieces {
                 self.open()?;
             }
             let taken = rest.len().min(self.size - self.piece.len());
+            self.room(self.piece.len() + taken)?;
             self.piece.extend_from_slice(&rest[..taken]);
-            let room = self.piece.capacity();
-            self.drawn
-                .resize(TEXT, room)
-                .map_err(|short| self.refused(short))?;
             rest = &rest[taken..];
             if self.piece.len() >= self.size {
                 self.flush_piece()?;
