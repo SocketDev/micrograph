@@ -378,14 +378,12 @@ impl Builder {
             .collect();
         let nodes = dependency_rank
             .iter()
-            .copied()
-            .chain(group_rank.iter().map(|&rank| {
-                if rank == u32::MAX {
-                    rank
-                } else {
-                    dependency_count + rank
-                }
-            }))
+            .map(|&rank| (rank != u32::MAX).then_some(rank))
+            .chain(
+                group_rank
+                    .iter()
+                    .map(|&rank| (rank != u32::MAX).then_some(dependency_count + rank)),
+            )
             .collect();
         let numbering = Numbering {
             graphs: (0..workspaces.len() as u32).collect(),
@@ -412,7 +410,8 @@ impl Builder {
 pub struct Numbering {
     pub graphs: Vec<u32>,
     pub workspaces: Vec<Vec<u32>>,
-    pub nodes: Vec<NodeId>,
+    /// None for a node no fact names.
+    pub nodes: Vec<Option<NodeId>>,
 }
 
 fn value_type_of(
@@ -464,7 +463,9 @@ impl Used {
                         Sort::Word => used.words[number] = true,
                         Sort::Dependency => used.dependencies[number] = true,
                         Sort::Group => used.groups[number] = true,
-                        Sort::Node if number.is_multiple_of(2) => used.dependencies[number / 2] = true,
+                        Sort::Node if number.is_multiple_of(2) => {
+                            used.dependencies[number / 2] = true
+                        }
                         Sort::Node => used.groups[number / 2] = true,
                         Sort::Workspace => {}
                         Sort::Value(_) => used.values[number] = true,

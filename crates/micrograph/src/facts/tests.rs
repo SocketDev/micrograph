@@ -368,7 +368,7 @@ fn numbering_maps_what_was_staged() {
     let (document, numbering) = builder.finish_numbered(&mut unmetered()).unwrap();
     assert_eq!(numbering.graphs, [0]);
     assert_eq!(numbering.workspaces, [vec![1, 0]]);
-    assert_eq!(numbering.nodes, [1, 0, 2]);
+    assert_eq!(numbering.nodes, [Some(1), Some(0), Some(2)]);
     assert_eq!(document.dependencies(), 2);
     let _ = (a, b);
 }
@@ -483,6 +483,6 @@ fn what_no_fact_names_takes_no_number() {
     assert_eq!(document.dependencies(), 1);
     assert_eq!(document.groups(), 0);
     assert_eq!(document.words().len(), 1);
-    assert_eq!(numbering.nodes, [u32::MAX, 0, u32::MAX]);
+    assert_eq!(numbering.nodes, [None, Some(0), None]);
     let _ = a;
 }
