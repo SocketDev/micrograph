@@ -4,12 +4,13 @@ use std::collections::HashMap;
 use std::hash::{BuildHasher, Hash};
 use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
 use hashbrown::HashTable;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
+use crate::memory::Memory;
 use crate::util::bytes::{HeapBytes, arc_bytes, shared_bytes, table_bytes};
 use crate::work::{Done, Frame, Ticket, Use, Work};
 
@@ -25,6 +26,8 @@ pub struct Cost {
     pub(crate) parts: Box<[Part]>,
     // What the entry holds once built, which every run using it holds.
     pub(crate) held: i64,
+    // Of those, the bytes no ticket of the run that built it counts.
+    pub(crate) untracked: usize,
 }
 
 pub(crate) enum Part {
@@ -50,6 +53,7 @@ impl Cost {
 /// pins the entries it uses until it ends.
 pub struct Ledger {
     book: Mutex<Book>,
+    memory: Arc<Memory>,
     waiting: Mutex<FxHashMap<u64, Arc<Flight>>>,
     waited: AtomicU64,
     deduplicated: AtomicU64,
@@ -75,6 +79,8 @@ struct Book {
 
 struct Kept {
     bytes: usize,
+    // What the engine's memory counts for it besides its tickets.
+    drawn: usize,
     stamp: u64,
     pins: u32,
     cost: Arc<Cost>,
@@ -110,7 +116,7 @@ impl Pins<'_> {
 }
 
 impl Ledger {
-    pub fn new(limit: f64) -> Arc<Ledger> {
+    pub fn new(limit: f64, memory: Arc<Memory>) -> Arc<Ledger> {
         Arc::new(Ledger {
             book: Mutex::new(Book {
                 limit,
@@ -118,6 +124,7 @@ impl Ledger {
                 stamp: 0,
                 kept: FxHashMap::default(),
             }),
+            memory,
             waiting: Mutex::default(),
             waited: AtomicU64::new(0),
             deduplicated: AtomicU64::new(0),
@@ -135,6 +142,10 @@ impl Ledger {
 
     pub fn set_limit(&self, limit: f64) {
         self.book().limit = limit;
+    }
+
+    pub fn memory(&self) -> &Arc<Memory> {
+        &self.memory
     }
 
     /// The bytes the kept entries hold, pinned or not.
@@ -163,15 +174,17 @@ impl Ledger {
         Pins(self.book())
     }
 
-    fn keep(&self, id: u64, bytes: usize, cost: Arc<Cost>, within: Option<u64>) {
+    fn keep(&self, id: u64, (bytes, drawn): (usize, usize), cost: Arc<Cost>, within: Option<u64>) {
         let mut book = self.book();
         book.stamp += 1;
         book.total += bytes;
         let stamp = book.stamp;
+        self.memory.charge(drawn);
         book.kept.insert(
             id,
             Kept {
                 bytes,
+                drawn,
                 stamp,
                 pins: 1,
                 cost,
@@ -203,6 +216,7 @@ impl Ledger {
         for id in ids {
             if let Some(kept) = book.kept.remove(&id) {
                 book.total -= kept.bytes;
+                self.memory.release(kept.drawn);
             }
         }
     }
@@ -215,6 +229,7 @@ impl Ledger {
         }
         if let Some(kept) = book.kept.remove(&id) {
             book.total -= kept.bytes;
+            self.memory.release(kept.drawn);
         }
         true
     }
@@ -246,12 +261,23 @@ impl Ledger {
         locked(&self.waiting).remove(&run);
     }
 
-    /// The entries to drop to come within the limit, besides pinned ones and
-    /// those in `held`, which dropping did not free (B6).
+    #[cfg(test)]
     pub(crate) fn victims(&self, held: &FxHashSet<u64>) -> FxHashSet<u64> {
+        self.victims_within(None, held)
+    }
+
+    /// The entries to drop to come within `limit` if given, else the cache
+    /// limit, besides pinned ones and those in `held`, which dropping did not
+    /// free (B6).
+    pub(crate) fn victims_within(
+        &self,
+        limit: Option<f64>,
+        held: &FxHashSet<u64>,
+    ) -> FxHashSet<u64> {
         let book = self.book();
         let mut victims = FxHashSet::default();
-        if book.total as f64 <= book.limit {
+        let limit = limit.unwrap_or(book.limit);
+        if book.total as f64 <= limit {
             return victims;
         }
         let mut needed_by: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
@@ -308,7 +334,7 @@ impl Ledger {
         order.sort_unstable();
         let mut total = book.total;
         for (_, _, Reverse(id)) in order {
-            if total as f64 <= book.limit {
+            if total as f64 <= limit {
                 break;
             }
             if victims.contains(&id) {
@@ -341,6 +367,47 @@ impl Ledger {
 /// Locks `held`, taking it over from a holder that panicked.
 pub(crate) fn locked<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
     held.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn try_locked<T>(held: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    match held.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
+/// Entries to drop; dropped at once leaves those under a lock another
+/// holder has, which may be the run that asks for the memory.
+pub struct Victims {
+    ids: FxHashSet<u64>,
+    waits: bool,
+}
+
+impl Victims {
+    pub(crate) fn waiting(ids: FxHashSet<u64>) -> Victims {
+        Victims { ids, waits: true }
+    }
+
+    pub(crate) fn at_once(ids: FxHashSet<u64>) -> Victims {
+        Victims { ids, waits: false }
+    }
+
+    pub(crate) fn contains(&self, id: &u64) -> bool {
+        self.ids.contains(id)
+    }
+
+    pub(crate) fn into_ids(self) -> FxHashSet<u64> {
+        self.ids
+    }
+
+    pub(crate) fn lock<'a, T>(&self, held: &'a Mutex<T>) -> Option<MutexGuard<'a, T>> {
+        if self.waits {
+            Some(locked(held))
+        } else {
+            try_locked(held)
+        }
+    }
 }
 
 /// Whether a value outside the cache still holds a kept value's memory, so
@@ -510,9 +577,11 @@ impl<K, V> Table<K, V> {
         let id = next_entry();
         hold(value, id);
         let grown = grown + std::mem::take(&mut self.grown);
-        let kept = cost.held.max(0) as usize + cost.bytes() + grown.max(size_of::<(K, Slot<V>)>());
+        let slot = grown.max(size_of::<(K, Slot<V>)>());
+        let kept = cost.held.max(0) as usize + cost.bytes() + slot;
+        let drawn = cost.untracked + cost.bytes() + slot;
         let ledger = self.ledger.get_or_insert_with(|| work.ledger().clone());
-        ledger.keep(id, kept, cost.clone(), self.within);
+        ledger.keep(id, (kept, drawn), cost.clone(), self.within);
         work.keep(kept);
         work.kept(id, cost.clone());
         (id, cost)
@@ -680,12 +749,14 @@ impl<K: Eq + Hash, V> Cache<K, V> {
 
     /// Drops the victims nothing else holds or pins; their values are
     /// dropped after the table's lock.
-    pub fn evict(&self, victims: &FxHashSet<u64>)
+    pub fn evict(&self, victims: &Victims)
     where
         V: Shared,
     {
         let gone: Vec<(K, Slot<V>)> = {
-            let mut table = self.table();
+            let Some(mut table) = victims.lock(&self.0) else {
+                return;
+            };
             let Table {
                 slots,
                 ledger,
@@ -713,15 +784,15 @@ impl<K: Eq + Hash, V> Cache<K, V> {
 
     /// Drops the victims nothing else holds, after `inner` drops those
     /// within each value, outside this table's lock.
-    pub fn evict_nested(&self, victims: &FxHashSet<u64>, mut inner: impl FnMut(&V))
+    pub fn evict_nested(&self, victims: &Victims, mut inner: impl FnMut(&V))
     where
         V: Shared + Clone,
     {
-        let values: Vec<V> = self
-            .table()
-            .ready()
-            .map(|(_, _, value)| value.clone())
-            .collect();
+        let Some(table) = victims.lock(&self.0) else {
+            return;
+        };
+        let values: Vec<V> = table.ready().map(|(_, _, value)| value.clone()).collect();
+        drop(table);
         values.iter().for_each(&mut inner);
         drop(values);
         self.evict(victims);
@@ -990,7 +1061,8 @@ mod tests {
 
     use rustc_hash::FxHashSet;
 
-    use super::{Cache, Flight, Ledger, Waits};
+    use super::{Cache, Flight, Ledger, Victims, Waits};
+    use crate::memory::Memory;
     use crate::testing::Random;
     use crate::util::bytes::HeapBytes;
     use crate::work::{Budget, Done, Fail, Meter, Work, error};
@@ -1018,7 +1090,7 @@ mod tests {
 
     fn evict_all(cache: &Cache<u32, Arc<u32>>, ledger: &Ledger) {
         ledger.set_limit(0.0);
-        cache.evict(&ledger.victims(&FxHashSet::default()));
+        cache.evict(&Victims::waiting(ledger.victims(&FxHashSet::default())));
     }
 
     fn id_of(cache: &Cache<u32, Arc<u32>>, key: u32) -> Option<u64> {
@@ -1037,7 +1109,7 @@ mod tests {
     #[test]
     fn finds_and_keeps_from_many_threads_at_once() {
         let (threads, keys) = (8, 64);
-        let ledger = Ledger::new(f64::INFINITY);
+        let ledger = Ledger::new(f64::INFINITY, Memory::new(f64::INFINITY));
         let cache = Cache::default();
         let builds = AtomicUsize::new(0);
         let start = Barrier::new(threads);
@@ -1069,7 +1141,7 @@ mod tests {
 
     #[test]
     fn evicts_an_entry_whose_value_another_thread_holds_only_once_it_lets_go() {
-        let ledger = Ledger::new(f64::INFINITY);
+        let ledger = Ledger::new(f64::INFINITY, Memory::new(f64::INFINITY));
         let cache = Cache::default();
         let mut work = run(&ledger);
         value(&cache, &mut work, 1).expect("kept");
@@ -1097,7 +1169,7 @@ mod tests {
 
     #[test]
     fn leaves_no_slot_for_a_build_that_fails_or_unwinds() {
-        let ledger = Ledger::new(f64::INFINITY);
+        let ledger = Ledger::new(f64::INFINITY, Memory::new(f64::INFINITY));
         let cache: Cache<u32, Arc<u32>> = Cache::default();
         let mut work = run(&ledger);
         let failed = cache.get(&mut work, &1, |_, _| error("the build fails"));
@@ -1124,7 +1196,7 @@ mod tests {
     #[test]
     fn runs_missing_one_key_at_once_wait_for_one_build() {
         let threads = 6;
-        let ledger = Ledger::new(f64::INFINITY);
+        let ledger = Ledger::new(f64::INFINITY, Memory::new(f64::INFINITY));
         let cache: Cache<u32, Arc<u32>> = Cache::default();
         let builds = AtomicUsize::new(0);
         let start = Barrier::new(threads);
@@ -1155,7 +1227,7 @@ mod tests {
 
     #[test]
     fn a_wait_past_the_runs_time_limit_fails_on_time() {
-        let ledger = Ledger::new(f64::INFINITY);
+        let ledger = Ledger::new(f64::INFINITY, Memory::new(f64::INFINITY));
         let cache: Cache<u32, Arc<u32>> = Cache::default();
         let (failed, told) = mpsc::channel();
         thread::scope(|scope| {
@@ -1188,7 +1260,7 @@ mod tests {
     #[test]
     fn a_build_that_fails_or_unwinds_wakes_its_waiters_to_build_again() {
         for unwinds in [false, true] {
-            let ledger = Ledger::new(f64::INFINITY);
+            let ledger = Ledger::new(f64::INFINITY, Memory::new(f64::INFINITY));
             let cache: Cache<u32, Arc<u32>> = Cache::default();
             let builds = AtomicUsize::new(0);
             thread::scope(|scope| {
@@ -1225,7 +1297,7 @@ mod tests {
 
     #[test]
     fn refuses_a_wait_on_a_run_that_waits_on_it() {
-        let ledger = Ledger::new(f64::INFINITY);
+        let ledger = Ledger::new(f64::INFINITY, Memory::new(f64::INFINITY));
         let cache: Cache<u32, Arc<u32>> = Cache::default();
         let both = Barrier::new(2);
         // A wait that would deadlock fails on time instead.
@@ -1263,7 +1335,7 @@ mod tests {
 
     #[test]
     fn a_landed_flights_waiter_closes_no_cycle() {
-        let ledger = Ledger::new(f64::INFINITY);
+        let ledger = Ledger::new(f64::INFINITY, Memory::new(f64::INFINITY));
         let (first, second) = (Flight::new(2), Flight::new(1));
         assert!(ledger.wait_on(1, &first));
         assert!(!ledger.wait_on(2, &second));
@@ -1274,7 +1346,7 @@ mod tests {
 
     #[test]
     fn adopts_an_entry_kept_while_it_built_its_own() {
-        let ledger = Ledger::new(f64::INFINITY);
+        let ledger = Ledger::new(f64::INFINITY, Memory::new(f64::INFINITY));
         let cache: Cache<u32, Arc<u32>> = Cache::default();
         let costly = |work: &mut Work, steps: usize, built: u32| {
             cache.get(work, &1, |_, work| {
@@ -1296,7 +1368,7 @@ mod tests {
 
     #[test]
     fn rebuilds_an_entry_whose_build_used_one_that_is_gone() {
-        let ledger = Ledger::new(f64::INFINITY);
+        let ledger = Ledger::new(f64::INFINITY, Memory::new(f64::INFINITY));
         let outer: Cache<u32, Arc<u32>> = Cache::default();
         let inner: Cache<u32, Arc<u32>> = Cache::default();
         let builds = AtomicUsize::new(0);
@@ -1311,7 +1383,7 @@ mod tests {
         drop(work);
         let first = id_of(&outer, 1);
         ledger.set_limit(0.0);
-        let victims = ledger.victims(&FxHashSet::default());
+        let victims = Victims::waiting(ledger.victims(&FxHashSet::default()));
         outer.evict(&victims);
         inner.evict(&victims);
         assert_eq!((outer.len(), inner.len()), (1, 0));
@@ -1326,7 +1398,7 @@ mod tests {
 
     #[test]
     fn keeps_an_entry_a_run_pins_after_a_settle_picked_it() {
-        let ledger = Ledger::new(f64::INFINITY);
+        let ledger = Ledger::new(f64::INFINITY, Memory::new(f64::INFINITY));
         let cache: Cache<u32, Arc<u32>> = Cache::default();
         let mut work = run(&ledger);
         value(&cache, &mut work, 1).expect("kept");
@@ -1334,6 +1406,7 @@ mod tests {
         ledger.set_limit(0.0);
         let victims = ledger.victims(&FxHashSet::default());
         assert_eq!(victims.len(), 1);
+        let victims = Victims::waiting(victims);
         let pinned = Barrier::new(2);
         thread::scope(|scope| {
             scope.spawn(|| {
@@ -1373,7 +1446,7 @@ mod tests {
 
     #[test]
     fn drops_evicted_values_outside_the_tables_lock() {
-        let ledger = Ledger::new(f64::INFINITY);
+        let ledger = Ledger::new(f64::INFINITY, Memory::new(f64::INFINITY));
         let cache: &'static Cache<u32, Arc<Probe>> = Box::leak(Box::default());
         PROBED.set(cache).ok().expect("one probed cache");
         let mut work = run(&ledger);
@@ -1382,7 +1455,7 @@ mod tests {
         }
         drop(work);
         ledger.set_limit(0.0);
-        cache.evict(&ledger.victims(&FxHashSet::default()));
+        cache.evict(&Victims::waiting(ledger.victims(&FxHashSet::default())));
         assert!(cache.is_empty());
         let mut work = run(&ledger);
         cache.get(&mut work, &9, |_, _| Ok(Probe)).expect("kept");
@@ -1394,7 +1467,7 @@ mod tests {
     #[test]
     fn stays_whole_under_seeded_interleavings() {
         for seed in 0..8u64 {
-            let ledger = Ledger::new(f64::INFINITY);
+            let ledger = Ledger::new(f64::INFINITY, Memory::new(f64::INFINITY));
             let cache: Cache<u32, Arc<u32>> = Cache::default();
             let running = AtomicUsize::new(4);
             let start = Barrier::new(5);
@@ -1444,7 +1517,7 @@ mod tests {
                     start.wait();
                     while running.load(Ordering::Relaxed) > 0 {
                         ledger.set_limit(seeded.below(3) as f64 * 64.0);
-                        cache.evict(&ledger.victims(&FxHashSet::default()));
+                        cache.evict(&Victims::waiting(ledger.victims(&FxHashSet::default())));
                         thread::yield_now();
                     }
                 });

@@ -1,11 +1,12 @@
 use rustc_hash::FxHashMap as HashMap;
 use std::sync::atomic::{AtomicBool, Ordering, fence};
-use std::sync::{Arc, Mutex, TryLockError};
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 
-use crate::cache::{Cache, Ledger, Nested, locked};
+use crate::cache::{Cache, Ledger, Nested, Victims, locked, try_locked};
 use crate::graph::records::Records;
+use crate::memory::{Drawn, Free, Memory};
 use crate::overlay::subject_graph::Graph;
 use crate::query::counts::Count;
 use crate::query::cursor::Cursor;
@@ -32,8 +33,8 @@ use crate::util::hybrid::HybridSet;
 use crate::util::interner::Symbol;
 use crate::util::order::NodeSet;
 use crate::work::{
-    Counted, Done, Fail, Held, Meter, Rule, Stats, Ticket, Work, default_cache_limit,
-    default_memory_limit, error, query_error,
+    Counted, Done, Fail, Held, Meter, Rule, Stats, Ticket, Work, default_cache_limit, error,
+    query_error,
 };
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
@@ -424,8 +425,9 @@ pub struct Engine {
     resettle: AtomicBool,
     // The (kind, form) pairs that carry some walk's `incomplete` flag.
     incomplete_forms: FxSet<(i32, usize)>,
-    default_memory_limit: f64,
     ledger: Arc<Ledger>,
+    // Draws its index's bytes; its records draw through their share.
+    _index: Drawn,
 }
 
 #[derive(Serialize)]
@@ -469,10 +471,6 @@ pub struct RunOptions {
 }
 
 impl Engine {
-    pub fn default_memory_limit(&self) -> f64 {
-        self.default_memory_limit
-    }
-
     /// The entries the engine's caches keep, and their limit, which a host
     /// may set while runs go on.
     pub fn ledger(&self) -> &Arc<Ledger> {
@@ -482,23 +480,47 @@ impl Engine {
     /// The bytes of the per-node tables it builds over its records, apart
     /// from those its ledger counts.
     pub fn index_bytes(&self) -> usize {
-        self.space.graph.index_bytes() + self.space.index.index_bytes()
+        index_bytes(&self.space)
     }
 
-    pub fn new(spec: Arc<Spec>, records: Arc<Records>, host_marks: HostMarks) -> Done<Engine> {
-        let ledger = Ledger::new(default_cache_limit(records.heap_bytes()));
-        Engine::with_ledger(spec, records, host_marks, ledger)
+    /// An engine drawing on the process's memory (`Memory::engine`).
+    pub fn new(spec: Arc<Spec>, records: Arc<Records>, host_marks: HostMarks) -> Done<Arc<Engine>> {
+        Engine::drawing(spec, records, host_marks, Memory::engine().clone())
     }
 
+    /// An engine drawing on `memory`, which frees its cache entries no run
+    /// uses when short.
+    pub fn drawing(
+        spec: Arc<Spec>,
+        records: Arc<Records>,
+        host_marks: HostMarks,
+        memory: Arc<Memory>,
+    ) -> Done<Arc<Engine>> {
+        let ledger = Ledger::new(default_cache_limit(records.heap_bytes()), memory);
+        Engine::with_ledger(spec, records, host_marks, ledger, true)
+    }
+
+    // A replacement draws past the limit, since what it replaces is drawn already.
     fn with_ledger(
         spec: Arc<Spec>,
         records: Arc<Records>,
         host_marks: HostMarks,
         ledger: Arc<Ledger>,
-    ) -> Done<Engine> {
-        let default_memory_limit = default_memory_limit(records.heap_bytes());
+        within: bool,
+    ) -> Done<Arc<Engine>> {
+        let memory = ledger.memory().clone();
+        records
+            .share
+            .draw(&memory, BUILDING, shared_bytes(&records))?;
         let graph = Graph::new(&spec, records.clone());
         let space = Space::new(spec.clone(), graph)?;
+        let index = if within {
+            memory.draw(BUILDING, index_bytes(&space))?
+        } else {
+            let mut index = memory.none();
+            index.settle(index_bytes(&space));
+            index
+        };
         let mut incomplete_forms = FxSet::default();
         for walk in &spec.walks {
             for kind in [walk.node, walk.from] {
@@ -513,7 +535,7 @@ impl Engine {
                 );
             }
         }
-        Ok(Engine {
+        let engine = Arc::new(Engine {
             spec,
             records,
             space,
@@ -532,9 +554,12 @@ impl Engine {
             settling: Mutex::default(),
             resettle: AtomicBool::new(false),
             incomplete_forms,
-            default_memory_limit,
             ledger,
-        })
+            _index: index,
+        });
+        let freer: std::sync::Weak<Engine> = Arc::downgrade(&engine);
+        memory.register(freer);
+        Ok(engine)
     }
 
     /// A run of this engine, whose cache entries it keeps.
@@ -551,10 +576,8 @@ impl Engine {
         // it held and the holder that lets it go can both miss the flag.
         fence(Ordering::SeqCst);
         loop {
-            let settling = match self.settling.try_lock() {
-                Ok(settling) => settling,
-                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-                Err(TryLockError::WouldBlock) => return,
+            let Some(settling) = try_locked(&self.settling) else {
+                return;
             };
             while self.resettle.swap(false, Ordering::AcqRel) {
                 self.settle_once();
@@ -569,14 +592,24 @@ impl Engine {
 
     fn settle_once(&self) {
         self.evict_stale_revisions();
+        self.evict_within(None, Victims::waiting);
+    }
+
+    fn evict_within(&self, limit: Option<f64>, victims_of: fn(FxSet<u64>) -> Victims) {
         let mut held = FxSet::default();
         loop {
-            let victims = self.ledger.victims(&held);
+            let victims = self.ledger.victims_within(limit, &held);
             if victims.is_empty() {
                 return;
             }
+            let victims = victims_of(victims);
             self.evict(&victims);
-            held.extend(victims.into_iter().filter(|&id| self.ledger.alive(id)));
+            held.extend(
+                victims
+                    .into_ids()
+                    .into_iter()
+                    .filter(|&id| self.ledger.alive(id)),
+            );
         }
     }
 
@@ -599,11 +632,11 @@ impl Engine {
         self.unresolved_hits.ids(&mut stale, old, by_walk);
         self.overlay_index.ids_outside(live, &mut stale);
         if !stale.is_empty() {
-            self.evict(&stale);
+            self.evict(&Victims::waiting(stale));
         }
     }
 
-    fn evict(&self, victims: &FxSet<u64>) {
+    fn evict(&self, victims: &Victims) {
         self.models
             .evict_nested(victims, |model| model.evict(victims));
         self.reverses.evict(victims);
@@ -619,7 +652,26 @@ impl Engine {
             .evict_nested(victims, |walks| walks.evict(victims));
         self.overlay_index.evict(victims);
     }
+}
 
+const BUILDING: &str = "Building an engine";
+
+fn index_bytes(space: &Space) -> usize {
+    space.graph.index_bytes() + space.index.index_bytes()
+}
+
+// Within a run's draw, so it takes no lock another holder has, which may be
+// that run, and never waits on one.
+impl Free for Engine {
+    fn free(&self, bytes: usize) -> bool {
+        let before = self.ledger.bytes();
+        let within = before.saturating_sub(bytes) as f64;
+        self.evict_within(Some(within), Victims::at_once);
+        self.ledger.bytes() < before
+    }
+}
+
+impl Engine {
     #[cfg(feature = "measure")]
     pub fn parts(self) -> Vec<(&'static str, Box<dyn std::any::Any>)> {
         let Engine {
@@ -641,8 +693,8 @@ impl Engine {
             settling: _,
             resettle: _,
             incomplete_forms,
-            default_memory_limit: _,
             ledger: _,
+            _index: _,
         } = self;
         let mut parts: Vec<(&'static str, Box<dyn std::any::Any>)> = Vec::new();
         for model in models.into_values() {
@@ -674,23 +726,25 @@ impl Engine {
     }
 
     /// An engine over the same document with nothing cached, under the same cache limit.
-    pub fn fresh(&self) -> Done<Engine> {
+    pub fn fresh(&self) -> Done<Arc<Engine>> {
         Engine::with_ledger(
             self.spec.clone(),
             self.records.clone(),
             self.host_marks.clone(),
-            Ledger::new(self.ledger.limit()),
+            Ledger::new(self.ledger.limit(), self.ledger.memory().clone()),
+            true,
         )
     }
 
     /// An engine over the same document with nothing cached, under this one's cache limit
     /// as the host goes on to set it.
-    pub fn renewed(&self) -> Done<Engine> {
+    pub fn renewed(&self) -> Done<Arc<Engine>> {
         Engine::with_ledger(
             self.spec.clone(),
             self.records.clone(),
             self.host_marks.clone(),
             self.ledger.clone(),
+            false,
         )
     }
 
@@ -3723,6 +3777,7 @@ mod tests {
         Caveat, Engine, HostMarks, Params, RunOptions, RunRevision, Scope, SetBuilder, SubjectSet,
     };
     use crate::graph::records::Records;
+    use crate::memory::Memory;
     use crate::overlay::types::ValueType;
     use crate::query::cursor::Cursor;
     use crate::query::model::Model;
@@ -3758,7 +3813,7 @@ mod tests {
         }
     }
 
-    fn under_reads_alike(engine: Engine, spec: &Spec) {
+    fn under_reads_alike(engine: Arc<Engine>, spec: &Spec) {
         let params = Params::default();
         let mut work = unmetered();
         for from in &spec.subjects {
@@ -3809,11 +3864,11 @@ mod tests {
         }
     }
 
-    fn engine() -> Engine {
+    fn engine() -> Arc<Engine> {
         engine_of(ROUTE_DOCUMENT)
     }
 
-    fn engine_of(document: &[u8]) -> Engine {
+    fn engine_of(document: &[u8]) -> Arc<Engine> {
         let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));
         let records = Arc::new(Records::parse(&spec, document).expect("records"));
         Engine::new(spec, records, HostMarks::default()).expect("engine")
@@ -4164,7 +4219,242 @@ mod tests {
         assert!(engine.models.is_empty() && engine.readings.is_empty());
     }
 
-    fn three_routes() -> (Engine, Arc<Model>) {
+    fn drawing_on(memory: &Arc<Memory>) -> Arc<Engine> {
+        let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));
+        let records = Arc::new(Records::parse(&spec, ROUTE_DOCUMENT).expect("records"));
+        Engine::drawing(spec, records, HostMarks::default(), memory.clone()).expect("engine")
+    }
+
+    fn limited(memory_limit: f64, time_limit_ms: f64) -> RunOptions {
+        RunOptions {
+            params: Params::default(),
+            limits: LIMITS,
+            meter: Meter {
+                budget: f64::INFINITY,
+                time_limit_ms,
+                memory_limit,
+                asked: Instant::now(),
+            },
+        }
+    }
+
+    // The items and `end` of a run of a query whose answer and cache entries hold bytes.
+    fn tag_run(engine: &Engine, options: &RunOptions) -> (Vec<String>, serde_json::Value) {
+        let overlays = tagged(1.0);
+        let node = Node::parse(
+            r#"{"op":"where","input":{"op":"subjects","kind":"route"},"overlay":"tag","test":"exists","negate":false}"#,
+        )
+        .expect("query");
+        let declared = |name: &str| overlays.declared.get(name).cloned();
+        let plan = compile(&engine.spec, &node, &declared, LIMITS).expect("plan");
+        let mut cursor = engine
+            .start(&node, &plan, options, overlays.clone())
+            .expect("cursor");
+        let mut items = Vec::new();
+        loop {
+            let chunk = cursor.next(engine, usize::MAX, usize::MAX).expect("chunk");
+            if chunk.end {
+                let end = serde_json::from_str(&chunk.json).expect("JSON");
+                return (items, end);
+            }
+            items.push(chunk.json);
+        }
+    }
+
+    #[test]
+    fn draws_runs_and_kept_entries_from_one_memory_and_gives_them_back() {
+        let memory = Memory::new(f64::INFINITY);
+        let engine = drawing_on(&memory);
+        let held = memory.drawing().used;
+        assert_eq!(
+            held,
+            crate::util::bytes::shared_bytes(&engine.records) + engine.index_bytes()
+        );
+        let (_, end) = tag_run(&engine, &limited(f64::INFINITY, f64::INFINITY));
+        assert_eq!(end["status"], "ok");
+        let kept = memory.drawing().used - held;
+        assert!(kept > 0 && kept <= engine.ledger.bytes());
+        engine.ledger.set_limit(0.0);
+        engine.settle();
+        assert_eq!(memory.drawing().used, held);
+        tag_run(&engine, &limited(f64::INFINITY, f64::INFINITY));
+        drop(engine);
+        assert_eq!(memory.drawing().used, 0);
+    }
+
+    #[test]
+    fn draws_records_a_store_and_its_engine_share_once() {
+        use crate::util::bytes::shared_bytes;
+        let memory = Memory::new(f64::INFINITY);
+        let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));
+        let mut store = crate::store::Store::drawing(spec.clone(), &memory);
+        let numbering = store
+            .load(br#"{"spec": "routes", "version": 1, "s": [{"n": [1]}, {}], "r": [{"s": [0]}]}"#)
+            .expect("load");
+        store.settle();
+        assert_eq!(memory.drawing().used, store.held_bytes());
+        let prefix = store.prefix(store.size()).expect("prefix");
+        let records = prefix.numbered_records(&numbering).expect("records");
+        drop(prefix);
+        assert!(std::ptr::eq(&*records, store.records()));
+        let engine = Engine::drawing(spec.clone(), records, HostMarks::default(), memory.clone())
+            .expect("engine");
+        let index = engine.index_bytes();
+        assert_eq!(memory.drawing().used, store.held_bytes() + index);
+        store = crate::store::Store::drawing(spec, &memory);
+        store.settle();
+        let kept = shared_bytes(&engine.records) + shared_bytes(&numbering) + index;
+        assert_eq!(memory.drawing().used, kept + store.held_bytes());
+        drop((engine, numbering, store));
+        assert_eq!(memory.drawing().used, 0);
+    }
+
+    #[test]
+    fn refuses_a_store_write_the_engine_has_no_room_for_writing_nothing() {
+        let memory = Memory::new(f64::INFINITY);
+        let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));
+        let mut store = crate::store::Store::drawing(spec.clone(), &memory);
+        let numbering = store
+            .load(br#"{"spec": "routes", "version": 1, "s": [{"n": [1]}, {}], "r": [{"s": [0]}]}"#)
+            .expect("load");
+        store.settle();
+        let prefix = store.prefix(store.size()).expect("prefix");
+        let records = prefix.numbered_records(&numbering).expect("records");
+        drop(prefix);
+        let engine =
+            Engine::drawing(spec, records, HostMarks::default(), memory.clone()).expect("engine");
+        let (size, used) = (store.size(), memory.drawing().used);
+        let more = br#"{"spec": "routes", "version": 1, "s": [{"n": [1]}, {"n": [2]}, {}], "r": [{"s": [0]}]}"#;
+        let write = |store: &mut crate::store::Store| {
+            let undo = store.undo_point();
+            store.add_document(more, false).expect("added");
+            store.draw_since(undo, "A build step", &mut memory.none())
+        };
+        memory.set_limit(used as f64);
+        assert!(write(&mut store).is_err());
+        assert_eq!((store.size(), memory.drawing().used), (size, used));
+        assert!(std::ptr::eq(store.records(), &*engine.records));
+        memory.set_limit(f64::INFINITY);
+        write(&mut store).expect("room");
+        assert!(store.size() > size);
+        drop((engine, numbering));
+        assert_eq!(memory.drawing().used, store.held_bytes());
+    }
+
+    #[test]
+    fn fails_a_run_the_engine_has_no_room_for_while_a_build_step_draws_it() {
+        let memory = Memory::new(1e9);
+        let engine = drawing_on(&memory);
+        let options = limited(f64::INFINITY, f64::INFINITY);
+        let alone = tag_run(&drawing_on(&Memory::new(f64::INFINITY)), &options).0;
+        let build = memory
+            .draw("A build step", 1e9 as usize - memory.drawing().used - 64)
+            .expect("room");
+        let (_, end) = tag_run(&engine, &options);
+        assert_eq!(end["error"]["kind"], "memory");
+        assert_eq!(
+            end["error"]["message"],
+            "query takes the engine past its memory limit of 1000000000 bytes"
+        );
+        drop(build);
+        let (items, end) = tag_run(&engine, &options);
+        assert_eq!((items, &end["status"]), (alone, &json!("ok")));
+        assert!(memory.drawing().refused > 0);
+    }
+
+    #[test]
+    fn frees_cache_entries_no_run_uses_before_refusing_to_draw() {
+        let memory = Memory::new(f64::INFINITY);
+        let (first, second) = (drawing_on(&memory), drawing_on(&memory));
+        let held = memory.drawing().used;
+        for engine in [&first, &second] {
+            tag_run(engine, &limited(f64::INFINITY, f64::INFINITY));
+        }
+        let kept = memory.drawing().used - held;
+        memory.set_limit((held + kept) as f64);
+        let drawn = memory.draw("A build step", kept).expect("room once freed");
+        assert_eq!((first.ledger.bytes(), second.ledger.bytes()), (0, 0));
+        assert!(memory.draw("A build step", 1).is_err());
+        drop(drawn);
+        assert_eq!(memory.drawing().used, held);
+    }
+
+    #[test]
+    fn fails_a_run_over_its_own_limit_while_others_go_on() {
+        let memory = Memory::new(f64::INFINITY);
+        let engine = drawing_on(&memory);
+        let free = limited(f64::INFINITY, f64::INFINITY);
+        let alone = tag_run(&drawing_on(&Memory::new(f64::INFINITY)), &free).0;
+        let start = std::sync::Barrier::new(4);
+        let ends: Vec<_> = std::thread::scope(|scope| {
+            let running: Vec<_> = [1.0, f64::INFINITY, f64::INFINITY, f64::INFINITY]
+                .into_iter()
+                .map(|memory_limit| {
+                    let (engine, start) = (&engine, &start);
+                    scope.spawn(move || {
+                        start.wait();
+                        tag_run(engine, &limited(memory_limit, f64::INFINITY))
+                    })
+                })
+                .collect();
+            running
+                .into_iter()
+                .map(|running| running.join().expect("a run"))
+                .collect()
+        });
+        assert_eq!(
+            ends[0].1["error"]["message"],
+            "query holds more than 1 bytes"
+        );
+        for (items, end) in &ends[1..] {
+            assert_eq!((items, &end["status"]), (&alone, &json!("ok")));
+        }
+    }
+
+    // Under a limit that leaves room for few runs at once, each run answers
+    // as it does alone or fails `memory`, and nothing stays drawn after.
+    #[test]
+    fn shares_one_memory_limit_across_runs_at_once() {
+        let unlimited = Memory::new(f64::INFINITY);
+        let free = limited(f64::INFINITY, f64::INFINITY);
+        let probe = drawing_on(&unlimited);
+        let alone = tag_run(&probe, &free).0;
+        let kept = unlimited.drawing().used;
+        for room in [0, kept, 2 * kept, 8 * kept] {
+            let memory = Memory::new((kept + room) as f64);
+            let engine = drawing_on(&memory);
+            let held = memory.drawing().used;
+            let start = std::sync::Barrier::new(6);
+            let answered = std::sync::atomic::AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                for _ in 0..6 {
+                    let (engine, start, alone, free) = (&engine, &start, &alone, &free);
+                    let answered = &answered;
+                    scope.spawn(move || {
+                        start.wait();
+                        for _ in 0..20 {
+                            let (items, end) = tag_run(engine, free);
+                            match end["status"].as_str() {
+                                Some("ok") => {
+                                    assert_eq!(&items, alone);
+                                    answered.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                }
+                                _ => assert_eq!(end["error"]["kind"], "memory"),
+                            }
+                        }
+                    });
+                }
+            });
+            if room >= kept {
+                assert!(answered.into_inner() > 0, "room {room}");
+            }
+            engine.ledger.set_limit(0.0);
+            engine.settle();
+            assert_eq!(memory.drawing().used, held, "room {room}");
+        }
+    }
+
+    fn three_routes() -> (Arc<Engine>, Arc<Model>) {
         let engine = engine_of(
             br#"{
                 "spec": "routes", "version": 1,

@@ -160,10 +160,6 @@ function counted(largestBytes?: number): {
     compile(node: string, limits: string | null): { readonly sort: GraphQuerySort; readonly params: string[] } {
       return this.#engine.compile(node, limits)
     }
-    defaultMemoryLimit(): number {
-      return this.#engine.defaultMemoryLimit()
-    }
-
     defaultCacheLimit(): number {
       return this.#engine.defaultCacheLimit()
     }
@@ -334,15 +330,14 @@ describe('stream', () => {
     expect(() => cursor.next(Number.NaN)).toThrow('A chunk cannot hold NaN bytes')
   })
 
-  it("sends the engine's default memory limit unless the host sets one", async () => {
+  it('sends a memory limit only where the host sets one', async () => {
     const { engineOf, sent } = counted()
     const engine = engineOf(documentText(microSBOMOf(randomModules(3))))
     await engine.run(engine.compile(packages))
     await engine.run(engine.compile(packages), { memoryLimit: 1234 })
-    expect(sent().map(options => JSON.parse(options))).toMatchObject([
-      { memoryLimit: engine.defaultMemoryLimit },
-      { memoryLimit: 1234 },
-    ])
+    const [unset, set] = sent().map(options => JSON.parse(options))
+    expect(unset).not.toHaveProperty('memoryLimit')
+    expect(set).toMatchObject({ memoryLimit: 1234 })
   })
 
   it('closes its native cursor as it yields the end', async () => {

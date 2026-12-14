@@ -1,7 +1,7 @@
-use rustc_hash::{FxHashMap as HashMap, FxHashSet};
+use rustc_hash::FxHashMap as HashMap;
 use std::sync::Arc;
 
-use crate::cache::{Cache, Nested};
+use crate::cache::{Cache, Nested, Victims};
 use crate::graph::records::Records;
 use crate::spec::{Spec, Walk};
 use crate::util::bytes::{HeapBytes, table_bytes_for};
@@ -46,7 +46,7 @@ impl Graph {
         }
     }
 
-    pub fn evict(&self, victims: &FxHashSet<u64>) {
+    pub fn evict(&self, victims: &Victims) {
         self.rewrites
             .evict_nested(victims, |memo| memo.evict(victims));
     }

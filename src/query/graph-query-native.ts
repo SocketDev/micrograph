@@ -31,7 +31,6 @@ export type NativeEngine = {
   overlaysIn(node: string): string[]
   compile(node: string, limits: string | null): { readonly sort: GraphQuerySort; readonly params: string[] }
   start(node: string, params: string[], options: string): Promise<NativeCursor>
-  defaultMemoryLimit(): number
   defaultCacheLimit(): number
   setCacheLimit(bytes: number): void
   // Drops its memory now, or as a run in flight ends; every later call throws.
@@ -44,6 +43,13 @@ export type NativeEngineThreads = {
   readonly threads: number
   readonly running: number
   readonly queued: number
+}
+
+// What the whole engine draws against its memory limit, and how often it refused to draw more.
+export type NativeEngineMemory = {
+  readonly limit: number
+  readonly used: number
+  readonly refused: number
 }
 
 export type NativeEngineBytes = {
@@ -425,6 +431,12 @@ export type GraphQueryNative = {
   // `InvalidArg` for a number that is not a whole number from 1.
   setEngineThreads(threads: number): void
   engineThreads(): NativeEngineThreads
+  // The most bytes the whole process's engine draws at once: what its stores, documents and
+  // engines hold, and every run, kept cache entry, build step and import; no limit unless set.
+  // A run short of it fails `memory`; a build step, import or engine, `budget:engineMemory`.
+  // Throws `type:` for a negative number or NaN.
+  setEngineMemoryLimit(bytes: number): void
+  engineMemory(): NativeEngineMemory
   // `graphCoreProblems` on a document's JSON text, read off the main thread. Throws `text:` for
   // text that is no JSON, has an I-JSON break or nests past `GRAPH_MAX_DEPTH`.
   coreProblemsOf(spec: NativeSpec, document: Uint8Array): Promise<NativeProblem[]>

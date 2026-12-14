@@ -194,6 +194,7 @@ impl Store {
     pub fn keep_canonical(&mut self, prefix: &Prefix, numbering: &Arc<Numbering>) {
         if self.unchanged_since(prefix) && self.canonical.is_none() {
             self.canonical = Some(numbering.clone());
+            self.settle();
         }
     }
 

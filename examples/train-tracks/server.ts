@@ -13,6 +13,8 @@ import type { GraphQueryFailure, GraphQueryNode, GraphQueryParams, GraphQuerySta
 import type { GraphSpec } from '@socketsecurity/micrograph/graph-spec'
 import type { GraphProblem } from '@socketsecurity/micrograph/graph-validate'
 
+const MEMORY_LIMIT = 64e6
+
 const HERE = new URL('./', import.meta.url)
 
 export const SPEC_TEXT = await readFile(new URL('spec.json', HERE), 'utf8')
@@ -210,7 +212,7 @@ export async function answer(text: string, ran: Ran = () => undefined): Promise<
   timings.compileMs = since(at)
   const runs: Run[] = []
   for (const { query, params, plan } of planned) {
-    const result = await queries.run(plan, params === undefined ? {} : { params })
+    const result = await queries.run(plan, params === undefined ? { memoryLimit: MEMORY_LIMIT } : { params, memoryLimit: MEMORY_LIMIT })
     const run: Listed = result.ok ? await listed(result.value, result.stats) : { ok: false, value: result.error, stats: result.stats }
     const { ok, value, stats } = run
     ran(run.ok ? { stats } : { stats, error: run.value })
@@ -223,7 +225,7 @@ export async function answer(text: string, ran: Ran = () => undefined): Promise<
     blocks: blockStarts(doc),
     runs,
     timings,
-    engine: { defaultMemoryLimit: queries.defaultMemoryLimit },
+    engine: { defaultMemoryLimit: MEMORY_LIMIT },
     size: { bytes: bytes.length, minifiedBytes },
     memory: memory(),
   }

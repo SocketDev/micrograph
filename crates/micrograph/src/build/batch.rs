@@ -1,6 +1,6 @@
 use std::fmt;
 
-use super::{Builder, Mark, Row, cycle, row_hash, row_of, slots_of};
+use super::{Builder, Mark, Row, cycle, row_of, slots_of, unindex};
 use crate::graph::records::Records;
 use crate::spec::{Arity, Form, Slot};
 use crate::util::i_json::i_json_utf16;
@@ -47,6 +47,7 @@ impl Builder {
         Mark {
             size: self.size(),
             strings: self.rows.string_count(),
+            unindexed: self.unindexed,
             cycles: self.cycles.mark(),
         }
     }
@@ -63,12 +64,7 @@ impl Builder {
         } = self;
         let indexed = mark.size.max(*unindexed);
         *unindexed = (*unindexed).min(mark.size);
-        for node in indexed as i32..rows.size as i32 {
-            let hash = row_hash(seed, spec, rows, node);
-            if let Ok(entry) = index.find_entry(hash, |&found| found == node) {
-                entry.remove();
-            }
-        }
+        unindex(index, seed, spec, rows, indexed..rows.size);
         cycles.roll_back(mark.cycles, spec, rows, seed);
         if self.rows.size > mark.size || self.rows.string_count() > mark.strings {
             let rows = self.rows_mut();

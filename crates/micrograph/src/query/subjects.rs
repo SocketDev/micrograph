@@ -2,7 +2,7 @@ use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
-use crate::cache::Cache;
+use crate::cache::{Cache, Victims};
 use crate::overlay::subject_graph::Graph;
 use crate::overlay::subject_index::SubjectIndex;
 use crate::query::ends::{Ends, Positions, words_for};
@@ -10,7 +10,7 @@ use crate::spec::{Level, LiftForm, Spec, SpecLift, Subject, UnionPart};
 use crate::util::bytes::{HeapBytes, arc_bytes, table_bytes, table_bytes_for};
 use crate::util::order::sort_cost;
 use crate::work::{Counted, Done, Fail, Held, Ticket, Work, error};
-use rustc_hash::{FxHashMap as FxMap, FxHashSet};
+use rustc_hash::FxHashMap as FxMap;
 
 pub use crate::overlay::subject_index::List;
 use crate::overlay::subject_index::RootsAt;
@@ -582,7 +582,7 @@ impl Space {
         ]
     }
 
-    pub fn evict(&self, victims: &FxHashSet<u64>) {
+    pub fn evict(&self, victims: &Victims) {
         self.prefixes.evict(victims);
         self.by_last.evict(victims);
         self.listers.evict(victims);

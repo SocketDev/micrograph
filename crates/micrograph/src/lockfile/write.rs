@@ -6,6 +6,7 @@ use crate::lockfile::encoding::{AddedMember, Encoding, Graph, Workspace};
 use crate::lockfile::roles::{FlagOrder, Roles, kind_of, text_at};
 use crate::spec::Spec;
 use crate::store::Store;
+use crate::util::bytes::HeapBytes;
 use crate::util::interner::Symbol;
 use crate::util::js::compare_code_units;
 use crate::work::{Done, Fail, error};
@@ -49,6 +50,27 @@ struct Member {
     groups: Vec<MemberGroup>,
 }
 
+impl HeapBytes for Label {
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Label::Package(_) => 0,
+            Label::Member(key) => key.heap_bytes(),
+        }
+    }
+}
+
+impl HeapBytes for MemberGroup {
+    fn heap_bytes(&self) -> usize {
+        self.name.heap_bytes()
+    }
+}
+
+impl HeapBytes for Member {
+    fn heap_bytes(&self) -> usize {
+        self.key.heap_bytes() + self.groups.heap_bytes()
+    }
+}
+
 pub struct Encoded {
     encoding: Encoding,
     root: usize,
@@ -74,6 +96,19 @@ pub struct LockfileWriter {
     keys: FxHashMap<String, u32>,
     members: Vec<Member>,
     member_of: FxHashMap<String, usize>,
+}
+
+impl HeapBytes for LockfileWriter {
+    fn heap_bytes(&self) -> usize {
+        self.roles.heap_bytes()
+            + self.flags.heap_bytes()
+            + self.workspace.heap_bytes()
+            + self.labels.heap_bytes()
+            + self.packages.heap_bytes()
+            + self.keys.heap_bytes()
+            + self.members.heap_bytes()
+            + self.member_of.heap_bytes()
+    }
 }
 
 impl LockfileWriter {

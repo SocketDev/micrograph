@@ -12,6 +12,7 @@ import { validateMicroSBOM } from '@socketsecurity/micrograph/validate'
 import { STRESS_REGISTRY, buildStressGraph, stressShape, stressTargets } from './stress-graph.js'
 import {
   STRESS_EXPLAINED,
+  STRESS_MEMORY_LIMIT,
   runStressQuery,
   stressBudgetBreaks,
   stressBudgetCases,
@@ -135,7 +136,7 @@ describe('query budgets on a generated graph', () => {
     const fresh = () => microSBOMQueryEngine(bytes, overlays, { unresolvedOverlays: SOCKET_UNRESOLVED_OVERLAYS })
     const engine = fresh()
     const params = stressTargets(SHAPE)
-    const base: StressLimits = { budget: GRAPH_QUERY_BUDGET, memoryLimit: engine.defaultMemoryLimit, timeLimitMs: 120_000 }
+    const base: StressLimits = { budget: GRAPH_QUERY_BUDGET, memoryLimit: STRESS_MEMORY_LIMIT, timeLimitMs: 120_000 }
     const queries = [...stressQueries(STRESS_EXPLAINED), ...stressOverlayQueries()]
     for (const query of queries.filter(({ name }) => SMOKE_QUERIES.includes(name))) {
       // The second run reuses the first's cache (B6), so its stats are what the query needs when warm.

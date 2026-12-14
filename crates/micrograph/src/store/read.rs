@@ -9,6 +9,7 @@ use crate::graph::shared::alike_ranks;
 use crate::graph::unknown::{Unknown, UnknownParts};
 use crate::graph::within::reached_within_breaks;
 use crate::spec::{NodeRule, Spec};
+use crate::util::bytes::HeapBytes;
 use crate::work::{Done, Fail, error};
 
 fn refusal(rule: &str, message: String) -> Fail {
@@ -123,6 +124,12 @@ pub(super) fn within_refusal(spec: &Spec, records: &Records, layout: &Layout) ->
 pub struct ReadDocument {
     records: Records,
     breaking: Vec<(String, String)>,
+}
+
+impl HeapBytes for ReadDocument {
+    fn heap_bytes(&self) -> usize {
+        self.records.heap_bytes() + self.breaking.heap_bytes()
+    }
 }
 
 impl Store {

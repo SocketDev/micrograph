@@ -7,14 +7,15 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::cache::{Cache, Nested};
+use crate::cache::{Cache, Nested, Victims};
+use crate::memory::{Memory, Share};
 use crate::overlay::json::{Id, Pool};
 use crate::overlay::registry::{Declaration, Registry};
 use crate::overlay::types::Type;
 use crate::query::ends::Ends;
 use crate::query::predicate::Resolved;
 use crate::query::subjects::{SetBuilder, Space, SubjectSet};
-use crate::util::bytes::{HeapBytes, table_bytes};
+use crate::util::bytes::{HeapBytes, shared_bytes, table_bytes};
 use crate::util::js::canonical_json;
 use crate::util::lists::{has_bit, set_bit, starts_cover};
 use crate::work::{Done, Ticket, Work, error};
@@ -30,6 +31,7 @@ pub struct OverlayValues {
     texts: Vec<String>,
     hasher: RandomState,
     numbers: HashTable<u32>,
+    share: Share,
 }
 
 impl HeapBytes for OverlayValues {
@@ -58,6 +60,11 @@ struct Run {
 const MIXED: u32 = u32::MAX;
 
 impl OverlayValues {
+    /// Draws what they hold unless they drew already, refused if the engine has no room.
+    pub fn draw(self: &Arc<Self>, memory: &Arc<Memory>, operator: &str) -> Done<()> {
+        self.share.draw(memory, operator, shared_bytes(self))
+    }
+
     pub fn len(&self) -> usize {
         self.lasts.len()
     }
@@ -214,6 +221,7 @@ impl Default for ValuesBuilder {
                 texts: Vec::new(),
                 hasher: RandomState::default(),
                 numbers: HashTable::new(),
+                share: Share::default(),
             },
             pooled: HashMap::default(),
         }
@@ -394,7 +402,7 @@ pub struct OverlayIndex {
 }
 
 impl OverlayIndex {
-    pub fn evict(&self, victims: &FxHashSet<u64>) {
+    pub fn evict(&self, victims: &Victims) {
         self.sets.evict_nested(victims, |names| {
             names.evict_nested(victims, |sets| sets.evict(victims))
         });

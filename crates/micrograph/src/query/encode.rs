@@ -1434,7 +1434,7 @@ mod tests {
         r#"{"op":"ends","input":{"op":"set","operation":"except","left":{"op":"subjects","kind":"leg"},"right":{"op":"set","operation":"except","left":{"op":"subjects","kind":"leg"},"right":{"op":"subjects","kind":"leg"}}}}"#,
     ];
 
-    fn engine() -> Engine {
+    fn engine() -> Arc<Engine> {
         let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));
         let records = Arc::new(Records::parse(&spec, ROUTE_DOCUMENT).expect("records"));
         Engine::new(spec, records, HostMarks::default()).expect("engine")

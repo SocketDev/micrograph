@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
-use crate::cache::{Cache, locked};
+use crate::cache::{Cache, Victims, locked};
 use crate::graph::records::Records;
 use crate::query::hits::{Components, Replace};
 use crate::query::subjects::charge_sort;
@@ -259,7 +259,7 @@ type Part<K, T> = Cache<K, Arc<T>>;
 pub struct Reverses(Part<(i32, usize), Keyed>);
 
 impl Reverses {
-    pub fn evict(&self, victims: &FxSet<u64>) {
+    pub fn evict(&self, victims: &Victims) {
         self.0.evict(victims);
     }
 }
@@ -784,12 +784,14 @@ impl Model {
         self.shadows.sets.held_by(owner);
     }
 
-    pub fn evict(&self, victims: &FxSet<u64>) {
+    pub fn evict(&self, victims: &Victims) {
         self.owned_by.evict(victims);
         self.identities.evict(victims);
         self.contexts.evict(victims);
         self.shadows.sets.evict(victims);
-        locked(&self.shadows.chunks).prune();
+        if let Some(mut chunks) = victims.lock(&self.shadows.chunks) {
+            chunks.prune();
+        }
     }
 }
 
