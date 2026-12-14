@@ -4,7 +4,9 @@ use std::ops::Range;
 use rustc_hash::FxHashMap;
 
 use crate::facts::predicates as built_in;
-use crate::facts::{Column, Document, Graph, NodeId, Relation, Tuples, WordId, WorkspaceId};
+use crate::facts::{
+    Column, Document, Graph, NodeId, PredicateId, Relation, Sort, Tuples, WordId, WorkspaceId,
+};
 use crate::work::{Done, Work, error};
 
 /// Numbers of one column over some rows.
@@ -204,9 +206,24 @@ impl<'d> Defined<'d> {
     }
 
     pub fn flags(&self, node: NodeId) -> u32 {
-        let has = |lookup: &Lookup<'_>| !lookup.rows(node).is_empty();
-        (if has(&self.unresolved) { UNRESOLVED } else { 0 })
-            | (if has(&self.incomplete) { INCOMPLETE } else { 0 })
+        let (sort, number) = match node.checked_sub(self.doc.dependencies()) {
+            Some(group) => (Sort::Group, group),
+            None => (Sort::Dependency, node),
+        };
+        let has = |predicate: PredicateId, lookup: &Lookup<'_>| {
+            self.doc.predicates()[predicate as usize].columns[0]
+                .join(&sort, number)
+                .is_some_and(|key| !lookup.rows(key).is_empty())
+        };
+        (if has(built_in::UNRESOLVED, &self.unresolved) {
+            UNRESOLVED
+        } else {
+            0
+        }) | (if has(built_in::INCOMPLETE, &self.incomplete) {
+            INCOMPLETE
+        } else {
+            0
+        })
     }
 }
 

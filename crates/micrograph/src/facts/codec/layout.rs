@@ -1,4 +1,4 @@
-use crate::facts::model::{Predicate, Sort};
+use crate::facts::model::{Predicate, PredicateId, Sort, Union};
 use crate::overlay::ordered::Json;
 use crate::overlay::types::{Type, ValueType, named_types, same_type};
 use crate::util::seeded::HashMap;
@@ -7,6 +7,10 @@ use crate::work::{Done, error};
 const DEFINE_KEYS: [&str; 8] = ["p", "m", "d", "n", "i", "r", "u", "c"];
 const GRAPH_KEYS: [&str; 8] = ["t", "s", "n", "m", "r", "p", "g", "e"];
 pub const CONTEXTS: &str = "#";
+
+pub fn define_key(predicate: PredicateId) -> &'static str {
+    DEFINE_KEYS[predicate as usize]
+}
 
 /// The built-ins' keys, then the declared predicates': a spec predicate's
 /// letter, a built-in's name, a declared predicate's name or, where a
@@ -145,8 +149,13 @@ pub fn column_json(sort: &Sort) -> Option<(Json, Vec<(String, Type)>)> {
         Sort::Dependency => (word("dependency"), Vec::new()),
         Sort::Group => (word("group"), Vec::new()),
         Sort::Workspace => (word("workspace"), Vec::new()),
-        Sort::Node => (
-            Json::Array(vec![word("dependency"), word("group")]),
+        Sort::Union(union) => (
+            Json::Array(
+                union
+                    .sorts()
+                    .map(|sort| column_json(sort).expect("a term sort").0)
+                    .collect(),
+            ),
             Vec::new(),
         ),
         Sort::Value(value_type) => value_type.json()?,
@@ -190,12 +199,15 @@ pub fn term_sort(column: &Json) -> Option<Sort> {
             "workspace" => Some(Sort::Workspace),
             _ => None,
         },
-        Json::Array(sorts)
-            if sorts.len() == 2
-                && sorts[0].as_str() == Some("dependency")
-                && sorts[1].as_str() == Some("group") =>
-        {
-            Some(Sort::Node)
+        Json::Array(sorts) => {
+            let sorts: Option<Vec<Sort>> = sorts
+                .iter()
+                .map(|sort| match sort {
+                    Json::String(_) => term_sort(sort),
+                    _ => None,
+                })
+                .collect();
+            Union::of(&sorts?).map(Sort::Union)
         }
         _ => None,
     }
@@ -210,11 +222,10 @@ pub fn context(predicate: &Predicate) -> &[Sort] {
     &predicate.columns[..end]
 }
 
-pub fn has_value(predicate: &Predicate) -> bool {
-    predicate
-        .columns
-        .iter()
-        .any(|sort| matches!(sort, Sort::Value(_)))
+/// The context a relation may take from a contexts list: a value column follows it.
+pub fn listed_context(predicate: &Predicate) -> Option<&[Sort]> {
+    let context = context(predicate);
+    (!context.is_empty() && context.len() < predicate.columns.len()).then_some(context)
 }
 
 pub fn same_context(x: &[Sort], y: &[Sort]) -> bool {

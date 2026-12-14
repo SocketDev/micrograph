@@ -1,6 +1,6 @@
 use std::sync::{Arc, LazyLock};
 
-use crate::facts::model::{Place, Predicate, PredicateId, Sort};
+use crate::facts::model::{Place, Predicate, PredicateId, Sort, Union};
 use crate::overlay::ordered::Json;
 use crate::overlay::types::{Type, TypeError, ValueType, fail, value_type};
 
@@ -20,7 +20,7 @@ pub const ROOT: PredicateId = 12;
 pub const MEMBER_PACKAGE: PredicateId = 13;
 pub const GROUP: PredicateId = 14;
 pub const UNREACHED: PredicateId = 15;
-pub const PRODUCER: PredicateId = 16;
+pub const GENERATED_BY: PredicateId = 16;
 pub const ENVIRONMENT: PredicateId = 17;
 pub const DEFINED_AT: PredicateId = 18;
 pub const DECLARED_AT: PredicateId = 19;
@@ -79,6 +79,7 @@ fn registered(text: &str) -> Vec<Predicate> {
             };
             let name = match text("name") {
                 "declarations" => "declaredAt",
+                "producer" => "generatedBy",
                 name => name,
             };
             let value = overlay.get("value").expect("a built-in's value type");
@@ -102,7 +103,8 @@ fn predicate(name: &str, columns: Vec<Sort>, place: Place) -> Predicate {
 
 static BUILT_INS: LazyLock<Vec<Predicate>> = LazyLock::new(|| {
     use Place::{Define, Graph};
-    use Sort::{Dependency, Group, Node, Word, Workspace};
+    use Sort::{Dependency, Group, Word, Workspace};
+    let node = || Sort::Union(Union::NODE);
     let mut predicates = vec![
         predicate("package", vec![Dependency, Word], Define),
         predicate("module", vec![Dependency, Word], Define),
@@ -110,8 +112,8 @@ static BUILT_INS: LazyLock<Vec<Predicate>> = LazyLock::new(|| {
         predicate("name", vec![Group, Word], Define),
         predicate("direct", vec![Group, Dependency], Define),
         predicate("replaced", vec![Group, Dependency, Dependency], Define),
-        predicate("unresolved", vec![Node], Define),
-        predicate("incomplete", vec![Node], Define),
+        predicate("unresolved", vec![node()], Define),
+        predicate("incomplete", vec![node()], Define),
         predicate("tool", vec![Word], Graph),
         predicate("source", vec![Word], Graph),
         predicate("run", vec![Word], Graph),
@@ -126,6 +128,11 @@ static BUILT_INS: LazyLock<Vec<Predicate>> = LazyLock::new(|| {
     }
     predicates
 });
+
+/// §1's graph predicates, which a graph states before any other.
+pub fn structural(predicate: PredicateId) -> bool {
+    (TOOL..=UNREACHED).contains(&predicate)
+}
 
 pub fn built_ins() -> Vec<Predicate> {
     BUILT_INS.clone()

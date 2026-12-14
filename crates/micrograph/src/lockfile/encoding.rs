@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::util::bytes::HeapBytes;
 use crate::util::id_sets::IdSets;
 use crate::util::list_index::ListIndex;
 use crate::util::lists::{Lists, for_each_strongly_connected};
@@ -98,6 +99,29 @@ pub struct Workspace {
     exact: bool,
     marks: LabelMarks,
     id_marks: Marks,
+}
+
+impl HeapBytes for Group {
+    fn heap_bytes(&self) -> usize {
+        self.direct.heap_bytes()
+    }
+}
+
+crate::util::bytes::flat!(Unreached);
+
+impl HeapBytes for Workspace {
+    fn heap_bytes(&self) -> usize {
+        self.keys.heap_bytes()
+            + self.groups.heap_bytes()
+            + self.sets.heap_bytes()
+            + self.unreached.heap_bytes()
+            + self.member_groups.heap_bytes()
+            + self.declared.heap_bytes()
+            + self.marks.seen.stamps.heap_bytes()
+            + self.marks.through.stamps.heap_bytes()
+            + self.marks.ids.heap_bytes()
+            + self.id_marks.stamps.heap_bytes()
+    }
 }
 
 impl Workspace {

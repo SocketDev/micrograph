@@ -1,7 +1,7 @@
 use crate::facts::codec::layout::{is_reference, is_unit};
 use crate::facts::codec::numbers::{Nat, numbers_json, read_numbers};
 use crate::facts::model::ValueId;
-use crate::facts::value::{Value, Values};
+use crate::facts::value::{EXACT, Value, Values};
 use crate::overlay::chunks::hex;
 use crate::overlay::items::canonical_base64;
 use crate::overlay::json::write_string;
@@ -23,7 +23,7 @@ pub struct Writing<'a> {
 pub fn scalar_code(values: &Values, value_type: &ValueType, value: ValueId) -> Nat {
     match (value_type.named(), values.get(value)) {
         (ValueType::Natural, Value::Number(text)) => {
-            text.parse().expect("a natural is digits below 1e21")
+            text.parse().expect("a natural a numeral holds")
         }
         (ValueType::Boolean, Value::Bool(bool)) => Nat::from(bool),
         (ValueType::Enum(names), Value::Text(text)) => names
@@ -37,7 +37,7 @@ pub fn scalar_code(values: &Values, value_type: &ValueType, value: ValueId) -> N
 
 pub fn scalar_id(values: &mut Values, value_type: &ValueType, code: Nat) -> Done<ValueId> {
     Ok(match value_type.named() {
-        ValueType::Natural => values.number(&natural_text(code)?),
+        ValueType::Natural => values.number(&code.to_string()),
         ValueType::Boolean if code < 2 => values.boolean(code == 1),
         ValueType::Enum(names) => match names.get(index(code)) {
             Some(name) => values.string(name),
@@ -143,23 +143,25 @@ impl Writing<'_> {
             ValueType::Object {
                 properties, needed, ..
             } => {
+                let mut present: Vec<Vec<Nat>> = vec![Vec::new(); properties.len()];
+                let mut held: Vec<Vec<ValueId>> = vec![Vec::new(); properties.len()];
+                for (item, &value) in values.iter().enumerate() {
+                    let Value::Object(object) = self.values.get(value) else {
+                        unreachable!("an object's value");
+                    };
+                    for (member, id) in object.ids() {
+                        if let Some(at) = properties.iter().position(|(name, _)| name == member) {
+                            present[at].push(item as Nat);
+                            held[at].push(id);
+                        }
+                    }
+                }
                 let mut counts = false;
                 out.push('{');
                 let mut first = true;
-                for (at, (name, property)) in properties.iter().enumerate() {
-                    let mut present = Vec::new();
-                    let mut held = Vec::new();
-                    for (item, &value) in values.iter().enumerate() {
-                        let Value::Object(object) = self.values.get(value) else {
-                            unreachable!("an object's value");
-                        };
-                        if let Some(member) =
-                            object.ids().find(|(member, _)| *member == name.as_str())
-                        {
-                            present.push(item as Nat);
-                            held.push(member.1);
-                        }
-                    }
+                for (at, ((name, property), (present, held))) in
+                    properties.iter().zip(present.iter().zip(&held)).enumerate()
+                {
                     if present.is_empty() {
                         continue;
                     }
@@ -171,17 +173,17 @@ impl Writing<'_> {
                     out.push(':');
                     let every = present.len() == values.len();
                     if needed[at] {
-                        let tells = deeper(|| self.column(property, &held, false, out));
+                        let tells = deeper(|| self.column(property, held, false, out));
                         counts |= tells && !is_unit(property);
                     } else {
                         out.push('[');
                         if every {
                             out.push_str("\"\"");
                         } else {
-                            numbers_json(&gaps(&present), out);
+                            numbers_json(&gaps(present), out);
                         }
                         out.push(',');
-                        let tells = deeper(|| self.column(property, &held, false, out));
+                        let tells = deeper(|| self.column(property, held, false, out));
                         counts |= every && tells && !is_unit(property);
                         out.push(']');
                     }
@@ -229,10 +231,11 @@ impl Writing<'_> {
             }
         }
         let pool = self.pool.filter(|pool| !pool.is_empty());
-        if let Some(pool) = pool
-            && texts.iter().all(|&text| pool.contains_key(text))
-        {
-            let codes: Vec<Nat> = texts.iter().map(|&text| pool[text]).collect();
+        let codes: Option<Vec<Nat>> = texts
+            .iter()
+            .map(|&text| pool.and_then(|pool| pool.get(text)).copied())
+            .collect();
+        if let Some(codes) = codes {
             numbers_json(&codes, out);
             return;
         }
@@ -333,7 +336,10 @@ impl Reading<'_> {
                 _ => return error("a hex column is no array"),
             },
             ValueType::Json => match column {
-                J::Array(items) => items.iter().map(|item| self.values.json(item)).collect(),
+                J::Array(items) => items
+                    .iter()
+                    .map(|item| self.values.read_json(item))
+                    .collect(),
                 _ => return error("a json column is no array"),
             },
             ValueType::List { items, .. } => {
@@ -559,6 +565,9 @@ fn texts<'t>(
             items
                 .iter()
                 .map(|item| match item {
+                    serde_json::Value::String(text) if text.starts_with(EXACT) => {
+                        error("a string column holds a number")
+                    }
                     serde_json::Value::String(text) => Ok(text.as_str()),
                     _ => pooled(item.as_u64().expect("an index") as Nat),
                 })
@@ -622,15 +631,4 @@ fn total_of(lengths: &[Nat]) -> Done<usize> {
                 .and_then(|length| total.checked_add(length))
         })
         .map_or_else(|| error("Lengths sum past what a column holds"), Ok)
-}
-
-fn natural_text(value: Nat) -> Done<String> {
-    let text = value.to_string();
-    if u64::try_from(value).is_err() {
-        let large = value as f64;
-        if large >= 1e21 || crate::util::js::number(large) != text {
-            return error("A natural is not an integer below 1e21 that a number holds exactly");
-        }
-    }
-    Ok(text)
 }

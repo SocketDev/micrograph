@@ -21,6 +21,7 @@ import { fieldsAt, routeWalk } from './test-walk-reference.js'
 import { specSource } from './test-spec-source.js'
 import { child, engineDescription } from './test-spec-corpus.js'
 import { validateMicroSBOM } from '../../src/format/validate.js'
+import { RECORD_EXAMPLE } from './test-record-example.js'
 
 import type {
   GraphQueryLimits,
@@ -1130,7 +1131,7 @@ export async function generatedCorpus(scale = 1, seeds = CORPUS_SEEDS): Promise<
     return found
   }
 
-  const specExample = new Cases(document('spec-example', exampleDoc(), false, exampleOverlays(), JSON.parse(example('micro-sbom.md'))))
+  const specExample = new Cases(document('spec-example', exampleDoc(), false, exampleOverlays(), JSON.parse(RECORD_EXAMPLE)))
   exampleCases(specExample)
   suite('spec-example', specExample.lines)
   const atlasCases = new Cases(document('atlas', atlas(), true), 'atlas')

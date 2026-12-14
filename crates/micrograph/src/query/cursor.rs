@@ -217,11 +217,11 @@ mod tests {
         )
     }
 
-    fn engine() -> Engine {
+    fn engine() -> Arc<Engine> {
         engine_of(ROUTE_DOCUMENT)
     }
 
-    fn engine_of(document: &[u8]) -> Engine {
+    fn engine_of(document: &[u8]) -> Arc<Engine> {
         let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));
         let records = Arc::new(Records::parse(&spec, document).expect("records"));
         Engine::new(spec, records, HostMarks::default()).expect("engine")
@@ -230,7 +230,7 @@ mod tests {
     // A memory failure's end fits; the path to stop 1, through every stop, does not.
     const HOLDS_A_FAILURE: usize = 400;
 
-    fn long_route() -> Engine {
+    fn long_route() -> Arc<Engine> {
         let stops = 200;
         let mut records = vec![r#"{"n":[2]}"#.to_string(), "{}".to_string()];
         records.extend((2..stops - 1).map(|at| format!(r#"{{"n":[{}]}}"#, at + 1)));
@@ -443,7 +443,7 @@ mod tests {
     }
 
     // Routes along one line of stops, so a graph stream's summaries outgrow its reading.
-    fn parallel_routes() -> Engine {
+    fn parallel_routes() -> Arc<Engine> {
         let (stops, routes) = (8, 16);
         let mut records: Vec<String> = (0..stops - 1)
             .map(|at| format!(r#"{{"n":[{}]}}"#, at + 1))
@@ -553,7 +553,7 @@ mod tests {
         assert!(answer.upgrade().is_none());
     }
 
-    fn texts(engine: Engine, query: &str, largest: usize) -> (Engine, Vec<String>) {
+    fn texts(engine: Arc<Engine>, query: &str, largest: usize) -> (Arc<Engine>, Vec<String>) {
         let mut cursor = started(&engine, query, f64::INFINITY);
         let mut texts = Vec::new();
         loop {

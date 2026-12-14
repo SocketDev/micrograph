@@ -1,6 +1,7 @@
 use crate::graph::records::Records;
 use crate::lockfile::form::{LockfileForm, Shape, bind_extensions, flag_bits};
 use crate::spec::{Kind, NodeCheck, Spec};
+use crate::util::bytes::HeapBytes;
 use crate::work::{Done, error};
 
 /// The kinds and slots a workspace is written and read with: those the
@@ -24,6 +25,19 @@ pub struct Roles {
     // The rules a second member of one key, and a module dependency on no member, break.
     pub(super) distinct_keys: String,
     pub(super) reached_within: String,
+}
+
+impl HeapBytes for Roles {
+    fn heap_bytes(&self) -> usize {
+        self.form.heap_bytes()
+            + self.group_flags.heap_bytes()
+            + self.dependency_forms.heap_bytes()
+            + self.group_forms.heap_bytes()
+            + self.names.heap_bytes()
+            + self.flag_names.heap_bytes()
+            + self.distinct_keys.heap_bytes()
+            + self.reached_within.heap_bytes()
+    }
 }
 
 fn bind_fail<T>(detail: String) -> Done<T> {
@@ -292,6 +306,12 @@ pub(super) fn text_at(records: &Records, at: i32, field: usize) -> Option<&str> 
 pub struct FlagOrder {
     to_spec: Vec<u32>,
     from_spec: Vec<u32>,
+}
+
+impl HeapBytes for FlagOrder {
+    fn heap_bytes(&self) -> usize {
+        self.to_spec.heap_bytes() + self.from_spec.heap_bytes()
+    }
 }
 
 impl FlagOrder {

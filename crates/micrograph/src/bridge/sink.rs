@@ -3,13 +3,13 @@ use serde_json::Value as Json;
 use crate::facts::{BNode, BWord, Builder, Predicate, PredicateId, Sort, Term, TypeId};
 use crate::work::Done;
 
-/// A term as the bridge states it, its word of the sink's own.
 #[derive(Clone, Copy)]
 pub enum Of<'a, W> {
     Word(W),
     Node(BNode),
     Workspace(u32),
     Value(&'a Json),
+    Natural(u128),
 }
 
 /// What the bridge writes facts into: `facts::Builder`, graphs by number.
@@ -46,6 +46,7 @@ fn term<'a>(of: &Of<'a, BWord>) -> Term<'a> {
         Of::Node(node) => Term::Node(node),
         Of::Workspace(workspace) => Term::Workspace(workspace),
         Of::Value(value) => Term::Value(value),
+        Of::Natural(natural) => Term::Natural(natural),
     }
 }
 

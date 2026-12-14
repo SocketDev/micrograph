@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use crate::facts::{BNode, BWord, Builder, Document, PredicateId, Relation, Sort, Term};
+use crate::facts::{BNode, BWord, Builder, Document, PredicateId, Relation, Sort, Term, Union};
 use crate::work::Work;
 use crate::work::unmetered;
 use crate::workspace::read::Defined;
@@ -778,4 +778,58 @@ fn reads_nodes_alike_indexed_or_not_across_many_rows() {
         };
         assert_eq!(read(&indexed), read(&plain), "node {node}");
     }
+}
+
+#[test]
+fn cuts_union_columns_by_each_term_s_own_sort() {
+    let mut facts = Facts::new();
+    let union = Union::of(&[Sort::Word, Sort::Dependency, Sort::Group]).expect("a union");
+    facts
+        .builder
+        .declare(
+            "test.seen",
+            &[Sort::Workspace, Sort::Union(union)],
+            None,
+            &[],
+        )
+        .expect("declared");
+    let c = facts.package("c");
+    let b = facts.package("b");
+    facts.on(b, &[c]);
+    let a = facts.package("a");
+    facts.on(a, &[b]);
+    let main = facts.group("main", &[a], &[]);
+    facts.member("app", &[main]);
+    for term in [
+        Stated::Word("note"),
+        Stated::Node(a),
+        Stated::Node(b),
+        Stated::Node(c),
+        Stated::Node(main),
+    ] {
+        facts.state("test.seen", &[term]);
+    }
+    let cut = cut_out(&facts.finish(), &["b"]);
+    let doc = &cut.document;
+    let named = |predicate: &str, node: u32| {
+        let relation = doc.define(doc.predicate(predicate).expect("built-in"));
+        let fact = rows(doc, relation)
+            .into_iter()
+            .find(|fact| fact[0] == node)
+            .expect("named");
+        doc.words().get(fact[1]).to_string()
+    };
+    let seen: Vec<String> = facts_of(doc, "test.seen")
+        .into_iter()
+        .map(|fact| match Sort::Union(union).split(fact[1]) {
+            (Sort::Word, word) => format!("word {}", doc.words().get(word)),
+            (Sort::Dependency, node) => format!("dependency {}", named("package", node)),
+            (Sort::Group, group) => {
+                format!("group {}", named("name", doc.dependencies() + group))
+            }
+            (sort, _) => panic!("{sort:?}"),
+        })
+        .collect();
+    assert_eq!(seen, ["dependency a", "group main", "word note"]);
+    assert_eq!((cut.dropped, cut.ambiguous), (2, 0));
 }

@@ -3,6 +3,7 @@
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 mod copied;
+pub mod facts;
 mod held;
 pub mod loaded;
 pub mod lockfile;
@@ -28,10 +29,11 @@ use crate::pool::Queued;
 mod store;
 
 use micrograph::{
-    Chunk, Cursor, Done, Engine, Fail, HeapBytes, HostMarks, LIMITS, Ledger, Limits, Meter, Node,
-    Numbering, OverlayValues, Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records,
-    Refusal, Registry, Rule, RunOptions, Spec, SubjectSet, Table, Universe, Unknown, UnknownParts,
-    ValuesBuilder, compile, core_problems, js_number, read_optional_number, shared_bytes,
+    Budget, Chunk, Cursor, Done, Drawn, Engine, Fail, HeapBytes, HostMarks, LIMITS, Ledger, Limits,
+    Memory, Meter, Node, Numbering, OverlayValues, Overlays, ParamValue, Plan, Problem,
+    RUN_CHUNK_BYTES, Records, Refusal, Registry, Rule, RunOptions, Spec, SubjectSet, Table,
+    Universe, Unknown, UnknownParts, ValuesBuilder, compile, core_problems, js_number,
+    read_optional_number, shared_bytes,
 };
 
 // V8's String::kMaxLength on 64-bit hosts, in UTF-16 code units; a string has
@@ -53,6 +55,75 @@ pub fn version() -> &'static str {
 #[napi]
 pub fn query_rules() -> Vec<&'static str> {
     Rule::ALL.iter().map(|rule| rule.name()).collect()
+}
+
+/// What the whole engine draws against its memory limit, every engine's,
+/// store's and import's in every JS thread together, and how often it
+/// refused to draw more.
+#[napi(object, object_from_js = false)]
+pub struct NativeEngineMemory {
+    pub limit: f64,
+    pub used: f64,
+    pub refused: f64,
+}
+
+/// The most bytes the engine draws at once: what stores, documents and
+/// engines hold, and every run's, kept cache entry's, build step's and
+/// import's. Takes effect at the next draw.
+#[napi]
+pub fn set_engine_memory_limit(bytes: f64) -> napi::Result<()> {
+    if bytes.is_nan() || bytes < 0.0 {
+        return Err(thrown(Fail::Type(format!(
+            "An engine memory limit is a number of bytes, not {bytes}"
+        ))));
+    }
+    Memory::engine().set_limit(bytes);
+    Ok(())
+}
+
+#[napi]
+pub fn engine_memory() -> NativeEngineMemory {
+    let drawing = Memory::engine().drawing();
+    NativeEngineMemory {
+        limit: drawing.limit,
+        used: drawing.used as f64,
+        refused: drawing.refused as f64,
+    }
+}
+
+fn budget_thrown(budget: &str, limit: f64) -> Error {
+    Error::new(
+        Status::GenericFailure,
+        format!("budget:{budget}\n{}", js_number(limit)),
+    )
+}
+
+// Short of the engine's memory, as a build step is; any other failure as it is.
+pub(crate) fn drawing(fail: Fail) -> Error {
+    match fail {
+        Fail::Budget {
+            budget: Budget::Memory,
+            ..
+        } => budget_thrown("engineMemory", Memory::engine().limit()),
+        fail => thrown(fail),
+    }
+}
+
+pub(crate) const BUILD_STEP: &str = "A build step";
+
+/// `bytes` a build step or import draws from the engine.
+pub(crate) fn draw(bytes: usize) -> napi::Result<Drawn> {
+    Memory::engine().draw(BUILD_STEP, bytes).map_err(drawing)
+}
+
+pub(crate) fn draw_more(drawn: &mut Drawn, more: usize) -> napi::Result<()> {
+    drawn.grow(BUILD_STEP, more).map_err(drawing)
+}
+
+pub(crate) fn drawn_values(values: OverlayValues) -> napi::Result<Arc<OverlayValues>> {
+    let values = Arc::new(values);
+    values.draw(Memory::engine(), BUILD_STEP).map_err(drawing)?;
+    Ok(values)
 }
 
 // The wrapper reads only Status::GenericFailure errors, by the kind on their first
@@ -99,10 +170,7 @@ pub(crate) fn overlay_refused(refusal: Refusal) -> Error {
                 serde_json::json!([error.overlay, error.detail])
             ),
         ),
-        Refusal::Budget { budget, limit } => Error::new(
-            Status::GenericFailure,
-            format!("budget:{}\n{}", budget.name(), js_number(limit)),
-        ),
+        Refusal::Budget { budget, limit } => budget_thrown(budget.name(), limit),
         Refusal::Fail(fail) => thrown(fail),
     }
 }
@@ -320,7 +388,6 @@ pub struct NativeEngine {
     spec: Arc<Spec>,
     positions: Mutex<Positions>,
     overlays: Arc<Mutex<Overlays>>,
-    default_memory_limit: f64,
     default_cache_limit: f64,
     ledger: Arc<Ledger>,
     records_bytes: f64,
@@ -331,7 +398,7 @@ pub struct NativeEngine {
 // An engine and what its runs answered, all dropped once it closes: by
 // `close`, or, where a run holds it, as that run ends.
 pub(crate) struct Slot {
-    engine: Mutex<Option<Engine>>,
+    engine: Mutex<Option<Arc<Engine>>>,
     closed: AtomicBool,
     answers: Mutex<Vec<Weak<dyn Release>>>,
 }
@@ -437,7 +504,9 @@ impl NativeEngine {
         unresolved_overlays: Vec<String>,
         unresolved_kinds: HashMap<String, String>,
     ) -> napi::Result<Self> {
+        let parsing = draw(document.as_ref().len())?;
         let records = Arc::new(Records::parse(&spec, document).map_err(thrown)?);
+        drop(parsing);
         let mut counts = vec![0; spec.kinds.len()];
         for at in 0..records.size as i32 {
             counts[records.kind_of(at) as usize] += 1;
@@ -482,7 +551,10 @@ impl NativeEngine {
         let registry: Option<&dyn Fn(&str) -> bool> = has_overlays.then_some(&registered);
         let marks = HostMarks::new(unresolved_overlays, registry).map_err(thrown)?;
         let records_bytes = shared_bytes(&records) as f64;
-        let engine = Engine::new(spec.clone(), records, marks).map_err(thrown)?;
+        if let Positions::Numbered(numbering) = &positions {
+            store::drawn(numbering)?;
+        }
+        let engine = Engine::new(spec.clone(), records, marks).map_err(drawing)?;
         let numbering = match &positions {
             Positions::Numbered(numbering) => shared_bytes(numbering),
             Positions::Read(counts) => counts.heap_bytes(),
@@ -496,7 +568,6 @@ impl NativeEngine {
             spec,
             positions: Mutex::new(positions),
             overlays: Arc::new(Mutex::new(overlays)),
-            default_memory_limit: engine.default_memory_limit(),
             default_cache_limit: engine.ledger().limit(),
             ledger: engine.ledger().clone(),
             records_bytes,
@@ -517,11 +588,6 @@ impl NativeEngine {
         self.engine.close();
         *locked(&self.overlays) = Overlays::default();
         *locked(&self.positions) = Positions::Read(Vec::new());
-    }
-
-    #[napi]
-    pub fn default_memory_limit(&self) -> f64 {
-        self.default_memory_limit
     }
 
     #[napi]
@@ -698,28 +764,29 @@ pub struct OverlayValuesTask {
 }
 
 impl Task for OverlayValuesTask {
-    type Output = OverlayValues;
+    type Output = Arc<OverlayValues>;
     type JsValue = ();
 
-    fn compute(&mut self) -> napi::Result<OverlayValues> {
+    fn compute(&mut self) -> napi::Result<Arc<OverlayValues>> {
         let (starts, paths, texts) = self
             .listed
             .take()
             .ok_or_else(|| thrown(Fail::Error("The overlay's values were read twice".into())))?;
-        ValuesBuilder::listed(&starts, &paths, &texts).ok_or_else(|| {
+        let values = ValuesBuilder::listed(&starts, &paths, &texts).ok_or_else(|| {
             invalid(format!(
                 "The values of {} do not start where their paths do",
                 self.name
             ))
-        })
+        })?;
+        drawn_values(values)
     }
 
     // On the JS thread, as `close` is, so a closed engine takes no values.
-    fn resolve(&mut self, _: Env, values: OverlayValues) -> napi::Result<()> {
+    fn resolve(&mut self, _: Env, values: Arc<OverlayValues>) -> napi::Result<()> {
         self.engine.open()?;
         locked(&self.overlays)
             .values
-            .insert(std::mem::take(&mut self.name), Arc::new(values));
+            .insert(std::mem::take(&mut self.name), values);
         Ok(())
     }
 }
@@ -886,7 +953,7 @@ pub(crate) fn failed(what: &str, cause: Box<dyn Any + Send>) -> Error {
 }
 
 // Caches a panic left half built must not answer a later call.
-fn guarded<T>(slot: &Slot, call: impl FnOnce(&mut Engine) -> Done<T>) -> napi::Result<T> {
+fn guarded<T>(slot: &Slot, call: impl FnOnce(&Engine) -> Done<T>) -> napi::Result<T> {
     let answer = run_held(slot, call);
     // After unlocking: a close that found the engine locked set the flag first.
     if slot.closed() {
@@ -895,7 +962,7 @@ fn guarded<T>(slot: &Slot, call: impl FnOnce(&mut Engine) -> Done<T>) -> napi::R
     answer
 }
 
-fn run_held<T>(slot: &Slot, call: impl FnOnce(&mut Engine) -> Done<T>) -> napi::Result<T> {
+fn run_held<T>(slot: &Slot, call: impl FnOnce(&Engine) -> Done<T>) -> napi::Result<T> {
     let mut held = locked(&slot.engine);
     let Some(engine) = held.as_mut().filter(|_| !slot.closed()) else {
         return Err(closed("engine"));
@@ -952,9 +1019,7 @@ impl Task for StartTask {
                 meter: Meter {
                     budget: options.budget.unwrap_or(f64::INFINITY),
                     time_limit_ms: options.time_limit_ms.unwrap_or(f64::INFINITY),
-                    memory_limit: options
-                        .memory_limit
-                        .unwrap_or(engine.default_memory_limit()),
+                    memory_limit: options.memory_limit.unwrap_or(f64::INFINITY),
                     asked,
                 },
             };
@@ -1061,10 +1126,7 @@ impl Task for ListTask {
             let meter = Meter {
                 budget: self.options.budget,
                 time_limit_ms: self.options.time_limit_ms.unwrap_or(f64::INFINITY),
-                memory_limit: self
-                    .options
-                    .memory_limit
-                    .unwrap_or(engine.default_memory_limit()),
+                memory_limit: self.options.memory_limit.unwrap_or(f64::INFINITY),
                 asked: self.asked,
             };
             match &self.listed {

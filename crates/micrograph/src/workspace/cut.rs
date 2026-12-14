@@ -374,7 +374,15 @@ fn shape_of(predicate: &Predicate) -> Shape {
 }
 
 fn is_node(sort: &Sort) -> bool {
-    matches!(sort, Sort::Dependency | Sort::Group | Sort::Node)
+    matches!(sort, Sort::Dependency | Sort::Group)
+}
+
+// A term in its own sort; a group by its node id.
+fn own<'s>(doc: &Document, sort: &'s Sort, number: u32) -> (&'s Sort, u32) {
+    match (sort, sort.split(number)) {
+        (Sort::Union(_), (Sort::Group, group)) => (&Sort::Group, doc.dependencies() + group),
+        (_, split) => split,
+    }
 }
 
 // A node of a fact as written again.
@@ -530,10 +538,10 @@ impl<'d> Rewrite<'_, 'd> {
             _ => None,
         };
         for (column, sort) in predicate.columns.iter().enumerate() {
+            let (sort, node) = own(self.defined.doc, sort, tuple[column]);
             if !is_node(sort) {
                 continue;
             }
-            let node = tuple[column];
             let resolved = if !in_context {
                 self.outside(node)
             } else if let (Sort::Group, Some(member), Some(group)) = (sort, member, group_at) {
@@ -605,8 +613,8 @@ impl<'d> Rewrite<'_, 'd> {
                         }
                     };
                     for (column, sort) in declared.columns.iter().enumerate() {
-                        if matches!(sort, Sort::Word) {
-                            terms.word(&mut builder, doc, tuple[column])?;
+                        if let (Sort::Word, word) = own(doc, sort, tuple[column]) {
+                            terms.word(&mut builder, doc, word)?;
                         }
                     }
                     for node in nodes {
@@ -640,10 +648,12 @@ impl<'d> Rewrite<'_, 'd> {
                     let stated: Vec<Term> = tuple
                         .iter()
                         .zip(declared.columns.iter())
-                        .map(|(&term, sort)| match sort {
-                            Sort::Word => Term::Word(terms.words[term as usize].expect("made")),
-                            Sort::Workspace => Term::Workspace(term),
-                            Sort::Value(_) => Term::Stored(doc, term),
+                        .map(|(&term, sort)| match own(doc, sort, term) {
+                            (Sort::Word, word) => {
+                                Term::Word(terms.words[word as usize].expect("made"))
+                            }
+                            (Sort::Workspace, workspace) => Term::Workspace(workspace),
+                            (Sort::Value(_), _) => Term::Stored(doc, term),
                             _ => Term::Node(terms.node(nodes.next().expect("one per node column"))),
                         })
                         .collect();
@@ -704,12 +714,12 @@ impl<'d> Rewrite<'_, 'd> {
                 work.one()?;
                 let mut tuple = Vec::with_capacity(declared.columns.len());
                 for (term, sort) in stated.tuple(at).zip(declared.columns.iter()) {
-                    tuple.push(match sort {
-                        Sort::Word => Term::Word(terms.word(builder, doc, term)?),
-                        Sort::Value(_) => Term::Stored(doc, term),
-                        Sort::Workspace => return error("A defining fact names a workspace"),
-                        _ if self.removed[term as usize] => continue 'facts,
-                        _ => Term::Node(terms.old(builder, self.defined, term)?),
+                    tuple.push(match own(doc, sort, term) {
+                        (Sort::Word, word) => Term::Word(terms.word(builder, doc, word)?),
+                        (Sort::Value(_), _) => Term::Stored(doc, term),
+                        (Sort::Workspace, _) => return error("A defining fact names a workspace"),
+                        (_, node) if self.removed[node as usize] => continue 'facts,
+                        (_, node) => Term::Node(terms.old(builder, self.defined, node)?),
                     });
                 }
                 builder.define(predicates[predicate], &tuple)?;

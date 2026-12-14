@@ -15,7 +15,7 @@ import { canonicalJson, compareCodeUnits } from '../../src/util/canonical-json.j
 import { GRAPH_MAX_DEPTH } from '../../src/util/i-json.js'
 import { compactDocument, documentLines, field } from './test-corpus.js'
 import { below, random } from './test-scenarios.js'
-import { example, exampleDoc } from './test-domain.js'
+import { exampleDoc } from './test-domain.js'
 import { GENERATED_REGISTRY, exportedText, withValues } from './test-generated-values.js'
 import { lockfileDocument } from './test-corpus-documents.js'
 import { RecordList, laidOut } from './test-record-list.js'
@@ -29,6 +29,7 @@ import { extensionCases, extensionLine } from './test-corpus-extension.js'
 import { MicroSBOMRecordError } from '../../src/store/store.js'
 import { GraphTextError } from '../../src/graph/graph-errors.js'
 import { graphCoreProblems } from '../../src/graph/graph-validate.js'
+import { RECORD_EXAMPLE, RECORD_EXAMPLE_AFFECTS, RECORD_EXAMPLE_MACROGRAPH } from './test-record-example.js'
 
 import type { CorpusFrom, CorpusRegistryName } from './test-corpus.js'
 import type { GraphArity, GraphRecordBlock } from '../../src/graph/graph-spec.js'
@@ -149,7 +150,7 @@ function writtenDocument(
 
 // RS §10's node records as a record list, and its scoped records as written.
 function exampleParts(): { graph: unknown[]; scoped: string[] } {
-  const doc: unknown = JSON.parse(example('micro-sbom.md'))
+  const doc: unknown = JSON.parse(RECORD_EXAMPLE)
   const scoped = field(doc, MICRO_SBOM_SPEC.overlays.key)
   return { graph: exampleDoc(), scoped: Array.isArray(scoped) ? scoped.map(record => canonicalJson(record)) : [] }
 }
@@ -347,38 +348,10 @@ function exampleInput(): { nodes: BuilderNode[]; values: BuilderValue[] } {
   return { nodes, values }
 }
 
-function readmeCase(): WriteCase {
-  const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8')
-  const shown = matched(/writes:\n\n```json\n(.*?)\n```/s, readme)
-  const value: unknown = JSON.parse(shown)
-  if (JSON.stringify(value, null, 2) !== shown) {
-    throw new Error("The README's example is not laid out with two-space indents")
-  }
-  const expected = JSON.stringify(value)
-  const nodes: BuilderNode[] = [
-    { type: 'package', id: 'lodash@4.17.21' },
-    { type: 'dependency', package: 0 },
-    { type: 'dependencyGroup', name: 'main', direct: [1] },
-    { type: 'member', key: '.', dependencyGroups: [2] },
-    { type: 'workspace', root: 3, members: [3] },
-    { type: 'producer', tool: 'example', workspaces: [4] },
-  ]
-  return {
-    name: 'readme',
-    from: 'docs',
-    registry: 'micro-sbom',
-    nodes,
-    values: [{ overlay: 'definedAt', subject: [5, 4, 3], value: { file: 'package.json' } }],
-    expected,
-  }
-}
-
 // RS §8's example: §10 with two advisories of a shared type, failureaccess 1.0.1 and 1.0.2 sharing the first.
 function sharedTypeCase(): WriteCase {
   const { nodes, values } = exampleInput()
-  const section = readFileSync(new URL('../../docs/micro-sbom.md', import.meta.url), 'utf8')
-  const block = matched(/adds two declarations.*?```json\n(.*?)```/s, section)
-  const lines = block
+  const lines = RECORD_EXAMPLE_AFFECTS
     .trim()
     .split('\n')
     .map(line => canonicalJson(JSON.parse(line.trim().replace(/,$/, ''))))
@@ -441,8 +414,7 @@ function advisoriesCase(): WriteCase {
 function writeCases(): WriteCase[] {
   const { nodes, values } = exampleInput()
   return [
-    readmeCase(),
-    { name: 'spec-example', from: 'docs', registry: 'micro-sbom', nodes, values, expected: compactDocument(example('micro-sbom.md')) },
+    { name: 'spec-example', from: 'docs', registry: 'micro-sbom', nodes, values, expected: compactDocument(RECORD_EXAMPLE) },
     sharedTypeCase(),
     ...formCases(),
     advisoriesCase(),
@@ -1348,11 +1320,7 @@ function producersSwapped(doc: Doc): Doc {
   return { ...doc, [producers.blockKey]: [second, first], [overlays.key]: swapped.map(record => graphKeyedRecord(overlays, record)) }
 }
 
-function examplesMacrograph(): string {
-  const section = readFileSync(new URL('../../docs/micro-sbom.md', import.meta.url), 'utf8')
-  const block = matched(/The same document as a macrograph.*?```json\n(.*?)```/s, section)
-  return block
-}
+
 
 const EXAMPLES = ['single-project', 'workspace-modules', 'dependency-groups', 'replacement', 'cycle', 'shared-type', 'composition']
 
@@ -1370,7 +1338,7 @@ async function roundTrips(): Promise<{ cases: RoundTrip[]; files: Generated[] }>
     }
     cases.push({ name, from, registry, micrograph: name, macrograph: typeof macrograph === 'string' ? name : macrograph.of })
   }
-  await add('spec-example', 'docs', 'micro-sbom', documentLines(JSON.parse(example('micro-sbom.md'))), examplesMacrograph())
+  await add('spec-example', 'docs', 'micro-sbom', documentLines(JSON.parse(RECORD_EXAMPLE)), RECORD_EXAMPLE_MACROGRAPH)
   for (const name of EXAMPLES) {
     const read = (file: string) => readFileSync(new URL(`../../examples/${name}/${file}`, import.meta.url), 'utf8')
     await add(`example-${name}`, 'snapshot', name === 'shared-type' || name === 'dependency-groups' ? 'example' : 'micro-sbom', read('micrograph.json'), read('macrograph.json'))
@@ -1408,7 +1376,7 @@ async function roundTrips(): Promise<{ cases: RoundTrip[]; files: Generated[] }>
 }
 
 async function locationTexts(): Promise<MicroSBOMOverlays<string, MicroSBOMOverlayValues>> {
-  const doc = compactDocument(example('micro-sbom.md'))
+  const doc = compactDocument(RECORD_EXAMPLE)
   const parts = await Promise.all(
     [
       ['1.0', '31.0.0-jre'],

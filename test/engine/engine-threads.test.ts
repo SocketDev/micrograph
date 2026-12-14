@@ -15,14 +15,14 @@ import type { GraphQueryResult } from '../../src/query/graph-query.js'
 
 const PACKAGE = fileURLToPath(new URL('../../package.json', import.meta.url))
 const INITIAL = NATIVE.engineThreads().threads
-// 2^100 paths to the deepest dependency: listing them fails `memory` past the default limit, after a fixed amount of
-// work.
+// 2^100 paths to the deepest dependency: listing them fails `memory` past `SLOW_MEMORY`, after a fixed amount of work.
 const TEXT = documentText(documentOf(MICRO_SBOM_SPEC, dependencyLayers(100)))
 const DEEPEST = Q.named('package', 'id', 'x@1').listers('subject', 'dependency')
 const SLOW = Q.paths('group', Q.nodes('dependencyGroup'), DEEPEST).shortest(100_000)
+const SLOW_MEMORY = 64e6
 
 function slow(engine = new GraphQueryEngine(MICRO_SBOM_SPEC, TEXT)): Promise<GraphQueryResult> {
-  return engine.run(engine.compile(SLOW), { budget: Infinity })
+  return engine.run(engine.compile(SLOW), { budget: Infinity, memoryLimit: SLOW_MEMORY })
 }
 
 function turn(): Promise<void> {
@@ -59,7 +59,7 @@ const IN_WORKER = \`
 const { parentPort, workerData } = require('node:worker_threads')
 const native = require(workerData.path)
 const engine = new native.NativeEngine(new native.NativeSpec(workerData.spec), new TextEncoder().encode(workerData.document), false, [], {})
-engine.start(workerData.query, [], '{}').then(cursor => cursor.next())
+engine.start(workerData.query, [], '{"memoryLimit":${SLOW_MEMORY}}').then(cursor => cursor.next())
 // Text that takes a while to read, so the worker ends while threads read its bytes and more calls wait.
 const text = new TextEncoder().encode('[' + '0,'.repeat(1e7) + '0]')
 const spec = new native.NativeSpec(workerData.spec)
@@ -69,7 +69,7 @@ parentPort.postMessage('started')
 ;(async () => {
   native.setEngineThreads(2)
   const engine = new native.NativeEngine(new native.NativeSpec(spec), new TextEncoder().encode(document), false, [], {})
-  const chunk = await (await engine.start(query, [], '{}')).next()
+  const chunk = await (await engine.start(query, [], '{"memoryLimit":${SLOW_MEMORY}}')).next()
   console.log(JSON.parse(chunk.json).error.kind)
   engine.close()
   const worker = new Worker(IN_WORKER, { eval: true, workerData: { path, spec, document, query } })

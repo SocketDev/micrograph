@@ -110,10 +110,10 @@ describe('runs within limits', () => {
     }
   })
 
-  it('expose the default memory limit, which an explicit one overrides', async () => {
+  it('hold no memory limit of their own unless the host sets one', async () => {
     const engine = queryEngine(ATLAS, randomAtlas(5))
-    expect(engine.defaultMemoryLimit).toBe(64e6)
     const set = (await valueOf(engine, Q.subjects('leg'), 'subjects')).value.set
+    expect(await set.paths()).toMatchObject({ ok: true })
     expect(await set.paths({ memoryLimit: 0 })).toMatchObject({ ok: false, error: { kind: 'memory' } })
   })
 

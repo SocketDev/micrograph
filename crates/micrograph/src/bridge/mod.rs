@@ -2,10 +2,12 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap as HashMap;
+use serde_json::Value as Json;
 
 use crate::facts::{BNode, Builder, Document, NodeId, Place, PredicateId, Sort, TypeId};
 use crate::graph::records::Records;
 use crate::overlay::error::Read;
+use crate::overlay::types::ValueType;
 use crate::spec::Spec;
 use crate::store::{Numbering, Store};
 use crate::util::stack::deeper;
@@ -90,22 +92,39 @@ pub fn bridge_store(
     bridge(store.spec(), &records, overlays, work)
 }
 
-/// The fact model's predicate for built-in overlay `name`.
+const RENAMED: [(&str, &str); 2] = [("declarations", "declaredAt"), ("producer", "generatedBy")];
+
 fn built_in(name: &str) -> &str {
-    match name {
-        "declarations" => "declaredAt",
-        name => name,
+    RENAMED
+        .iter()
+        .find(|(overlay, _)| *overlay == name)
+        .map_or(name, |(_, predicate)| predicate)
+}
+
+// The old store holds numbers as binary64; a whole one is its exact integer.
+fn natural_of<W>(value: &Json) -> Done<Of<'_, W>> {
+    const NATURALS: f64 = 340_282_366_920_938_463_463_374_607_431_768_211_456.0;
+    let Json::Number(number) = value else {
+        return Ok(Of::Value(value));
+    };
+    if let Some(natural) = number.as_u64() {
+        return Ok(Of::Natural(u128::from(natural)));
+    }
+    match number.as_f64() {
+        Some(whole) if whole >= 0.0 && whole.fract() == 0.0 && whole < NATURALS => {
+            Ok(Of::Natural(whole as u128))
+        }
+        Some(whole) if whole >= NATURALS => error(format!("No natural holds {value}")),
+        _ => Ok(Of::Value(value)),
     }
 }
 
-/// Where `state` put the store's records, as the sink numbered them.
 pub(crate) struct Staged {
     pub workspaces: HashMap<(i32, i32), (u32, u32)>,
     pub nodes: Vec<Option<BNode>>,
     pub dependencies: u32,
 }
 
-/// What `bridge` builds, stated into `sink`.
 pub(crate) fn state<S: Sink>(
     spec: &Spec,
     records: &Records,
@@ -176,8 +195,41 @@ struct Flags {
     incomplete: usize,
 }
 
+const MAPPED: [(&str, &[&str]); 7] = [
+    ("producer", &["tool", "source", "run", "workspaces"]),
+    ("workspace", &["root", "members", "unreached"]),
+    ("member", &["key", "package", "dependencyGroups"]),
+    (
+        "dependencyGroup",
+        &["name", "unresolved", "incomplete", "direct", "replacements"],
+    ),
+    (
+        "dependency",
+        &["unresolved", "incomplete", "subject", "dependsOn"],
+    ),
+    ("replacement", &["from", "to"]),
+    ("package", &["id"]),
+];
+
 impl Kinds {
     fn of(spec: &Spec) -> Done<Kinds> {
+        for kind in &spec.kinds {
+            let Some((_, mapped)) = MAPPED.iter().find(|(name, _)| *name == kind.name) else {
+                return error(format!(
+                    "The fact model has no place for kind {}",
+                    kind.name
+                ));
+            };
+            let members = kind.strings.iter().map(|field| &field.name);
+            for member in members.chain(&kind.flag_names).chain(&kind.roles) {
+                if !mapped.contains(&member.as_str()) {
+                    return error(format!(
+                        "The fact model has no place for {}'s {member}",
+                        kind.name
+                    ));
+                }
+            }
+        }
         let kind = |name: &str| match spec.kind_named(name) {
             Some(kind) => Ok(kind),
             None => error(format!("The spec has no kind {name}")),
@@ -378,6 +430,7 @@ impl<'a, S: Sink> Mapping<'a, S> {
         let mut bound = Vec::with_capacity(records.size);
         let mut dependencies = 0;
         for at in 0..records.size as i32 {
+            work.one()?;
             let kind = records.kind_of(at);
             let named = match kind {
                 _ if kind == kinds.package => Some(kinds.id),
@@ -599,6 +652,10 @@ impl<'a, S: Sink> Mapping<'a, S> {
             };
             let shape = Shape::of(&stated.subject).map_err(about)?;
             let predicate = self.predicate(stated, shape)?;
+            let natural = matches!(
+                self.sink.predicates()[predicate as usize].columns.last(),
+                Some(Sort::Value(value_type)) if matches!(value_type.named(), ValueType::Natural)
+            );
             let mut known = Vec::new();
             let mut placed: Option<Placed<'static, S::Word>> = None;
             overlaid.each_value(at, &mut |path, value| {
@@ -614,7 +671,10 @@ impl<'a, S: Sink> Mapping<'a, S> {
                         *placed.insert(self.place(shape, path).map_err(about)?)
                     }
                 };
-                terms[len] = Of::Value(value);
+                terms[len] = match natural {
+                    true => natural_of(value).map_err(about)?,
+                    false => Of::Value(value),
+                };
                 self.stated(graph, predicate, &terms[..=len])
             })?;
         }
@@ -623,6 +683,13 @@ impl<'a, S: Sink> Mapping<'a, S> {
 
     fn predicate(&mut self, stated: &Stated, shape: Shape) -> Done<PredicateId> {
         if let Some((value, uses)) = &stated.declared {
+            // The old format leaves these names free; the fact model's built-ins take them.
+            if RENAMED
+                .iter()
+                .any(|(_, predicate)| *predicate == stated.name)
+            {
+                return error(format!("{} is a built-in predicate's name", stated.name));
+            }
             let uses = self.declare_types(uses)?;
             return self
                 .sink

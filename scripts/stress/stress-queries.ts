@@ -210,6 +210,8 @@ export type StressBudgetCase = { readonly limit: GraphQueryBudget; readonly opti
 
 export const STRESS_TIGHT_DIVISOR = 4
 
+export const STRESS_MEMORY_LIMIT = 500e6
+
 // Below these, a limit a fraction of the need is too small to tell a prompt refusal from noise.
 const MIN_STEPS = 1000
 const MIN_HELD = 64 * 1024

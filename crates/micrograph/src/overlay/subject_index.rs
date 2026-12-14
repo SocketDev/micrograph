@@ -3,7 +3,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
-use crate::cache::{Cache, Nested, Shared};
+use crate::cache::{Cache, Nested, Shared, Victims};
 use crate::overlay::subject_graph::Graph;
 use crate::spec::{Level, PathTrie, Spec, UnionPart, Walk};
 use crate::util::bytes::arc_slice_bytes;
@@ -142,7 +142,7 @@ impl SubjectIndex {
         Ok((scratch, turn))
     }
 
-    pub fn evict(&self, victims: &HashSet<u64>) {
+    pub fn evict(&self, victims: &Victims) {
         self.lists.evict_nested(victims, |memo| memo.evict(victims));
         self.walks.evict_nested(victims, |memo| memo.evict(victims));
         self.unions.evict(victims);

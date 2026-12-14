@@ -12,6 +12,8 @@ import type { AddressInfo } from 'node:net'
 import type { Charge } from '../demos/demo.ts'
 import type { Direction, Galaxy, Limits } from './galaxy.ts'
 
+const MEMORY_LIMIT = 64e6
+
 const HERE = new URL('./', import.meta.url)
 const TIME_LIMIT_MS = 30_000
 const STAR_FLOATS = 1 << 17
@@ -29,7 +31,7 @@ function overview(galaxy: Galaxy) {
       factions: galaxy.fleets.filter(fleet => fleet.port === port).map(fleet => fleet.faction),
     })),
     opening: galaxy.opening,
-    defaults: { budget: GRAPH_QUERY_BUDGET, memoryLimit: galaxy.queries.defaultMemoryLimit },
+    defaults: { budget: GRAPH_QUERY_BUDGET, memoryLimit: MEMORY_LIMIT },
     queries: QUERY_TEXTS,
   }
 }
@@ -76,7 +78,7 @@ function limitsOf(url: URL, galaxy: Galaxy): Limits {
   const memoryLimit = url.searchParams.get('memory')
   return {
     budget: budget === null ? GRAPH_QUERY_BUDGET : number(budget, 'budget'),
-    memoryLimit: memoryLimit === null ? galaxy.queries.defaultMemoryLimit : number(memoryLimit, 'memory'),
+    memoryLimit: memoryLimit === null ? MEMORY_LIMIT : number(memoryLimit, 'memory'),
     timeLimitMs: TIME_LIMIT_MS,
   }
 }

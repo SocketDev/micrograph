@@ -376,7 +376,7 @@ fn query_corpus_on_shared_engines_from_threads_at_once() {
                 let spec_name = text(&case["spec"]);
                 let spec = inputs.spec(spec_name);
                 let records = inputs.records(&spec, spec_name, text(&case["document"]));
-                let engine = Arc::new(Engine::new(spec, records, marks).expect("an engine"));
+                let engine = Engine::new(spec, records, marks).expect("an engine");
                 engines.insert(key, engine.clone());
                 engine
             }

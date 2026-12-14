@@ -31,7 +31,6 @@ export type NativeEngine = {
   overlaysIn(node: string): string[]
   compile(node: string, limits: string | null): { readonly sort: GraphQuerySort; readonly params: string[] }
   start(node: string, params: string[], options: string): Promise<NativeCursor>
-  defaultMemoryLimit(): number
   defaultCacheLimit(): number
   setCacheLimit(bytes: number): void
   // Drops its memory now, or as a run in flight ends; every later call throws.
@@ -44,6 +43,13 @@ export type NativeEngineThreads = {
   readonly threads: number
   readonly running: number
   readonly queued: number
+}
+
+// What the whole engine draws against its memory limit, and how often it refused to draw more.
+export type NativeEngineMemory = {
+  readonly limit: number
+  readonly used: number
+  readonly refused: number
 }
 
 export type NativeEngineBytes = {
@@ -219,6 +225,56 @@ export type NativeLockfileWriter = {
   // `addMember` on this thread.
   addMemberNow(member: NativeLockfileMemberInput): NativeLockfileMember
   commit(store: NativeStore, root: string): Promise<NativeLockfileWritten>
+}
+
+// A document of facts (§0): its text comes in pieces of about `size` bytes, then null.
+export type NativeFactDocument = {
+  text(size: number): NativeFactText
+  graphs(): number
+}
+
+export type NativeFactText = {
+  next(): Promise<Uint8Array | null>
+  close(): void
+}
+
+// Rows of 5: predicate, subject shape, two subject numbers, value count. Shapes: 0 the producer
+// or workspace, 1 a package or member, 2 a group, 3 a group's entry, 4 a member's entry, 5 `b`
+// terms from `a` in `terms`, each (tag, a, b): 0 word `a`, 1 the workspace, 2 group `a`, 3 member
+// `a`'s entry `b`, 4 group `a`'s entry `b`. Rows take their values in row order: JSON texts in
+// `texts` as UTF-8, value `i` ending at `ends[i]`.
+export type NativeFactWriter = {
+  // Each declared predicate's id, in the order of the declarations.
+  predicates(): number[]
+  producer(tool: string[], source: string[], run: string[]): number
+  state(
+    producer: number,
+    words: string[],
+    rows: Uint32Array,
+    terms: Uint32Array,
+    texts: Uint8Array,
+    ends: Uint32Array,
+  ): Promise<void>
+  // Entries are a word, or `~member`; pairs are (entry, entry), (member, word), (member, name word)
+  // and (group, entry); flags 1 unresolved, 2 incomplete. Gives each statement naming no term.
+  commit(
+    producer: number,
+    words: string[],
+    entries: Int32Array,
+    entryFlags: Uint32Array,
+    dependsOn: Uint32Array,
+    members: Uint32Array,
+    roots: Uint32Array,
+    memberPackages: Uint32Array,
+    groups: Uint32Array,
+    groupFlags: Uint32Array,
+    direct: Uint32Array,
+    rows: Uint32Array,
+    terms: Uint32Array,
+    texts: Uint8Array,
+    ends: Uint32Array,
+  ): Promise<string[]>
+  finish(): Promise<NativeFactDocument>
 }
 
 // The root member's package first, then walk order; or why the producer is not one.
@@ -425,12 +481,22 @@ export type GraphQueryNative = {
   // `InvalidArg` for a number that is not a whole number from 1.
   setEngineThreads(threads: number): void
   engineThreads(): NativeEngineThreads
+  // The most bytes the whole process's engine draws at once: what its stores, documents and
+  // engines hold, and every run, kept cache entry, build step and import; no limit unless set.
+  // A run short of it fails `memory`; a build step, import or engine, `budget:engineMemory`.
+  // Throws `type:` for a negative number or NaN.
+  setEngineMemoryLimit(bytes: number): void
+  engineMemory(): NativeEngineMemory
   // `graphCoreProblems` on a document's JSON text, read off the main thread. Throws `text:` for
   // text that is no JSON, has an I-JSON break or nests past `GRAPH_MAX_DEPTH`.
   coreProblemsOf(spec: NativeSpec, document: Uint8Array): Promise<NativeProblem[]>
   // A document's node records as read, each target its position; refuses the first record a
   // reader refuses.
   recordsOf(spec: NativeSpec, document: Uint8Array): Promise<NativeDocumentRecords>
+  // Declarations as `[name, { context, value? | values, written? }]` and `[name, { value }]` pairs' JSON text.
+  NativeFactWriter: new (declarations: string) => NativeFactWriter
+  readFactDocument(bytes: Uint8Array): Promise<NativeFactDocument>
+  composeFactDocuments(documents: NativeFactDocument[]): Promise<NativeFactDocument>
   NativeLockfileWorkspace: new (flags: number) => NativeLockfileWorkspace
   // Flag bits in the order `flags` lists the spec's lockfileForm flags.
   NativeLockfileWriter: new (store: NativeStore, flags: string[]) => NativeLockfileWriter
