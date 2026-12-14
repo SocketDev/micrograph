@@ -793,10 +793,19 @@ fn sort_rows<const W: usize>(rows: &mut [[u32; W]]) {
     }
 }
 
-/// `text` with each integer of `v`, `f` and `g` that 64 bits do not hold
-/// written as a string after `EXACT`, so it reads exactly. Never fails:
-/// malformed text is left for the parser to refuse.
 fn mark_exact(text: &str) -> Cow<'_, str> {
+    marked(text, |section| matches!(section, "v" | "f" | "g"))
+}
+
+/// `mark_exact` for a value's own text.
+pub(crate) fn mark_exact_value(text: &str) -> Cow<'_, str> {
+    marked(text, |_| true)
+}
+
+/// `text` with each integer 64 bits do not hold, in a top-level member
+/// `section_marks` takes, written as a string after `EXACT`, so it reads
+/// exactly. Never fails: malformed text is left for the parser to refuse.
+fn marked(text: &str, section_marks: impl Fn(&str) -> bool) -> Cow<'_, str> {
     let bytes = text.as_bytes();
     let mut marked: Option<String> = None;
     let (mut copied, mut at, mut depth) = (0, 0, 0usize);
@@ -841,7 +850,7 @@ fn mark_exact(text: &str) -> Cow<'_, str> {
                 let held = literal.contains(['.', 'e', 'E'])
                     || literal.parse::<i64>().is_ok()
                     || literal.parse::<u64>().is_ok();
-                if !held && matches!(&text[section.clone()], "v" | "f" | "g") {
+                if !held && section_marks(&text[section.clone()]) {
                     let out = marked.get_or_insert_with(|| String::with_capacity(text.len()));
                     out.push_str(&text[copied..start]);
                     out.push('"');

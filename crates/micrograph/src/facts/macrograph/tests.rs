@@ -7,6 +7,7 @@ use crate::facts::predicates::{
     MEMBER, MEMBER_PACKAGE, MODULE, NAME, PACKAGE, REPLACED, ROOT, SOURCE, TOOL, UNREACHED,
     UNRESOLVED, WRITTEN_AT,
 };
+use crate::facts::value::{EXACT, Values};
 use crate::facts::{BNode, Builder, Document, Sort, Term, Union};
 use crate::testing::Random;
 use crate::work::{Done, unmetered};
@@ -407,6 +408,30 @@ fn a_union_term_names_the_workspace_its_position_lists() {
     let again = round_trips(&read(text).unwrap());
     assert!(again.contains("\"at\": [{ \"workspace\": 0 }]"), "{again}");
     assert_eq!(again.matches("\"members\"").count(), 1, "{again}");
+}
+
+#[test]
+fn integers_past_64_bits_read_exactly() {
+    let mut builder = Builder::new(&mut unmetered());
+    let count = builder
+        .declare("test.count", &[], Some(&json!({"type": "natural"})), &[])
+        .unwrap();
+    let note = builder
+        .declare("test.note", &[], Some(&json!({"type": "json"})), &[])
+        .unwrap();
+    let mut held = Values::default();
+    let exact = |integer: &str| json!(format!("{EXACT}{integer}"));
+    let value = held.read_json(&json!({
+        "big": exact("123456789012345678901234567890"),
+        "low": [exact("-99999999999999999999")],
+    }));
+    let mut graph = builder.graph();
+    graph.state(count, &[Term::Natural(1 << 100)]).unwrap();
+    graph.state(note, &[Term::Held(&held, value)]).unwrap();
+    let text = round_trips(&builder.finish(&mut unmetered()).unwrap());
+    assert!(text.contains("1267650600228229401496703205376"), "{text}");
+    assert!(text.contains("123456789012345678901234567890"), "{text}");
+    assert!(text.contains("-99999999999999999999"), "{text}");
 }
 
 #[test]

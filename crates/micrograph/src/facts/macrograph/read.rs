@@ -3,9 +3,10 @@ use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::rc::Rc;
 
 use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde_json::value::RawValue;
 
 use crate::facts::build::Builder;
-use crate::facts::codec::declare;
+use crate::facts::codec::{declare, mark_exact_value};
 use crate::facts::macrograph::{DECLARATION_KEYS, MEMBERS, Nest, WORKSPACES, keys, sort_name};
 use crate::facts::model::{Document, PredicateId, Skipped, Sort, Union};
 use crate::util::i_json::{Breaks, Utf8, text_break, text_refused, whole};
@@ -771,8 +772,11 @@ impl<'de> DeserializeSeed<'de> for Term<'_> {
                 union: *union,
             })?,
             Sort::Value(_) => {
-                let value: serde_json::Value = serde::Deserialize::deserialize(json)?;
-                reader.builder.values_mut().json(&value)
+                let raw: Box<RawValue> = serde::Deserialize::deserialize(json)?;
+                let value: serde_json::Value =
+                    serde_json::from_str(&mark_exact_value(raw.get()))
+                        .map_err(|problem| reader.shape(&problem.to_string()))?;
+                reader.builder.values_mut().read_json(&value)
             }
         };
         Ok(number)
