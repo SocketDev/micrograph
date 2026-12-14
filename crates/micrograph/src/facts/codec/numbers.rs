@@ -1,23 +1,5 @@
 use crate::work::{Done, Ticket, error};
 
-/// Encoding choices as switches; `CHOSEN` is the form written.
-#[derive(Clone, Copy, Debug)]
-pub struct Encoding {
-    pub numerals: bool,
-    pub gaps: bool,
-    pub deltas: bool,
-    pub runs: bool,
-    pub pool: bool,
-}
-
-pub const CHOSEN: Encoding = Encoding {
-    numerals: true,
-    gaps: true,
-    deltas: true,
-    runs: true,
-    pool: true,
-};
-
 /// Every natural a column holds fits: `natural` values are integers below 1e21.
 pub type Nat = u128;
 
@@ -85,9 +67,8 @@ fn numeral_len(value: Nat) -> usize {
     split(value).0 as usize + 1
 }
 
-pub fn write_numbers(values: &[Nat], encoding: Encoding, out: &mut String) {
+pub fn write_numbers(values: &[Nat], out: &mut String) {
     let mut at = 0;
-    let mut first = true;
     while at < values.len() {
         let value = values[at];
         let mut end = at + 1;
@@ -95,56 +76,30 @@ pub fn write_numbers(values: &[Nat], encoding: Encoding, out: &mut String) {
             end += 1;
         }
         let run = end - at;
-        if encoding.numerals {
-            let one = numeral_len(value);
-            let repeated = one + 1 + numeral_len(run as Nat - 1);
-            if encoding.runs && run > 1 && repeated < run * one {
-                numeral(value, out);
-                out.push(REPEAT as char);
-                numeral(run as Nat - 1, out);
-            } else {
-                for _ in 0..run {
-                    numeral(value, out);
-                }
-            }
+        let one = numeral_len(value);
+        if run > 1 && one + 1 + numeral_len(run as Nat - 1) < run * one {
+            numeral(value, out);
+            out.push(REPEAT as char);
+            numeral(run as Nat - 1, out);
         } else {
-            let text = value.to_string();
-            let repeated = text.len() + 2 + (run - 1).to_string().len();
-            let spelled = run * (text.len() + 1) - 1;
-            let mut push = |text: &str| {
-                if !first {
-                    out.push(',');
-                }
-                first = false;
-                out.push_str(text);
-            };
-            if encoding.runs && run > 1 && repeated < spelled {
-                push(&text);
-                push(&format!("-{}", run - 1));
-            } else {
-                for _ in 0..run {
-                    push(&text);
-                }
+            for _ in 0..run {
+                numeral(value, out);
             }
         }
         at = end;
     }
 }
 
-pub fn numbers_json(values: &[Nat], encoding: Encoding, out: &mut String) {
-    out.push(if encoding.numerals { '"' } else { '[' });
-    write_numbers(values, encoding, out);
-    out.push(if encoding.numerals { '"' } else { ']' });
+pub fn numbers_json(values: &[Nat], out: &mut String) {
+    out.push('"');
+    write_numbers(values, out);
+    out.push('"');
 }
 
-pub fn read_numbers(
-    value: &serde_json::Value,
-    encoding: Encoding,
-    ticket: &mut Ticket,
-) -> Done<Vec<Nat>> {
+pub fn read_numbers(value: &serde_json::Value, ticket: &mut Ticket) -> Done<Vec<Nat>> {
     let mut out: Vec<Nat> = Vec::new();
     match value {
-        serde_json::Value::String(text) if encoding.numerals => {
+        serde_json::Value::String(text) => {
             let (base, more) = (FINAL.len() as Nat, MORE.len() as Nat);
             let (mut rest, mut count, mut offset, mut repeat) = (0 as Nat, 0u32, 0 as Nat, false);
             for byte in text.bytes() {
@@ -190,22 +145,6 @@ pub fn read_numbers(
                 return error("Numbers end inside a numeral");
             }
         }
-        serde_json::Value::Array(items) if !encoding.numerals => {
-            for item in items {
-                match (item.as_u64(), item.as_i64(), item.as_f64()) {
-                    (Some(number), _, _) => out.push(number as Nat),
-                    (None, Some(negative), _) if negative < 0 && !out.is_empty() => {
-                        run(&mut out, negative.unsigned_abs() as Nat, ticket)?;
-                    }
-                    (None, None, Some(large))
-                        if large.fract() == 0.0 && (0.0..1e21).contains(&large) =>
-                    {
-                        out.push(large as Nat)
-                    }
-                    _ => return error("Numbers hold a value that is no number"),
-                }
-            }
-        }
         _ => return error("Numbers are not in their form"),
     }
     Ok(out)
@@ -230,29 +169,15 @@ fn run(out: &mut Vec<Nat>, more: Nat, ticket: &mut Ticket) -> Done<()> {
     Ok(())
 }
 
-pub fn is_numbers(value: &serde_json::Value, encoding: Encoding) -> bool {
-    match value {
-        serde_json::Value::String(_) => encoding.numerals,
-        serde_json::Value::Array(items) => {
-            !encoding.numerals && items.iter().all(|item| item.is_number())
-        }
-        _ => false,
-    }
-}
-
-pub fn tuples_to_numbers(rows: &[Vec<Nat>], width: usize, encoding: Encoding) -> Vec<Nat> {
+pub fn tuples_to_numbers(rows: &[Vec<Nat>], width: usize) -> Vec<Nat> {
     let mut out = Vec::with_capacity(rows.len() * width);
     for column in 0..width {
         for (at, row) in rows.iter().enumerate() {
             let previous = at.checked_sub(1).map(|before| &rows[before]);
             let value = row[column];
             out.push(match previous {
-                Some(previous) if column == 0 && encoding.gaps => value - previous[0],
-                Some(previous)
-                    if column > 0 && encoding.deltas && previous[..column] == row[..column] =>
-                {
-                    value - previous[column]
-                }
+                Some(previous) if column == 0 => value - previous[0],
+                Some(previous) if previous[..column] == row[..column] => value - previous[column],
                 _ => value,
             });
         }
@@ -260,7 +185,7 @@ pub fn tuples_to_numbers(rows: &[Vec<Nat>], width: usize, encoding: Encoding) ->
     out
 }
 
-pub fn numbers_to_tuples(numbers: &[Nat], width: usize, encoding: Encoding) -> Done<Vec<Vec<Nat>>> {
+pub fn numbers_to_tuples(numbers: &[Nat], width: usize) -> Done<Vec<Vec<Nat>>> {
     if width == 0 {
         return Ok(if numbers.is_empty() {
             vec![Vec::new()]
@@ -277,14 +202,8 @@ pub fn numbers_to_tuples(numbers: &[Nat], width: usize, encoding: Encoding) -> D
         for column in 0..width {
             let written = numbers[column * count + at];
             let value = match at.checked_sub(1) {
-                Some(before) if column == 0 && encoding.gaps => {
-                    rows[before][0].checked_add(written)
-                }
-                Some(before)
-                    if column > 0
-                        && encoding.deltas
-                        && rows[before][..column] == rows[at][..column] =>
-                {
+                Some(before) if column == 0 => rows[before][0].checked_add(written),
+                Some(before) if rows[before][..column] == rows[at][..column] => {
                     rows[before][column].checked_add(written)
                 }
                 _ => Some(written),
@@ -302,24 +221,6 @@ pub fn numbers_to_tuples(numbers: &[Nat], width: usize, encoding: Encoding) -> D
 mod tests {
     use super::*;
     use crate::testing::Random;
-
-    const ALL: [Encoding; 3] = [
-        CHOSEN,
-        Encoding {
-            numerals: false,
-            gaps: false,
-            deltas: false,
-            runs: false,
-            pool: false,
-        },
-        Encoding {
-            numerals: false,
-            gaps: true,
-            deltas: true,
-            runs: true,
-            pool: false,
-        },
-    ];
 
     #[test]
     fn numerals_are_bijective_and_self_delimiting() {
@@ -340,7 +241,6 @@ mod tests {
         assert_eq!(
             read_numbers(
                 &serde_json::Value::String(text),
-                CHOSEN,
                 &mut crate::work::unmetered().ticket()
             )
             .unwrap(),
@@ -352,27 +252,23 @@ mod tests {
     }
 
     #[test]
-    fn numbers_round_trip_in_every_encoding() {
+    fn numbers_round_trip() {
         let mut random = Random(9);
-        for encoding in ALL {
-            for _ in 0..200 {
-                let width = 1 + random.index(3);
-                let mut rows: Vec<Vec<Nat>> = (0..random.index(20))
-                    .map(|_| (0..width).map(|_| random.below(5) as Nat).collect())
-                    .collect();
-                rows.sort();
-                rows.dedup();
-                let numbers = tuples_to_numbers(&rows, width, encoding);
-                let mut text = String::new();
-                numbers_json(&numbers, encoding, &mut text);
-                let json: serde_json::Value = serde_json::from_str(&text).unwrap();
-                assert!(is_numbers(&json, encoding));
-                let read =
-                    read_numbers(&json, encoding, &mut crate::work::unmetered().ticket()).unwrap();
-                assert_eq!(read, numbers);
-                if !rows.is_empty() {
-                    assert_eq!(numbers_to_tuples(&read, width, encoding).unwrap(), rows);
-                }
+        for _ in 0..600 {
+            let width = 1 + random.index(3);
+            let mut rows: Vec<Vec<Nat>> = (0..random.index(20))
+                .map(|_| (0..width).map(|_| random.below(5) as Nat).collect())
+                .collect();
+            rows.sort();
+            rows.dedup();
+            let numbers = tuples_to_numbers(&rows, width);
+            let mut text = String::new();
+            numbers_json(&numbers, &mut text);
+            let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let read = read_numbers(&json, &mut crate::work::unmetered().ticket()).unwrap();
+            assert_eq!(read, numbers);
+            if !rows.is_empty() {
+                assert_eq!(numbers_to_tuples(&read, width).unwrap(), rows);
             }
         }
     }
@@ -380,10 +276,10 @@ mod tests {
     #[test]
     fn runs_are_written_only_where_shorter() {
         let mut text = String::new();
-        write_numbers(&[3, 3], CHOSEN, &mut text);
+        write_numbers(&[3, 3], &mut text);
         assert_eq!(text, "33");
         text.clear();
-        write_numbers(&[3, 3, 3, 3], CHOSEN, &mut text);
+        write_numbers(&[3, 3, 3, 3], &mut text);
         assert_eq!(text, "3.3");
     }
 }

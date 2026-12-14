@@ -1,29 +1,18 @@
 use serde_json::json;
 
-use crate::facts::codec::{CHOSEN, Encoding, read_with, text_with};
 use crate::facts::predicates::{
     DEPENDS_ON, DIRECT, GROUP, MEMBER, MEMBER_PACKAGE, NAME, PACKAGE, ROOT, UNRESOLVED, WRITTEN_AT,
 };
 use crate::facts::{Builder, Document, Sort, Term};
 use crate::work::unmetered;
 
-const ENCODINGS: [Encoding; 3] = [
-    CHOSEN,
-    Encoding {
-        numerals: false,
-        gaps: false,
-        deltas: false,
-        runs: false,
-        pool: false,
-    },
-    Encoding {
-        numerals: true,
-        gaps: false,
-        deltas: true,
-        runs: false,
-        pool: true,
-    },
-];
+fn text_of(document: &Document) -> String {
+    super::write::text(document).unwrap()
+}
+
+fn read_back(text: &str) -> Document {
+    read_text(text).unwrap()
+}
 
 fn sample() -> Document {
     let mut builder = Builder::new(&mut unmetered());
@@ -211,33 +200,31 @@ fn shape(document: &Document) -> String {
 }
 
 #[test]
-fn documents_round_trip_in_every_encoding() {
+fn documents_round_trip() {
     let document = sample();
-    for encoding in ENCODINGS {
-        let text = text_with(&document, encoding).unwrap();
-        let read = read_with(text.as_bytes(), encoding, &mut unmetered()).unwrap();
-        assert_eq!(shape(&read), shape(&document), "{encoding:?}\n{text}");
-        assert_eq!(text_with(&read, encoding).unwrap(), text, "{encoding:?}");
-        assert!(read.skipped().is_empty());
-    }
+    let text = text_of(&document);
+    let read = read_back(&text);
+    assert_eq!(shape(&read), shape(&document), "{text}");
+    assert_eq!(text_of(&read), text);
+    assert!(read.skipped().is_empty());
 }
 
 #[test]
 fn readers_skip_what_they_do_not_know() {
     let document = sample();
-    let text = text_with(&document, CHOSEN).unwrap();
+    let text = text_of(&document);
     let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
     json["later"] = json!(1);
     json["f"]["later"] = json!("0");
     json["g"][0]["later"] = json!("0");
-    let read = read_with(json.to_string().as_bytes(), CHOSEN, &mut unmetered()).unwrap();
+    let read = read_back(&json.to_string());
     assert_eq!(shape(&read), shape(&document));
     assert_eq!(read.skipped().len(), 3);
 }
 
 #[test]
 fn the_spec_example_is_canonical() {
-    let text = text_with(&sample(), CHOSEN).unwrap();
+    let text = text_of(&sample());
     assert!(text.starts_with("{\"spec\":\"micro-sbom\",\"version\":1,\"w\":["));
 }
 
@@ -292,7 +279,7 @@ fn stated_in_order(reverse: bool, idle: bool) -> String {
             )
             .unwrap();
     }
-    text_with(&builder.finish(&mut unmetered()).unwrap(), CHOSEN).unwrap()
+    text_of(&builder.finish(&mut unmetered()).unwrap())
 }
 
 #[test]
@@ -301,18 +288,15 @@ fn bytes_depend_only_on_facts() {
     assert!(text.contains("\"test.a/\""), "{text}");
     assert_eq!(stated_in_order(true, false), text);
     assert_eq!(stated_in_order(false, true), text);
-    let read = read_with(text.as_bytes(), CHOSEN, &mut unmetered()).unwrap();
-    assert_eq!(text_with(&read, CHOSEN).unwrap(), text);
+    let read = read_back(&text);
+    assert_eq!(text_of(&read), text);
 }
 
 fn round_trips(document: &Document) -> String {
-    let mut text = String::new();
-    for encoding in ENCODINGS {
-        text = text_with(document, encoding).unwrap();
-        let read = read_with(text.as_bytes(), encoding, &mut unmetered()).unwrap();
-        assert_eq!(shape(&read), shape(document), "{encoding:?}\n{text}");
-        assert!(read.skipped().is_empty(), "{encoding:?}\n{text}");
-    }
+    let text = text_of(document);
+    let read = read_back(&text);
+    assert_eq!(shape(&read), shape(document), "{text}");
+    assert!(read.skipped().is_empty(), "{text}");
     text
 }
 
@@ -401,7 +385,7 @@ fn keys_count_the_declarations_a_reader_skips() {
             .unwrap();
     }
     let document = builder.finish(&mut unmetered()).unwrap();
-    let text = text_with(&document, CHOSEN).unwrap();
+    let text = text_of(&document);
     let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
     let declarations = json["e"].as_array_mut().unwrap();
     let first = declarations
@@ -410,7 +394,7 @@ fn keys_count_the_declarations_a_reader_skips() {
         .unwrap();
     let skipped = first["c"][0].as_str().unwrap().to_string();
     first["c"][0] = json!("later");
-    let read = read_with(json.to_string().as_bytes(), CHOSEN, &mut unmetered()).unwrap();
+    let read = read_back(&json.to_string());
     assert_eq!(read.skipped().len(), 2);
     let mut values: Vec<String> = read
         .graphs()
@@ -474,7 +458,7 @@ fn type_names_have_no_slash_or_hash() {
 }
 
 fn read_text(text: &str) -> crate::work::Done<Document> {
-    read_with(text.as_bytes(), CHOSEN, &mut unmetered())
+    super::read(text.as_bytes(), &mut unmetered())
 }
 
 #[test]
