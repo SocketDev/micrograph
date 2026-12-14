@@ -531,6 +531,8 @@ impl Builder {
             )));
         }
         let mut workspaces = Vec::with_capacity(graphs.len());
+        let mut graph_numbers = Vec::with_capacity(graphs.len());
+        let mut kept = 0;
         let mut counts = Packer::default();
         let mut poolers: Vec<Pooler> = predicates
             .iter()
@@ -538,8 +540,15 @@ impl Builder {
             .collect();
         let mut contexts = Contexts::indexed(&stored, dependency_count);
         for staged in graphs {
-            counts.push(staged.workspaces);
-            let (parts, order) = numbers.graph(&predicates, &ranks, staged, &mut contexts);
+            if staged.facts.is_empty() {
+                graph_numbers.push(None);
+                workspaces.push(vec![None; staged.workspaces as usize]);
+                continue;
+            }
+            graph_numbers.push(Some(kept));
+            kept += 1;
+            let (parts, order, count) = numbers.graph(&predicates, &ranks, staged, &mut contexts);
+            counts.push(count);
             workspaces.push(order);
             let mut parts = parts.into_iter().peekable();
             for (predicate, pooler) in poolers.iter_mut().enumerate() {
@@ -559,7 +568,7 @@ impl Builder {
             )
             .collect();
         let numbering = Numbering {
-            graphs: (0..workspaces.len() as u32).collect(),
+            graphs: graph_numbers,
             workspaces,
             nodes,
         };
@@ -582,8 +591,10 @@ impl Builder {
 /// each graph's workspaces in `workspace()` order, and nodes in the order
 /// made, dependencies first.
 pub struct Numbering {
-    pub graphs: Vec<u32>,
-    pub workspaces: Vec<Vec<u32>>,
+    /// None for a graph that states no fact.
+    pub graphs: Vec<Option<u32>>,
+    /// None for a workspace no fact names.
+    pub workspaces: Vec<Vec<Option<u32>>>,
     /// None for a node no fact names.
     pub nodes: Vec<Option<NodeId>>,
 }
@@ -894,7 +905,7 @@ impl Numbers<'_> {
         ranks: &[u32],
         staged: Finished,
         contexts: &mut Contexts,
-    ) -> (Vec<(PredicateId, Part)>, Vec<u32>) {
+    ) -> (Vec<(PredicateId, Part)>, Vec<Option<u32>>, u32) {
         let mut facts: Vec<(PredicateId, Vec<u32>)> = staged
             .facts
             .into_iter()
@@ -906,7 +917,7 @@ impl Numbers<'_> {
         for (predicate, rows) in &mut facts {
             self.renumber(&predicates[*predicate as usize].columns, rows, None);
         }
-        let order = workspace_order(staged.workspaces, predicates, ranks, &facts);
+        let (order, count) = workspace_order(staged.workspaces, predicates, ranks, &facts);
         let mut relations: Vec<(PredicateId, Stored)> = facts
             .into_iter()
             .map(|(predicate, mut rows)| {
@@ -941,7 +952,7 @@ impl Numbers<'_> {
             let at = parts.partition_point(|(predicate, _)| *predicate < GROUP);
             parts.insert(at, (GROUP, Part::stated(groups)));
         }
-        (parts, order)
+        (parts, order, count)
     }
 }
 
@@ -967,23 +978,23 @@ fn predicate_ranks(predicates: &[Predicate]) -> Done<Vec<u32>> {
     Ok(ranks)
 }
 
-fn renumber_workspaces(columns: &[Sort], rows: &mut [u32], order: &[u32]) {
+fn renumber_workspaces(columns: &[Sort], rows: &mut [u32], order: &[Option<u32>]) {
     for row in rows.chunks_exact_mut(columns.len()) {
         for (number, sort) in row.iter_mut().zip(columns) {
             if matches!(sort, Sort::Workspace) {
-                *number = order[*number as usize];
+                *number = order[*number as usize].expect("a workspace a fact names");
             }
         }
     }
 }
 
-/// §6: workspaces by the facts that name them, predicate by predicate.
+/// §6: workspaces by the facts that name them, predicate by predicate; one no fact names takes no number.
 fn workspace_order(
     count: u32,
     predicates: &[Predicate],
     ranks: &[u32],
     facts: &[(PredicateId, Vec<u32>)],
-) -> Vec<u32> {
+) -> (Vec<Option<u32>>, u32) {
     let mut keys: Vec<Vec<(u32, Vec<u32>)>> = vec![Vec::new(); count as usize];
     for (predicate, rows) in facts {
         let columns = &predicates[*predicate as usize].columns;
@@ -1014,13 +1025,15 @@ fn workspace_order(
         key.sort_unstable();
         key.dedup();
     }
-    let mut sorted: Vec<u32> = (0..count).collect();
+    let mut sorted: Vec<u32> = (0..count)
+        .filter(|&workspace| !keys[workspace as usize].is_empty())
+        .collect();
     sorted.sort_by(|&x, &y| keys[x as usize].cmp(&keys[y as usize]));
-    let mut order = vec![0; count as usize];
+    let mut order = vec![None; count as usize];
     for (new, &old) in sorted.iter().enumerate() {
-        order[old as usize] = new as u32;
+        order[old as usize] = Some(new as u32);
     }
-    order
+    (order, sorted.len() as u32)
 }
 
 impl GraphBuilder<'_> {
