@@ -294,24 +294,25 @@ fn listed(document: &Document, built_ins: &Registry, flags: Place) -> Listing {
             }
         })
         .collect();
-    let facts = |predicate: PredicateId, relation: Relation<'_>| -> Vec<Fact> {
+    let mut expander = document.expander();
+    let mut facts = |predicate: PredicateId, relation: Relation<'_>| -> Vec<Fact> {
         let columns = &document.predicates()[predicate as usize].columns;
-        (0..relation.len())
-            .map(|at| {
-                let items = relation
-                    .tuple(at)
-                    .zip(columns.iter())
-                    .map(|(term, sort)| match sort {
-                        Sort::Word => Item::Word(term),
-                        Sort::Workspace => Item::Workspace(term),
-                        Sort::Value(_) => Item::Value(document.values().canonical(term)),
-                        _ if term < dependencies => Item::Node(BNode::Dependency(term)),
-                        _ => Item::Node(BNode::Group(term - dependencies)),
-                    })
-                    .collect();
-                (predicates[predicate as usize], items)
-            })
-            .collect()
+        let mut facts = Vec::with_capacity(relation.len());
+        expander.each_fact(relation, |tuple| {
+            let items = tuple
+                .iter()
+                .zip(columns.iter())
+                .map(|(&term, sort)| match sort {
+                    Sort::Word => Item::Word(term),
+                    Sort::Workspace => Item::Workspace(term),
+                    Sort::Value(_) => Item::Value(document.values().canonical(term)),
+                    _ if term < dependencies => Item::Node(BNode::Dependency(term)),
+                    _ => Item::Node(BNode::Group(term - dependencies)),
+                })
+                .collect();
+            facts.push((predicates[predicate as usize], items));
+        });
+        facts
     };
     for predicate in 0..document.predicates().len() as PredicateId {
         listing
@@ -319,10 +320,10 @@ fn listed(document: &Document, built_ins: &Registry, flags: Place) -> Listing {
             .extend(facts(predicate, document.define(predicate)));
     }
     for graph in document.graphs() {
-        let stated = graph
-            .relations()
-            .flat_map(|(predicate, relation)| facts(predicate, relation))
-            .collect();
+        let mut stated = Vec::new();
+        for (predicate, relation) in graph.relations() {
+            stated.extend(facts(predicate, relation));
+        }
         listing.graphs.push((graph.workspaces(), stated));
     }
     listing
@@ -972,7 +973,9 @@ fn misnumbered(spec: &Spec, records: &Records, bridged: &crate::bridge::Bridged)
         records.resolve(records.symbol(at, column).expect("a string"))
     };
     let holds = |relation: Relation<'_>, tuple: &[u32]| {
-        (0..relation.len()).any(|at| relation.tuple(at).eq(tuple.iter().copied()))
+        let mut held = false;
+        document.each_fact(relation, |fact| held |= fact == tuple);
+        held
     };
     for at in 0..records.size as i32 {
         if records.kind_of(at) != kind("dependency") {
@@ -982,7 +985,7 @@ fn misnumbered(spec: &Spec, records: &Records, bridged: &crate::bridge::Bridged)
             if records.kind_of(subject) != kind("package") {
                 continue;
             }
-            let node = bridged.nodes[at as usize].expect("a node");
+            let node = bridged.node(at).expect("a node");
             let word = document
                 .words()
                 .find(text(subject, "package", "id"))
@@ -997,7 +1000,7 @@ fn misnumbered(spec: &Spec, records: &Records, bridged: &crate::bridge::Bridged)
             continue;
         }
         for &direct in records.list(at, slot("dependencyGroup", "direct")) {
-            let nodes = [at, direct].map(|at| bridged.nodes[at as usize].expect("a node"));
+            let nodes = [at, direct].map(|at| bridged.node(at).expect("a node"));
             if !holds(document.define(DIRECT), &nodes) {
                 return Some(format!("group {at} is not node {}", nodes[0]));
             }
@@ -1009,7 +1012,7 @@ fn misnumbered(spec: &Spec, records: &Records, bridged: &crate::bridge::Bridged)
                 .words()
                 .find(text(root, "member", "key"))
                 .expect("a word");
-            let roots = document.graphs()[graph as usize].relation(ROOT);
+            let roots = document.graph(graph as usize).relation(ROOT);
             if !roots.is_some_and(|roots| holds(roots, &[local, word])) {
                 return Some(format!(
                     "workspace {workspace} of {producer} is not {graph}/{local}"

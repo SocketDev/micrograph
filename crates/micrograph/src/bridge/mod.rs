@@ -1,3 +1,4 @@
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap as HashMap;
@@ -25,9 +26,17 @@ pub struct Bridged {
     /// Each (producer, workspace) pair of record positions, as its graph and
     /// workspace.
     pub workspaces: HashMap<(i32, i32), (u32, u32)>,
-    /// By record position, a dependency's or group's node; none for other
-    /// records and for nodes no fact names.
-    pub nodes: Vec<Option<NodeId>>,
+    // Each node id plus one, by record position.
+    nodes: Vec<Option<NonZeroU32>>,
+}
+
+impl Bridged {
+    /// The node of the dependency or group at record position `at`; none
+    /// for other records and for nodes no fact names.
+    pub fn node(&self, at: i32) -> Option<NodeId> {
+        let node = *self.nodes.get(usize::try_from(at).ok()?)?;
+        node.map(|node| node.get() - 1)
+    }
 }
 
 /// The facts a store's records and its overlays state, each record, edge
@@ -58,8 +67,14 @@ pub fn bridge(
         nodes: staged
             .nodes
             .into_iter()
-            .map(|node| node.and_then(at))
-            .collect(),
+            .map(|node| match node.and_then(at) {
+                None => Ok(None),
+                Some(id) => match id.checked_add(1).and_then(NonZeroU32::new) {
+                    Some(id) => Ok(Some(id)),
+                    None => error(format!("Node {id} has no successor")),
+                },
+            })
+            .collect::<Done<_>>()?,
     })
 }
 
