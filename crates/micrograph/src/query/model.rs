@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::cache::{Cache, Victims, locked};
 use crate::graph::records::Records;
+use crate::query::facts::walk::FactWalk;
 use crate::query::hits::{Components, Replace};
 use crate::query::subjects::charge_sort;
 use crate::spec::{Spec, Walk};
@@ -270,25 +271,40 @@ struct Shadows {
     chunks: Mutex<Chunks>,
 }
 
-/// One declared walk of a document, read from its records; what a query needs beyond them
-/// is built when it first does.
-pub struct Model {
-    pub size: usize,
-    pub walk: usize,
-    spec: Arc<Spec>,
-    records: Arc<Records>,
-    nodes: Range<i32>,
-    sources: Range<i32>,
-    owners: Range<i32>,
-    pair_kind: i32,
-    // Per form of `N`, and of `from`, whether it carries the walk's `unresolved` or
-    // `incomplete` flag.
-    flagged: [Vec<bool>; 2],
-    reverses: Arc<Reverses>,
-    owned_by: Part<(), Keyed>,
+/// What a walk reads: a document's records, or its facts.
+enum Data {
+    Records {
+        spec: Arc<Spec>,
+        records: Arc<Records>,
+        pair_kind: i32,
+        // Per form of `N`, and of `from`, whether it carries the walk's `unresolved` or
+        // `incomplete` flag.
+        flagged: [Vec<bool>; 2],
+    },
+    Facts(Arc<FactWalk>),
+}
+
+/// The parts of a model that depend on its walk's sources alone, shared by the models
+/// of one walk that differ in their owners.
+#[derive(Default)]
+struct Parts {
     contexts: Part<(), Contexts>,
     identities: Part<(), Identities>,
     shadows: Shadows,
+}
+
+/// One declared walk of a document, read from its records or facts; what a query needs
+/// beyond them is built when it first does.
+pub struct Model {
+    pub size: usize,
+    pub walk: usize,
+    data: Data,
+    nodes: Range<i32>,
+    sources: Range<i32>,
+    owners: Range<i32>,
+    reverses: Arc<Reverses>,
+    owned_by: Part<(), Keyed>,
+    parts: Arc<Parts>,
 }
 
 pub fn span_of(block: &[i32]) -> Range<i32> {
@@ -332,50 +348,74 @@ impl Model {
         Ok(Model {
             size: records.size,
             walk: walk_at,
-            spec: spec.clone(),
-            records: records.clone(),
             nodes: spans(walk.node),
             sources: spans(walk.from),
             owners: walk.owner.map_or(0..0, |owner| spans(owner.kind)),
-            pair_kind,
-            flagged,
+            data: Data::Records {
+                spec: spec.clone(),
+                records: records.clone(),
+                pair_kind,
+                flagged,
+            },
             reverses: reverses.clone(),
             owned_by: Part::default(),
-            contexts: Part::default(),
-            identities: Part::default(),
-            shadows: Shadows::default(),
+            parts: Arc::default(),
         })
+    }
+
+    /// The model of a walk over facts: its nodes, then its sources, then its owners.
+    pub fn of_facts(walk: Arc<FactWalk>, reverses: &Arc<Reverses>) -> Model {
+        let (nodes, sources, owners) = walk.spans();
+        Model {
+            size: owners.end as usize,
+            walk: 0,
+            nodes,
+            sources,
+            owners,
+            data: Data::Facts(walk),
+            reverses: reverses.clone(),
+            owned_by: Part::default(),
+            parts: Arc::default(),
+        }
+    }
+
+    /// This model with other owners, sharing every part its sources alone decide.
+    pub fn with_owners(&self, walk: Arc<FactWalk>) -> Model {
+        let (_, _, owners) = walk.spans();
+        Model {
+            size: owners.end as usize,
+            walk: self.walk,
+            nodes: self.nodes.clone(),
+            sources: self.sources.clone(),
+            owners,
+            data: Data::Facts(walk),
+            reverses: self.reverses.clone(),
+            owned_by: Part::default(),
+            parts: self.parts.clone(),
+        }
     }
 
     #[cfg(feature = "measure")]
     pub fn parts(self) -> Vec<(&'static str, Box<dyn std::any::Any>)> {
-        let Model {
-            size: _,
-            walk: _,
-            spec: _,
-            records: _,
-            nodes: _,
-            sources: _,
-            owners: _,
-            pair_kind: _,
-            flagged,
-            reverses: _,
-            owned_by,
-            contexts,
-            identities,
-            shadows,
-        } = self;
+        let flagged = match self.data {
+            Data::Records { flagged, .. } => flagged,
+            Data::Facts(_) => Default::default(),
+        };
+        let parts = Arc::try_unwrap(self.parts).ok().unwrap_or_default();
         vec![
             ("model.flagged", Box::new(flagged)),
-            ("model.owned_by", Box::new(owned_by)),
-            ("model.identities", Box::new(identities)),
-            ("model.shadows", Box::new(shadows)),
-            ("model.contexts", Box::new(contexts)),
+            ("model.owned_by", Box::new(self.owned_by)),
+            ("model.identities", Box::new(parts.identities)),
+            ("model.shadows", Box::new(parts.shadows)),
+            ("model.contexts", Box::new(parts.contexts)),
         ]
     }
 
     pub fn walk_of(&self) -> &Walk {
-        &self.spec.walks[self.walk]
+        match &self.data {
+            Data::Records { spec, .. } => &spec.walks[self.walk],
+            Data::Facts(walk) => walk.walk(),
+        }
     }
 
     pub fn nodes(&self) -> Range<i32> {
@@ -383,7 +423,10 @@ impl Model {
     }
 
     pub fn kind(&self, at: i32) -> i32 {
-        self.records.kind_of(at)
+        match &self.data {
+            Data::Records { records, .. } => records.kind_of(at),
+            Data::Facts(walk) => walk.kind(at),
+        }
     }
 
     pub fn is_source(&self, at: i32) -> bool {
@@ -392,9 +435,12 @@ impl Model {
     }
 
     fn slot(&self, kind: i32, at: i32, slot: usize) -> &[i32] {
-        match kind >= 0 && self.kind(at) == kind {
-            true => self.records.list(at, slot),
-            false => &[],
+        match &self.data {
+            Data::Records { records, .. } if kind >= 0 && records.kind_of(at) == kind => {
+                records.list(at, slot)
+            }
+            Data::Records { .. } => &[],
+            Data::Facts(walk) => walk.list(kind, at, slot),
         }
     }
 
@@ -421,7 +467,20 @@ impl Model {
         let Some(rewrite) = self.walk_of().rewrite else {
             return (-1, -1);
         };
-        let first = |slot| self.slot(self.pair_kind, at, slot).first().copied();
+        let (spec, records, pair_kind) = match &self.data {
+            Data::Records {
+                spec,
+                records,
+                pair_kind,
+                ..
+            } => (spec, records, *pair_kind),
+            Data::Facts(walk) => return walk.pair(at),
+        };
+        let _ = spec;
+        let first = |slot| match pair_kind >= 0 && records.kind_of(at) == pair_kind {
+            true => records.list(at, slot).first().copied(),
+            false => None,
+        };
         (
             first(rewrite.from).unwrap_or(-1),
             first(rewrite.to).unwrap_or(-1),
@@ -429,31 +488,41 @@ impl Model {
     }
 
     pub fn unresolved(&self, at: i32) -> bool {
+        let (records, flagged) = match &self.data {
+            Data::Records {
+                records, flagged, ..
+            } => (records, flagged),
+            Data::Facts(walk) => return walk.unresolved(at),
+        };
         let walk = self.walk_of();
-        let kind = self.kind(at);
+        let kind = records.kind_of(at);
         if kind < 0 {
             return false;
         }
         let flags = match kind {
-            _ if kind == walk.node => &self.flagged[0],
-            _ if kind == walk.from => &self.flagged[1],
+            _ if kind == walk.node => &flagged[0],
+            _ if kind == walk.from => &flagged[1],
             _ => return false,
         };
-        let form = self.records.form_of(at).unwrap_or(0);
+        let form = records.form_of(at).unwrap_or(0);
         flags.get(form).copied().unwrap_or(false)
     }
 
     pub fn flagged(&self, held: &mut Ticket, work: &mut Work) -> Done<(Vec<i32>, Vec<i32>)> {
         let mut found = (Vec::new(), Vec::new());
         let walk = self.walk_of();
+        let any = match &self.data {
+            Data::Records { flagged, .. } => flagged.clone().map(|flags| flags.contains(&true)),
+            Data::Facts(_) => [true, true],
+        };
         let spans = [
             (walk.node, &self.nodes, &mut found.0),
             (walk.from, &self.sources, &mut found.1),
         ];
         // A source of a walk from `N` is a node of `N`, flagged as one.
         let both = [true, walk.from != walk.node];
-        for (((kind, span, list), flags), read) in spans.into_iter().zip(&self.flagged).zip(both) {
-            if !read || !flags.contains(&true) {
+        for (((kind, span, list), any), read) in spans.into_iter().zip(any).zip(both) {
+            if !read || !any {
                 continue;
             }
             work.steps(span.len())?;
@@ -470,9 +539,10 @@ impl Model {
 
     /// The sources an owner stands for, from its own slot.
     pub fn owned(&self, owner: i32) -> &[i32] {
-        match self.walk_of().owner {
-            Some(of) => self.slot(of.kind, owner, of.sources),
-            None => &[],
+        match (&self.data, self.walk_of().owner) {
+            (Data::Facts(walk), _) => walk.owned(owner),
+            (_, Some(of)) => self.slot(of.kind, owner, of.sources),
+            (_, None) => &[],
         }
     }
 
@@ -508,13 +578,14 @@ impl Model {
     }
 
     pub fn contexts(&self, work: &mut Work) -> Done<Arc<Contexts>> {
-        self.contexts
+        self.parts
+            .contexts
             .get(work, &(), |held, work| self.index_contexts(held, work))
     }
 
     pub fn identities(&self, work: &mut Work) -> Done<Arc<Identities>> {
         let contexts = self.contexts(work)?;
-        self.identities.get(work, &(), |held, work| {
+        self.parts.identities.get(work, &(), |held, work| {
             self.index_identities(&contexts, held, work)
         })
     }
@@ -766,30 +837,31 @@ impl Model {
             let found = HybridSet::built(
                 found,
                 self.size as u32,
-                &mut locked(&self.shadows.chunks),
+                &mut locked(&self.parts.shadows.chunks),
                 work,
             )?;
             let bytes = found.heap_bytes() + found.chunks() * arc_bytes::<Chunk>();
             Ok((found, bytes))
         };
-        self.shadows
+        self.parts
+            .shadows
             .sets
             .get_with(work, &of.shadow, HybridSet::clone, build)
     }
 
     pub fn held_by(&self, owner: u64) {
         self.owned_by.held_by(owner);
-        self.identities.held_by(owner);
-        self.contexts.held_by(owner);
-        self.shadows.sets.held_by(owner);
+        self.parts.identities.held_by(owner);
+        self.parts.contexts.held_by(owner);
+        self.parts.shadows.sets.held_by(owner);
     }
 
     pub fn evict(&self, victims: &Victims) {
         self.owned_by.evict(victims);
-        self.identities.evict(victims);
-        self.contexts.evict(victims);
-        self.shadows.sets.evict(victims);
-        if let Some(mut chunks) = victims.lock(&self.shadows.chunks) {
+        self.parts.identities.evict(victims);
+        self.parts.contexts.evict(victims);
+        self.parts.shadows.sets.evict(victims);
+        if let Some(mut chunks) = victims.lock(&self.parts.shadows.chunks) {
             chunks.prune();
         }
     }
@@ -866,7 +938,10 @@ impl HeapBytes for Identities {
 
 impl HeapBytes for Model {
     fn heap_bytes(&self) -> usize {
-        self.flagged.iter().map(HeapBytes::heap_bytes).sum()
+        match &self.data {
+            Data::Records { flagged, .. } => flagged.iter().map(HeapBytes::heap_bytes).sum(),
+            Data::Facts(_) => 0,
+        }
     }
 }
 

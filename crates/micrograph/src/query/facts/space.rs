@@ -1,0 +1,119 @@
+use serde_json::{Map, Value as Json};
+
+use crate::facts::{Document, Value};
+use crate::query::facts::plan::VSort;
+use crate::util::js::{canonical_json, compare_code_units};
+use crate::work::{Done, Work, error};
+
+/// How the engine numbers terms: words, dependencies and groups by the document's
+/// numbers, workspaces across graphs in graph order, values by their canonical JSON.
+pub struct Space {
+    pub dependencies: u32,
+    pub groups: u32,
+    pub words: u32,
+    /// Per graph, its first workspace's number; then their count.
+    pub workspace_starts: Vec<u32>,
+    value_rank: Vec<u32>,
+    rank_value: Vec<u32>,
+}
+
+pub fn json_of(value: Value<'_>) -> Json {
+    match value {
+        Value::Null => Json::Null,
+        Value::Bool(flag) => Json::Bool(flag),
+        Value::Number(number) => {
+            serde_json::Number::from_f64(number).map_or(Json::Null, Json::Number)
+        }
+        Value::Text(text) => Json::String(text.to_string()),
+        Value::List(list) => Json::Array(list.iter().map(json_of).collect()),
+        Value::Object(object) => {
+            let mut members = Map::new();
+            for (name, member) in object.iter() {
+                members.insert(name.to_string(), json_of(member));
+            }
+            Json::Object(members)
+        }
+    }
+}
+
+impl Space {
+    pub fn new(document: &Document, work: &mut Work) -> Done<Space> {
+        let mut workspace_starts = Vec::with_capacity(document.graphs().len() + 1);
+        let mut total: u64 = 0;
+        for graph in document.graphs() {
+            workspace_starts.push(total as u32);
+            total += u64::from(graph.workspaces());
+        }
+        workspace_starts.push(total as u32);
+        let nodes = u64::from(document.dependencies()) + u64::from(document.groups());
+        if total.max(nodes) >= i32::MAX as u64 || document.values().len() >= u32::MAX as usize {
+            return error("The document has more terms of a sort than the engine numbers");
+        }
+        let values = document.values();
+        work.steps(values.len())?;
+        let mut texts: Vec<(String, u32)> = (0..values.len() as u32)
+            .map(|at| (canonical_json(&json_of(values.get(at))), at))
+            .collect();
+        texts.sort_by(|(x, _), (y, _)| compare_code_units(x, y));
+        let rank_value: Vec<u32> = texts.iter().map(|&(_, at)| at).collect();
+        drop(texts);
+        let mut value_rank = vec![0; rank_value.len()];
+        for (rank, &value) in rank_value.iter().enumerate() {
+            value_rank[value as usize] = rank as u32;
+        }
+        Ok(Space {
+            dependencies: document.dependencies(),
+            groups: document.groups(),
+            words: document.words().len() as u32,
+            workspace_starts,
+            value_rank,
+            rank_value,
+        })
+    }
+
+    /// The engine's number of a term a fact of graph `graph` holds as `raw`.
+    pub fn term(&self, sort: &VSort, graph: usize, raw: u32) -> u32 {
+        match sort {
+            VSort::Workspace => self.workspace_starts[graph] + raw,
+            VSort::Value(_) => self.value_rank[raw as usize],
+            _ => raw,
+        }
+    }
+
+    pub fn value(&self, term: u32) -> u32 {
+        self.rank_value[term as usize]
+    }
+
+    /// Every term of a sort is below this.
+    pub fn below(&self, sort: &VSort) -> u32 {
+        match sort {
+            VSort::Word => self.words,
+            VSort::Dependency => self.dependencies,
+            VSort::Group | VSort::Node => self.dependencies + self.groups,
+            VSort::Workspace => *self.workspace_starts.last().unwrap_or(&0),
+            VSort::Graph => self.workspace_starts.len().saturating_sub(1) as u32,
+            VSort::Value(_) => self.rank_value.len() as u32,
+        }
+    }
+
+    /// The first term of a sort, where it does not start at 0.
+    pub fn first(&self, sort: &VSort) -> u32 {
+        match sort {
+            VSort::Group => self.dependencies,
+            _ => 0,
+        }
+    }
+
+    /// A workspace's graph and its number there.
+    pub fn workspace(&self, term: u32) -> (u32, u32) {
+        let graph = self
+            .workspace_starts
+            .partition_point(|&start| start <= term)
+            - 1;
+        (graph as u32, term - self.workspace_starts[graph])
+    }
+
+    pub fn graphs(&self) -> usize {
+        self.workspace_starts.len() - 1
+    }
+}

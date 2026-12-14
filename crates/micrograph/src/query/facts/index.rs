@@ -1,0 +1,160 @@
+use crate::facts::{Document, Relation};
+use crate::query::facts::plan::{Known, VSort};
+use crate::query::facts::rows::sort_rows;
+use crate::query::facts::space::Space;
+use crate::util::bytes::HeapBytes;
+use crate::work::{Done, Ticket, Work};
+
+/// A column of a layout: one of the predicate's, or the graph a fact is in.
+pub const GRAPH: u32 = u32::MAX;
+
+/// A predicate's facts as a pattern reads them: the columns it names, in the order it
+/// binds them, rows ascending and distinct; where two columns hold one variable, only the
+/// facts with one term in both, that column once.
+pub struct Index {
+    pub width: usize,
+    pub data: Vec<u32>,
+}
+
+impl HeapBytes for Index {
+    fn heap_bytes(&self) -> usize {
+        self.data.heap_bytes()
+    }
+}
+
+/// A table of rows sorted by their columns: an index, or a relation of `define` as the
+/// document holds it.
+pub enum Table<'a> {
+    Rows(&'a [u32], usize),
+    Columns(Vec<&'a [u32]>, usize),
+}
+
+impl Table<'_> {
+    pub fn len(&self) -> usize {
+        match self {
+            Table::Rows(data, width) => match width {
+                0 => usize::from(!data.is_empty()),
+                _ => data.len() / width,
+            },
+            Table::Columns(_, len) => *len,
+        }
+    }
+
+    #[inline]
+    pub fn get(&self, row: usize, column: usize) -> u32 {
+        match self {
+            Table::Rows(data, width) => data[row * width + column],
+            Table::Columns(columns, _) => columns[column][row],
+        }
+    }
+
+    /// The first row of `from..to` whose `column` is at least `value`; the rows of
+    /// `from..to` agree in the columns before `column`.
+    pub fn seek(&self, from: usize, to: usize, column: usize, value: u32) -> usize {
+        let (mut low, mut high) = (from, to);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if self.get(middle, column) < value {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        low
+    }
+}
+
+/// A relation of `define` read in its own order, with every column: the document's.
+pub fn natural(known: &Known, layout: &[u32], equal: &[(u32, u32)]) -> bool {
+    known.define
+        && equal.is_empty()
+        && layout.len() == known.columns.len()
+        && layout
+            .iter()
+            .enumerate()
+            .all(|(at, &column)| column == at as u32)
+}
+
+fn relations<'d>(document: &'d Document, known: &Known) -> Vec<(usize, Relation<'d>)> {
+    let Some(id) = known.id else {
+        return Vec::new();
+    };
+    match known.define {
+        true => vec![(0, document.define(id))],
+        false => document
+            .graphs()
+            .iter()
+            .enumerate()
+            .filter_map(|(graph, facts)| facts.relation(id).map(|relation| (graph, relation)))
+            .collect(),
+    }
+}
+
+pub fn facts(document: &Document, known: &Known) -> usize {
+    relations(document, known)
+        .iter()
+        .map(|(_, relation)| relation.len())
+        .sum()
+}
+
+/// Builds an index of `known` over `layout`; its bytes counted by `held` before they are
+/// taken.
+pub fn build(
+    document: &Document,
+    space: &Space,
+    known: &Known,
+    layout: &[u32],
+    equal: &[(u32, u32)],
+    held: &mut Ticket,
+    work: &mut Work,
+) -> Done<Index> {
+    let width = layout.len();
+    let relations = relations(document, known);
+    let total: usize = relations.iter().map(|(_, relation)| relation.len()).sum();
+    work.steps(total)?;
+    let mut scratch = work.ticket();
+    scratch.add(total * width * size_of::<u32>())?;
+    let mut data = Vec::with_capacity(total * width);
+    for (graph, relation) in &relations {
+        if relation.is_empty() {
+            continue;
+        }
+        let columns: Vec<&[u32]> = (0..known.columns.len())
+            .map(|at| relation.column(at))
+            .collect();
+        for row in 0..relation.len() {
+            work.tick()?;
+            if equal
+                .iter()
+                .any(|&(x, y)| columns[x as usize][row] != columns[y as usize][row])
+            {
+                continue;
+            }
+            for &column in layout {
+                data.push(match column {
+                    GRAPH => *graph as u32,
+                    _ => space.term(
+                        &known.columns[column as usize],
+                        *graph,
+                        columns[column as usize][row],
+                    ),
+                });
+            }
+        }
+    }
+    sort_rows(width, &mut data, &mut scratch, work)?;
+    data.shrink_to_fit();
+    held.add(data.heap_bytes())?;
+    Ok(Index { width, data })
+}
+
+/// The column sorts of a layout.
+pub fn sorts(known: &Known, layout: &[u32]) -> Vec<VSort> {
+    layout
+        .iter()
+        .map(|&column| match column {
+            GRAPH => VSort::Graph,
+            _ => known.columns[column as usize].clone(),
+        })
+        .collect()
+}

@@ -45,7 +45,7 @@ impl Order {
 }
 
 /// A test of one overlay value (`Pred`), as the wrapper sends it.
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Clone, Debug)]
 #[serde(tag = "pred", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Pred {
     Eq {

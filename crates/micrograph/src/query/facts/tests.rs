@@ -1,0 +1,281 @@
+use std::sync::Arc;
+
+use serde_json::{Value as Json, json};
+
+use crate::facts::{BNode, Builder, Document, Sort, Term};
+use crate::overlay::types::ValueType;
+use crate::query::engine::Params;
+use crate::query::facts::ast::Query;
+use crate::query::facts::engine::FactEngine;
+use crate::query::facts::spec::FactSpec;
+use crate::query::node::LIMITS;
+use crate::work::{Done, Fail, unmetered};
+
+const SPEC: &str = include_str!("micro-sbom.spec.json");
+
+const FA1: &str = "pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar";
+const FA2: &str = "pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar";
+const GUAVA: &str = "pkg:maven/com.google.guava/guava@33.0.0-jre?type=jar";
+const JIMFS: &str = "pkg:maven/com.google.jimfs/jimfs@1.3.0?type=jar";
+
+/// The spec draft's §10 document: a Maven reactor of members `a`, `b` and `parent`.
+pub fn example() -> Document {
+    let mut work = unmetered();
+    let mut builder = Builder::new(&mut work);
+    let json = Sort::Value(Arc::new(ValueType::Json));
+    let environment = builder
+        .declare("environment", &[Sort::Workspace, json.clone()], None)
+        .expect("declared");
+    let defined_at = builder
+        .declare(
+            "definedAt",
+            &[Sort::Workspace, Sort::Word, json.clone()],
+            None,
+        )
+        .expect("declared");
+    let declared_at = builder
+        .declare(
+            "declaredAt",
+            &[Sort::Workspace, Sort::Word, Sort::Dependency, json],
+            None,
+        )
+        .expect("declared");
+    let predicate = |builder: &Builder, name: &str| builder.predicate(name).expect("a predicate");
+    let (package, module, depends_on) = (
+        predicate(&builder, "package"),
+        predicate(&builder, "module"),
+        predicate(&builder, "dependsOn"),
+    );
+    let (name, direct, replaced) = (
+        predicate(&builder, "name"),
+        predicate(&builder, "direct"),
+        predicate(&builder, "replaced"),
+    );
+    let mut word =
+        |builder: &mut Builder, text: &str| Term::Word(builder.word(text).expect("a word"));
+    let dependencies: Vec<BNode> = (0..6)
+        .map(|_| builder.dependency().expect("a node"))
+        .collect();
+    let groups: Vec<BNode> = (0..3).map(|_| builder.group().expect("a node")).collect();
+    let node = |at: BNode| Term::Node(at);
+    for (at, id) in [(0, FA1), (1, FA2), (2, GUAVA), (3, GUAVA), (4, JIMFS)] {
+        let id = word(&mut builder, id);
+        builder
+            .define(package, &[node(dependencies[at]), id])
+            .expect("a fact");
+    }
+    let a = word(&mut builder, "org.example:a");
+    builder
+        .define(module, &[node(dependencies[5]), a])
+        .expect("a fact");
+    for (parent, child) in [(2, 0), (3, 1), (4, 3), (5, 3)] {
+        builder
+            .define(
+                depends_on,
+                &[node(dependencies[parent]), node(dependencies[child])],
+            )
+            .expect("a fact");
+    }
+    for (group, named) in [(0, "main"), (1, "main"), (2, "test")] {
+        let named = word(&mut builder, named);
+        builder
+            .define(name, &[node(groups[group]), named])
+            .expect("a fact");
+    }
+    for (group, dependency) in [(0, 3), (1, 4), (1, 5), (2, 3)] {
+        builder
+            .define(
+                direct,
+                &[node(groups[group]), node(dependencies[dependency])],
+            )
+            .expect("a fact");
+    }
+    builder
+        .define(
+            replaced,
+            &[
+                node(groups[1]),
+                node(dependencies[3]),
+                node(dependencies[2]),
+            ],
+        )
+        .expect("a fact");
+    let words: Vec<(&str, Term)> = [
+        "maven",
+        "pom.xml",
+        "org.example:a",
+        "org.example:b",
+        "org.example:parent",
+        "pkg:maven/org.example/a@1.0",
+    ]
+    .into_iter()
+    .map(|text| (text, word(&mut builder, text)))
+    .collect();
+    let named = |text: &str| match words.iter().find(|(known, _)| *known == text) {
+        Some((_, Term::Word(word))) => Term::Word(*word),
+        _ => panic!("no word {text}"),
+    };
+    let ids: Vec<u32> = ["tool", "source", "root", "member", "memberPackage", "group"]
+        .iter()
+        .map(|name| predicate(&builder, name))
+        .collect();
+    let values = [
+        json!({"java": "21.0.3", "maven": "3.9.9"}),
+        json!({"file": "a/pom.xml"}),
+        json!({"file": "b/pom.xml"}),
+        json!({"file": "pom.xml"}),
+        json!({"file": "a/pom.xml", "start": 812, "end": 961}),
+    ];
+    let mut graph = builder.graph();
+    let workspace = graph.workspace();
+    let at = Term::Workspace(workspace);
+    let ws = || Term::Workspace(workspace);
+    let _ = at;
+    let facts: Vec<(u32, Vec<Term>)> = vec![
+        (ids[0], vec![named("maven")]),
+        (ids[1], vec![named("pom.xml")]),
+        (ids[2], vec![ws(), named("org.example:parent")]),
+        (ids[3], vec![ws(), named("org.example:a")]),
+        (ids[3], vec![ws(), named("org.example:b")]),
+        (ids[3], vec![ws(), named("org.example:parent")]),
+        (
+            ids[4],
+            vec![
+                ws(),
+                named("org.example:a"),
+                named("pkg:maven/org.example/a@1.0"),
+            ],
+        ),
+        (ids[5], vec![ws(), named("org.example:a"), node(groups[0])]),
+        (ids[5], vec![ws(), named("org.example:a"), node(groups[2])]),
+        (ids[5], vec![ws(), named("org.example:b"), node(groups[1])]),
+        (environment, vec![ws(), Term::Value(&values[0])]),
+        (
+            defined_at,
+            vec![ws(), named("org.example:a"), Term::Value(&values[1])],
+        ),
+        (
+            defined_at,
+            vec![ws(), named("org.example:b"), Term::Value(&values[2])],
+        ),
+        (
+            defined_at,
+            vec![ws(), named("org.example:parent"), Term::Value(&values[3])],
+        ),
+        (
+            declared_at,
+            vec![
+                ws(),
+                named("org.example:a"),
+                node(dependencies[3]),
+                Term::Value(&values[4]),
+            ],
+        ),
+    ];
+    for (predicate, terms) in facts {
+        graph.state(predicate, &terms).expect("a fact");
+    }
+    builder.finish(&mut work).expect("a document")
+}
+
+pub fn engine_of(document: Document) -> FactEngine {
+    let spec = Arc::new(FactSpec::compile(SPEC).expect("the spec"));
+    FactEngine::new(Arc::new(document), spec, None).expect("an engine")
+}
+
+pub fn ask(engine: &FactEngine, query: Json) -> Done<Json> {
+    let query = Query::parse(&query.to_string())?;
+    let compiled = engine.compile(&query, LIMITS)?;
+    let mut work = unmetered();
+    Ok(engine.run(&compiled, &Params::default(), &mut work)?.value)
+}
+
+fn var(name: &str) -> Json {
+    json!(name)
+}
+
+fn fact(name: &str, terms: &[Json]) -> Json {
+    json!({"fact": name, "terms": terms})
+}
+
+fn word(text: &str) -> Json {
+    json!({"word": {"arg": "literal", "value": text}})
+}
+
+#[test]
+fn reads_a_groups_reading_as_rows() {
+    let engine = engine_of(example());
+    let query = json!({
+        "op": "match",
+        "patterns": [
+            fact("group", &[var("?w"), var("?k"), var("?grp")]),
+            fact("name", &[var("?grp"), word("test")]),
+            {"walk": "group", "source": "?grp", "node": "?d"},
+        ],
+        "select": ["?w", "?k", "?grp", "?d"],
+    });
+    assert_eq!(
+        ask(&engine, query).expect("rows"),
+        json!([[0, 0, 2, 2, 1], [0, 0, 2, 2, 3]])
+    );
+}
+
+#[test]
+fn joins_across_columns_and_tests_values() {
+    let engine = engine_of(example());
+    let packages = json!({
+        "op": "match",
+        "patterns": [fact("package", &[var("_"), var("?x")])],
+        "select": ["?x"],
+    });
+    assert_eq!(
+        ask(&engine, packages).expect("rows"),
+        json!([[5], [6], [7], [8]])
+    );
+    let defined = json!({
+        "op": "match",
+        "patterns": [fact("definedAt", &[var("?w"), var("?k"), var("?v")])],
+        "tests": [{"var": "?v", "test": {"pred": "field", "name": "file", "test": {"pred": "glob", "match": {"arg": "literal", "value": "*/pom.xml"}}}}],
+        "select": ["?k", "?v"],
+    });
+    assert_eq!(
+        ask(&engine, defined).expect("rows"),
+        json!([[2, {"file": "a/pom.xml"}], [3, {"file": "b/pom.xml"}]])
+    );
+    let parents = json!({
+        "op": "match",
+        "patterns": [
+            {"closure": "dependsOn", "from": "?a", "to": "?b"},
+            fact("package", &[var("?b"), word(FA2)]),
+        ],
+        "select": ["?a"],
+    });
+    assert_eq!(ask(&engine, parents).expect("rows"), json!([[3], [4], [5]]));
+}
+
+#[test]
+fn refuses_what_does_not_compile() {
+    let engine = engine_of(example());
+    let refused = |query: Json| match ask(&engine, query) {
+        Err(Fail::Query { rule, .. }) => rule.name(),
+        other => panic!("not refused: {:?}", other.map(|json| json.to_string())),
+    };
+    let unknown =
+        json!({"op": "match", "patterns": [fact("nothing", &[var("?x")])], "select": ["?x"]});
+    assert_eq!(refused(unknown), "predicate");
+    let clash = json!({
+        "op": "match",
+        "patterns": [fact("package", &[var("?x"), var("?y")]), fact("name", &[var("?x"), var("_")])],
+        "select": ["?x"],
+    });
+    assert_eq!(refused(clash), "sort");
+    let unbound = json!({"op": "match", "patterns": [fact("package", &[var("?x"), var("_")])], "select": ["?y"]});
+    assert_eq!(refused(unbound), "sort");
+    let on_node = json!({
+        "op": "match",
+        "patterns": [fact("package", &[var("?x"), var("_")])],
+        "tests": [{"var": "?x", "test": {"pred": "exists"}}],
+        "select": ["?x"],
+    });
+    assert_eq!(refused(on_node), "value");
+}

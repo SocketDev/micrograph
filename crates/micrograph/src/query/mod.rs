@@ -4,6 +4,7 @@ pub mod encode;
 pub mod ends;
 pub mod engine;
 pub mod explain;
+pub mod facts;
 pub mod grouped;
 pub mod hits;
 pub mod introduced;
