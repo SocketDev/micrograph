@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use crate::facts::{BNode, BWord, Builder, Document, PredicateId, Term};
+use crate::facts::{BNode, BWord, Builder, Document, PredicateId, Sort, Term};
 use crate::work::Work;
 use crate::work::unmetered;
 use crate::workspace::{
@@ -441,4 +441,94 @@ fn rewrites_a_written_dependency_to_its_counterpart() {
         ["a -> b []", "b ->  [app.lock]", "app -> a [app.toml]"]
     );
     assert_eq!(cut.dropped, 0);
+}
+
+fn facts_of(doc: &Document, name: &str) -> Vec<Vec<u32>> {
+    let Some(relation) = doc.graphs()[0].relation(doc.predicate(name).expect("declared")) else {
+        return Vec::new();
+    };
+    (0..relation.len())
+        .map(|at| relation.tuple(at).collect())
+        .collect()
+}
+
+fn text_of(doc: &Document, value: u32) -> String {
+    match doc.values().get(value) {
+        crate::facts::Value::Text(text) => text.to_string(),
+        _ => panic!("value {value} is no string"),
+    }
+}
+
+// Members x and y list one group: main uses b, which brings in a. Each use
+// has a value naming it.
+fn shared_group() -> Document {
+    let mut facts = Facts::new();
+    facts
+        .builder
+        .declare(
+            "test.paths",
+            &[Sort::Workspace, Sort::Word, Sort::Group, Sort::Dependency],
+            Some(&json!({"type": "string"})),
+        )
+        .expect("declared");
+    let a = facts.package("a");
+    let b = facts.package("b");
+    facts.on(b, &[a]);
+    let main = facts.group("main", &[b], &[]);
+    facts.member("x", &[main]);
+    facts.member("y", &[main]);
+    for key in ["x", "y"] {
+        for (node, name) in [(a, "a"), (b, "b")] {
+            facts.state(
+                "test.paths",
+                &[
+                    Stated::Word(key),
+                    Stated::Node(main),
+                    Stated::Node(node),
+                    Stated::Value(json!(format!("{key} {name}"))),
+                ],
+            );
+        }
+    }
+    facts.finish()
+}
+
+#[test]
+fn moves_the_values_of_kept_uses_and_drops_those_a_cut_takes_out() {
+    let cut = cut_out(&shared_group(), &["a"]);
+    let doc = &cut.document;
+    assert_eq!(breaks(doc), Vec::new());
+    let values: Vec<String> = facts_of(doc, "test.paths")
+        .iter()
+        .map(|tuple| text_of(doc, tuple[4]))
+        .collect();
+    assert_eq!(values, ["x b", "y b"]);
+    assert_eq!((cut.dropped, cut.ambiguous), (2, 0));
+}
+
+#[test]
+fn keeps_a_member_fact_on_a_dependency_its_groups_read_through_replacements() {
+    let mut facts = Facts::new();
+    let c = facts.package("c");
+    let b = facts.package("b");
+    let b_on_c = facts.package("b");
+    facts.on(b_on_c, &[c]);
+    let a = facts.package("a");
+    facts.on(a, &[b]);
+    let main = facts.group("main", &[a], &[]);
+    let test = facts.group("test", &[a], &[(b, b_on_c)]);
+    facts.member("app", &[main, test]);
+    facts.state(
+        "writtenAt",
+        &[
+            Stated::Word("app"),
+            Stated::Node(a),
+            Stated::Value(json!({"file": "app.lock"})),
+        ],
+    );
+    let doc = facts.finish();
+    assert_eq!(breaks(&doc), Vec::new());
+    let cut = cut(&doc, 0, 0, &[], &mut unmetered()).expect("cut");
+    assert_eq!(written(&cut.document), written(&doc));
+    assert_eq!((cut.dropped, cut.ambiguous), (0, 0));
 }
