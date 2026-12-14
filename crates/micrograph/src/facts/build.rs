@@ -10,6 +10,7 @@ use crate::facts::predicates::{
     DEPENDS_ON, DIRECT, GROUP, INCOMPLETE, MODULE, NAME, PACKAGE, REPLACED, UNRESOLVED, built_ins,
 };
 use crate::facts::value::Values;
+use crate::memory::Share;
 use crate::overlay::ordered::Json;
 use crate::overlay::types::{Type, TypeError, ValueType, fail, same_type, value_type};
 use crate::util::js::compare_code_units;
@@ -609,6 +610,7 @@ impl Builder {
             pools,
             values,
             skipped: Vec::new(),
+            share: Share::default(),
         };
         let merged = document.merge_equal_graphs();
         for graph in numbering.graphs.iter_mut().flatten() {

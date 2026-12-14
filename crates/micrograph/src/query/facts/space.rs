@@ -1,5 +1,6 @@
 use crate::facts::{Document, Sort, Union, Value};
 use crate::query::facts::plan::VSort;
+use crate::util::bytes::HeapBytes;
 use crate::util::js::compare_code_units;
 use crate::work::{Done, Work, error};
 
@@ -15,6 +16,14 @@ pub struct Space {
     pub workspace_starts: Vec<u32>,
     value_rank: Vec<u32>,
     rank_value: Vec<u32>,
+}
+
+impl HeapBytes for Space {
+    fn heap_bytes(&self) -> usize {
+        self.workspace_starts.heap_bytes()
+            + self.value_rank.heap_bytes()
+            + self.rank_value.heap_bytes()
+    }
 }
 
 impl Space {

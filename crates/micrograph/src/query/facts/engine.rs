@@ -5,7 +5,7 @@ use rustc_hash::FxHashSet;
 
 use crate::cache::{Cache, Ledger, Settler, Victims, locked};
 use crate::facts::{Document, PredicateId};
-use crate::memory::Memory;
+use crate::memory::{Drawn, Free, Memory};
 use crate::query::cursor::Chunk as AnswerChunk;
 use crate::query::engine::{Params, RUN_CHUNK_BYTES, check_params};
 use crate::query::facts::answer;
@@ -22,7 +22,7 @@ use crate::query::members::{IdentityHits, Reads, Unresolved};
 use crate::query::model::{Model, Reverses};
 use crate::query::node::Limits;
 use crate::query::relation::{Bounds, Reading, Within};
-use crate::util::bytes::{HeapBytes, arc_bytes};
+use crate::util::bytes::{HeapBytes, arc_bytes, shared_bytes};
 use crate::util::hybrid::{Chunk, Chunks, HybridSet};
 use crate::work::{Done, Meter, Rule, Ticket, Work, default_cache_limit, error, query_error};
 
@@ -48,6 +48,7 @@ pub struct FactEngine {
     ledger: Arc<Ledger>,
     settler: Settler,
     id: u64,
+    _space: Drawn,
 }
 
 impl FactEngine {
@@ -57,8 +58,20 @@ impl FactEngine {
         document: Arc<Document>,
         spec: Arc<FactSpec>,
         marks: Option<&Query>,
-    ) -> Done<FactEngine> {
-        let bytes = document_bytes(&document);
+    ) -> Done<Arc<FactEngine>> {
+        FactEngine::drawing(document, spec, marks, Memory::engine().clone())
+    }
+
+    /// An engine drawing on `memory`, which frees its cache entries no run
+    /// uses when short.
+    pub fn drawing(
+        document: Arc<Document>,
+        spec: Arc<FactSpec>,
+        marks: Option<&Query>,
+        memory: Arc<Memory>,
+    ) -> Done<Arc<FactEngine>> {
+        let bytes = shared_bytes(&document);
+        document.share.draw(&memory, BUILDING, bytes)?;
         let meter = Meter {
             budget: f64::INFINITY,
             time_limit_ms: f64::INFINITY,
@@ -67,6 +80,7 @@ impl FactEngine {
         };
         let catalog = Catalog::new(spec, &document)?;
         let space = Space::new(&document, &mut Work::new("space", &meter))?;
+        let space_drawn = memory.draw(BUILDING, space.heap_bytes())?;
         let reverses = catalog.walks.iter().map(|_| Arc::default()).collect();
         let mut engine = FactEngine {
             document,
@@ -83,9 +97,10 @@ impl FactEngine {
             starts: Cache::default(),
             chunks: Mutex::default(),
             marks: Vec::new(),
-            ledger: Ledger::new(default_cache_limit(bytes), Memory::engine().clone()),
+            ledger: Ledger::new(default_cache_limit(bytes), memory.clone()),
             settler: Settler::default(),
             id: ENGINES.fetch_add(1, Ordering::Relaxed),
+            _space: space_drawn,
         };
         if let Some(marks) = marks {
             let compiled = engine.compile(marks, crate::query::node::LIMITS)?;
@@ -118,6 +133,9 @@ impl FactEngine {
             engine.unresolved = Cache::default();
             engine.hits = Cache::default();
         }
+        let engine = Arc::new(engine);
+        let freer: std::sync::Weak<FactEngine> = Arc::downgrade(&engine);
+        memory.register(freer);
         Ok(engine)
     }
 
@@ -177,13 +195,18 @@ impl FactEngine {
     }
 
     fn settle_once(&self) {
+        self.evict_within(None, Victims::waiting);
+        locked(&self.chunks).prune();
+    }
+
+    fn evict_within(&self, limit: Option<f64>, victims_of: fn(FxHashSet<u64>) -> Victims) {
         let mut held = FxHashSet::default();
         loop {
-            let victims = self.ledger.victims_within(None, &held);
+            let victims = self.ledger.victims_within(limit, &held);
             if victims.is_empty() {
-                break;
+                return;
             }
-            let victims = Victims::waiting(victims);
+            let victims = victims_of(victims);
             // Holders first: a model holds its walk's lists.
             self.models
                 .evict_nested(&victims, |model| model.evict(&victims));
@@ -204,7 +227,6 @@ impl FactEngine {
                     .filter(|&id| self.ledger.alive(id)),
             );
         }
-        locked(&self.chunks).prune();
     }
 
     /// The facts of a predicate over `layout`, as an index built once.
@@ -432,16 +454,15 @@ pub struct SourceReading {
     pub flagged: Vec<i32>,
 }
 
-fn document_bytes(document: &Document) -> usize {
-    let mut bytes = 0;
-    for predicate in 0..document.predicates().len() as u32 {
-        let relation = document.define(predicate);
-        bytes += relation.len() * document.predicates()[predicate as usize].columns.len() * 4;
+const BUILDING: &str = "Building a fact engine";
+
+// Within a run's draw, so it takes no lock another holder has, which may be
+// that run, and never waits on one.
+impl Free for FactEngine {
+    fn free(&self, bytes: usize) -> bool {
+        let before = self.ledger.bytes();
+        let within = before.saturating_sub(bytes) as f64;
+        self.evict_within(Some(within), Victims::at_once);
+        self.ledger.bytes() < before
     }
-    for graph in document.graphs() {
-        for (predicate, relation) in graph.relations() {
-            bytes += relation.len() * document.predicates()[predicate as usize].columns.len() * 4;
-        }
-    }
-    bytes
 }

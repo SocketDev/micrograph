@@ -4,6 +4,7 @@ use serde_json::{Value as Json, json};
 
 use crate::facts::predicates::{INCOMPLETE, UNRESOLVED};
 use crate::facts::{BNode, Builder, Document, Place, Predicate, Sort, Term};
+use crate::memory::Memory;
 use crate::query::engine::{Failure, ParamValue, Params};
 use crate::query::facts::ast::Query;
 use crate::query::facts::engine::FactEngine;
@@ -11,6 +12,7 @@ use crate::query::facts::plan::{VSort, declarations};
 use crate::query::facts::spec::FactSpec;
 use crate::query::facts::stream::Flagged;
 use crate::query::node::LIMITS;
+use crate::util::bytes::{HeapBytes, shared_bytes};
 use crate::work::{Budget, Done, Fail, Meter, Rule, unmetered};
 
 const SPEC: &str = include_str!("micro-sbom.spec.json");
@@ -204,11 +206,11 @@ fn example_of(open: bool, twice: bool) -> (Document, Vec<u32>) {
     (document, nodes)
 }
 
-pub fn engine_of(document: Document) -> FactEngine {
+pub fn engine_of(document: Document) -> Arc<FactEngine> {
     FactEngine::new(Arc::new(document), FactSpec::micro_sbom(), None).expect("an engine")
 }
 
-fn engine_declaring(document: Document, declarations: Json) -> FactEngine {
+fn engine_declaring(document: Document, declarations: Json) -> Arc<FactEngine> {
     let spec = FactSpec::micro_sbom()
         .declaring(&declarations)
         .expect("a spec");
@@ -763,6 +765,35 @@ fn matches_edge_shapes() {
         ),
         json!([])
     );
+}
+
+#[test]
+fn draws_its_document_and_kept_entries_from_one_memory_and_frees_them() {
+    let memory = Memory::new(f64::INFINITY);
+    let engine = FactEngine::drawing(
+        Arc::new(example()),
+        FactSpec::micro_sbom(),
+        None,
+        memory.clone(),
+    )
+    .expect("an engine");
+    let held = memory.drawing().used;
+    assert_eq!(
+        held,
+        shared_bytes(&engine.document) + engine.space.heap_bytes()
+    );
+    let walk = json!({"op": "match", "patterns": [{"walk": "group", "source": "?grp", "node": "?d"}], "select": ["?grp", "?d"]});
+    let answer = ask(&engine, walk.clone()).expect("an answer");
+    let kept = memory.drawing().used - held;
+    assert!(kept > 0 && kept <= engine.ledger().bytes());
+    memory.set_limit((held + kept) as f64);
+    let drawn = memory.draw("A build step", kept).expect("room once freed");
+    assert_eq!(engine.ledger().bytes(), 0);
+    drop(drawn);
+    memory.set_limit(f64::INFINITY);
+    assert_eq!(ask(&engine, walk).expect("an answer"), answer);
+    drop(engine);
+    assert_eq!(memory.drawing().used, 0);
 }
 
 #[test]
