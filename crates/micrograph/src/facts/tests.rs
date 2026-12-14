@@ -1,7 +1,9 @@
 use serde_json::json;
 
+use std::collections::BTreeSet;
+
 use crate::facts::predicates::{
-    DEPENDS_ON, DIRECT, GROUP, MEMBER, NAME, PACKAGE, ROOT, UNRESOLVED, WRITTEN_AT,
+    DEPENDS_ON, DIRECT, GROUP, MEMBER, NAME, PACKAGE, REPLACED, ROOT, UNRESOLVED, WRITTEN_AT,
 };
 use crate::facts::{BNode, Builder, Document, Sort, Term, Value};
 use crate::testing::Random;
@@ -23,10 +25,11 @@ fn edge(builder: &mut Builder, from: BNode, to: BNode) {
 }
 
 fn rows(document: &Document, predicate: u32) -> Vec<Vec<u32>> {
-    let relation = document.define(predicate);
-    (0..relation.len())
-        .map(|at| relation.tuple(at).collect())
-        .collect()
+    let mut rows = Vec::new();
+    document.each_fact(document.define(predicate), |tuple| {
+        rows.push(tuple.to_vec())
+    });
+    rows
 }
 
 #[test]
@@ -184,13 +187,16 @@ fn graphs_hold_sets_and_number_workspaces_by_their_facts() {
     let mut again = builder.graph_at(at);
     assert_eq!(again.workspace(), 2);
     let document = builder.finish(&mut unmetered()).unwrap();
-    let graph = &document.graphs()[0];
+    let graph = document.graph(0);
     assert_eq!(graph.workspaces(), 3);
     let members = graph.relation(MEMBER).unwrap();
     assert_eq!(members.len(), 1);
     let roots = graph.relation(ROOT).unwrap();
-    assert_eq!(roots.column(1), [0, 1]);
-    assert_eq!(members.column(0)[0], roots.column(0)[0]);
+    assert_eq!(roots.stated().column(1).to_vec(), [0, 1]);
+    assert_eq!(
+        members.stated().column(0).get(0),
+        roots.stated().column(0).get(0)
+    );
     assert!(graph.relation(GROUP).is_none());
 }
 
@@ -251,14 +257,15 @@ fn values_are_exact_and_canonical() {
         .state(note, &[Term::Workspace(workspace), Term::Value(&json!(2))])
         .unwrap();
     let document = builder.finish(&mut unmetered()).unwrap();
-    let relation = document.graphs()[0].relation(note).unwrap();
+    let relation = document.graph(0).relation(note).unwrap();
     let texts: Vec<String> = relation
+        .stated()
         .column(1)
         .iter()
-        .map(|&value| document.values().canonical(value))
+        .map(|value| document.values().canonical(value))
         .collect();
     assert_eq!(texts, ["2", r#"{"a":[1.5,"x"],"b":18446744073709551615}"#]);
-    let Value::Object(object) = document.values().get(relation.column(1)[1]) else {
+    let Value::Object(object) = document.values().get(relation.stated().column(1).get(1)) else {
         panic!("an object");
     };
     assert!(matches!(
@@ -329,7 +336,13 @@ fn stored_values_and_predicates_carry_over() {
         .state(note, &[Term::Word(word), Term::Value(&json!(["x", "y"]))])
         .unwrap();
     let first = builder.finish(&mut unmetered()).unwrap();
-    let value = first.graphs()[0].relation(note).unwrap().column(1)[0];
+    let value = first
+        .graph(0)
+        .relation(note)
+        .unwrap()
+        .stated()
+        .column(1)
+        .get(0);
 
     let mut builder = Builder::new(&mut unmetered());
     let again = builder.declare_from(&first, note).unwrap();
@@ -340,7 +353,13 @@ fn stored_values_and_predicates_carry_over() {
         .state(again, &[Term::Word(word), Term::Stored(&first, value)])
         .unwrap();
     let second = builder.finish(&mut unmetered()).unwrap();
-    let copied = second.graphs()[0].relation(again).unwrap().column(1)[0];
+    let copied = second
+        .graph(0)
+        .relation(again)
+        .unwrap()
+        .stated()
+        .column(1)
+        .get(0);
     assert_eq!(second.values().canonical(copied), r#"["x","y"]"#);
 }
 
@@ -376,14 +395,13 @@ fn numbering_maps_what_was_staged() {
 fn shape(document: &Document) -> String {
     let mut graphs: Vec<String> = document
         .graphs()
-        .iter()
         .map(|graph| {
             let relations: Vec<String> = graph
                 .relations()
                 .map(|(predicate, relation)| {
-                    let tuples: Vec<Vec<u32>> = (0..relation.len())
-                        .map(|at| relation.tuple(at).collect())
-                        .collect();
+                    let mut tuples: Vec<Vec<u32>> = Vec::new();
+                    document.each_fact(relation, |tuple| tuples.push(tuple.to_vec()));
+                    tuples.sort();
                     format!("{predicate}{tuples:?}")
                 })
                 .collect();
@@ -495,4 +513,363 @@ fn an_unnamed_group_after_a_dependency_finishes() {
     let (document, numbering) = builder.finish_numbered(&mut unmetered()).unwrap();
     assert_eq!(numbering.nodes, [Some(0), None]);
     assert_eq!(document.groups(), 0);
+}
+
+struct Uses {
+    document: Document,
+    stated: Vec<BTreeSet<String>>,
+}
+
+fn reach_of(
+    group: usize,
+    direct: &[Vec<usize>],
+    replaced: &[Vec<(usize, usize)>],
+    children: &[Vec<usize>],
+) -> BTreeSet<usize> {
+    let mut seen = BTreeSet::new();
+    let mut stack = Vec::new();
+    let push = |node: usize, seen: &mut BTreeSet<usize>, stack: &mut Vec<usize>| {
+        let targets: Vec<usize> = replaced[group]
+            .iter()
+            .filter(|(from, _)| *from == node)
+            .map(|(_, to)| *to)
+            .collect();
+        for target in if targets.is_empty() {
+            vec![node]
+        } else {
+            targets
+        } {
+            if seen.insert(target) {
+                stack.push(target);
+            }
+        }
+    };
+    for &node in &direct[group] {
+        push(node, &mut seen, &mut stack);
+    }
+    while let Some(node) = stack.pop() {
+        for &child in &children[node] {
+            push(child, &mut seen, &mut stack);
+        }
+    }
+    seen
+}
+
+fn uses(seed: u64) -> Uses {
+    let mut random = Random(seed);
+    let mut builder = Builder::new(&mut unmetered());
+    let count = 3 + random.index(8);
+    let nodes: Vec<BNode> = (0..count)
+        .map(|at| package(&mut builder, &format!("p{at}")))
+        .collect();
+    let mut children = vec![Vec::new(); count];
+    for (from, list) in children.iter_mut().enumerate() {
+        for to in 0..count {
+            if random.below(4) == 0 {
+                list.push(to);
+                edge(&mut builder, nodes[from], nodes[to]);
+            }
+        }
+    }
+    let groups = 1 + random.index(4);
+    let mut direct = vec![Vec::new(); groups];
+    let mut replaced = vec![Vec::new(); groups];
+    let group_nodes: Vec<BNode> = (0..groups)
+        .map(|at| {
+            let group = builder.group().unwrap();
+            let name = builder.word(&format!("g{at}")).unwrap();
+            builder
+                .define(NAME, &[Term::Node(group), Term::Word(name)])
+                .unwrap();
+            for _ in 0..1 + random.index(2) {
+                let node = random.index(count);
+                direct[at].push(node);
+                builder
+                    .define(DIRECT, &[Term::Node(group), Term::Node(nodes[node])])
+                    .unwrap();
+            }
+            if random.below(3) == 0 {
+                let (from, to) = (random.index(count), random.index(count));
+                replaced[at].push((from, to));
+                builder
+                    .define(
+                        REPLACED,
+                        &[
+                            Term::Node(group),
+                            Term::Node(nodes[from]),
+                            Term::Node(nodes[to]),
+                        ],
+                    )
+                    .unwrap();
+            }
+            group
+        })
+        .collect();
+    let used = builder
+        .declare(
+            "test.use",
+            &[Sort::Workspace, Sort::Word, Sort::Group, Sort::Dependency],
+            Some(&json!({"type": "string"})),
+            &[],
+        )
+        .unwrap();
+    let written = builder
+        .declare(
+            "test.at",
+            &[Sort::Workspace, Sort::Word, Sort::Dependency],
+            Some(&json!({"type": "string"})),
+            &[],
+        )
+        .unwrap();
+    let keys = [builder.word("k0").unwrap(), builder.word("k1").unwrap()];
+    let mut stated = Vec::new();
+    for _ in 0..1 + random.index(2) {
+        let mut facts = BTreeSet::new();
+        let mut graph = builder.graph();
+        let workspace = graph.workspace();
+        let mut reached = vec![BTreeSet::new(); keys.len()];
+        for (key, &word) in keys.iter().enumerate() {
+            for (group, &group_node) in group_nodes.iter().enumerate() {
+                if random.below(2) == 0 {
+                    graph
+                        .state(
+                            GROUP,
+                            &[
+                                Term::Workspace(workspace),
+                                Term::Word(word),
+                                Term::Node(group_node),
+                            ],
+                        )
+                        .unwrap();
+                    reached[key].extend(reach_of(group, &direct, &replaced, &children));
+                }
+            }
+        }
+        for (node, &dependency) in nodes.iter().enumerate() {
+            for value in ["x", "y"] {
+                let every = random.below(2) == 0;
+                for (key, &word) in keys.iter().enumerate() {
+                    let state = if reached[key].contains(&node) {
+                        every || random.below(2) == 0
+                    } else {
+                        random.below(5) == 0
+                    };
+                    if state {
+                        graph
+                            .state(
+                                written,
+                                &[
+                                    Term::Workspace(workspace),
+                                    Term::Word(word),
+                                    Term::Node(dependency),
+                                    Term::Value(&json!(value)),
+                                ],
+                            )
+                            .unwrap();
+                        facts.insert(format!("at k{key} p{node} {value}"));
+                    }
+                }
+            }
+        }
+        for (key, &word) in keys.iter().enumerate() {
+            for (group, &group_node) in group_nodes.iter().enumerate() {
+                let reach = reach_of(group, &direct, &replaced, &children);
+                for value in ["a", "b", "c"] {
+                    let every = random.below(2) == 0;
+                    for (node, &dependency) in nodes.iter().enumerate() {
+                        let state = if reach.contains(&node) {
+                            every || random.below(2) == 0
+                        } else {
+                            random.below(5) == 0
+                        };
+                        if state {
+                            graph
+                                .state(
+                                    used,
+                                    &[
+                                        Term::Workspace(workspace),
+                                        Term::Word(word),
+                                        Term::Node(group_node),
+                                        Term::Node(dependency),
+                                        Term::Value(&json!(value)),
+                                    ],
+                                )
+                                .unwrap();
+                            facts.insert(format!("k{key} g{group} p{node} {value}"));
+                        }
+                    }
+                }
+            }
+        }
+        stated.push(facts);
+    }
+    Uses {
+        document: builder.finish(&mut unmetered()).unwrap(),
+        stated,
+    }
+}
+
+fn use_facts(document: &Document) -> Vec<BTreeSet<String>> {
+    let names = |predicate| {
+        let mut names = std::collections::HashMap::new();
+        document.each_fact(document.define(predicate), |tuple| {
+            names.insert(tuple[0], document.words().get(tuple[1]).to_string());
+        });
+        names
+    };
+    let (packages, groups) = (names(PACKAGE), names(NAME));
+    let used = document.predicate("test.use").unwrap();
+    let written = document.predicate("test.at").unwrap();
+    document
+        .graphs()
+        .map(|graph| {
+            let mut facts = BTreeSet::new();
+            if let Some(relation) = graph.relation(written) {
+                document.each_fact(relation, |tuple| {
+                    let Value::Text(value) = document.values().get(tuple[3]) else {
+                        panic!("a string");
+                    };
+                    facts.insert(format!(
+                        "at {} {} {value}",
+                        document.words().get(tuple[1]),
+                        packages[&tuple[2]]
+                    ));
+                });
+            }
+            if let Some(relation) = graph.relation(used) {
+                document.each_fact(relation, |tuple| {
+                    let Value::Text(value) = document.values().get(tuple[4]) else {
+                        panic!("a string");
+                    };
+                    facts.insert(format!(
+                        "{} {} {} {value}",
+                        document.words().get(tuple[1]),
+                        groups[&tuple[2]],
+                        packages[&tuple[3]]
+                    ));
+                });
+            }
+            facts
+        })
+        .collect()
+}
+
+#[test]
+fn covered_facts_expand_to_exactly_the_facts_stated() {
+    let (mut covered, mut kept) = (BTreeSet::new(), 0);
+    for seed in 1..200 {
+        let x = uses(seed);
+        assert_eq!(use_facts(&x.document), x.stated, "seed {seed}");
+        let mut text = Vec::new();
+        x.document.write(&mut text, &mut unmetered()).unwrap();
+        let read = Document::read(&text, &mut unmetered()).unwrap();
+        let (mut written, mut stated) = (use_facts(&read), x.stated.clone());
+        written.sort();
+        stated.sort();
+        assert_eq!(written, stated, "seed {seed}");
+        for graph in x.document.graphs() {
+            for (_, relation) in graph.relations() {
+                if let Some(cover) = relation.covered().filter(|cover| !cover.tuples.is_empty()) {
+                    covered.insert(format!("{:?}", cover.universe));
+                }
+                kept += relation.stated().len();
+            }
+        }
+        let y = uses(seed + 1000);
+        let composed =
+            crate::facts::compose(&[&x.document, &y.document, &x.document], &mut unmetered())
+                .unwrap();
+        assert_eq!(
+            composed.graphs().len(),
+            x.document.graphs().len() + y.document.graphs().len(),
+            "seed {seed}"
+        );
+        let mut expected: Vec<_> = x.stated.iter().chain(&y.stated).cloned().collect();
+        let mut found = use_facts(&composed);
+        expected.sort();
+        expected.dedup();
+        found.sort();
+        assert_eq!(found, expected, "seed {seed}");
+    }
+    assert_eq!(covered.len(), 2, "{covered:?}");
+    assert!(kept > 0);
+}
+
+#[test]
+fn covering_looks_no_further_than_the_facts() {
+    let mut builder = Builder::new(&mut unmetered());
+    let chain: Vec<BNode> = (0..2000)
+        .map(|at| package(&mut builder, &format!("p{at}")))
+        .collect();
+    for pair in chain.windows(2) {
+        edge(&mut builder, pair[0], pair[1]);
+    }
+    let group = builder.group().unwrap();
+    let name = builder.word("g").unwrap();
+    builder
+        .define(NAME, &[Term::Node(group), Term::Word(name)])
+        .unwrap();
+    builder
+        .define(DIRECT, &[Term::Node(group), Term::Node(chain[0])])
+        .unwrap();
+    let used = builder
+        .declare(
+            "test.use",
+            &[Sort::Workspace, Sort::Word, Sort::Group, Sort::Dependency],
+            Some(&json!({"type": "string"})),
+            &[],
+        )
+        .unwrap();
+    let written = builder
+        .declare(
+            "test.at",
+            &[Sort::Workspace, Sort::Word, Sort::Dependency],
+            Some(&json!({"type": "string"})),
+            &[],
+        )
+        .unwrap();
+    let key = builder.word("k").unwrap();
+    let mut graph = builder.graph();
+    let workspace = graph.workspace();
+    graph
+        .state(
+            GROUP,
+            &[
+                Term::Workspace(workspace),
+                Term::Word(key),
+                Term::Node(group),
+            ],
+        )
+        .unwrap();
+    for at in [0, 1999] {
+        graph
+            .state(
+                used,
+                &[
+                    Term::Workspace(workspace),
+                    Term::Word(key),
+                    Term::Node(group),
+                    Term::Node(chain[at]),
+                    Term::Value(&json!("x")),
+                ],
+            )
+            .unwrap();
+        graph
+            .state(
+                written,
+                &[
+                    Term::Workspace(workspace),
+                    Term::Word(key),
+                    Term::Node(chain[at]),
+                    Term::Value(&json!("x")),
+                ],
+            )
+            .unwrap();
+    }
+    let document = builder.finish(&mut unmetered()).unwrap();
+    for predicate in [used, written] {
+        let relation = document.graph(0).relation(predicate).unwrap();
+        assert!(relation.covered().is_none());
+        assert_eq!(relation.stated().len(), 2);
+    }
 }

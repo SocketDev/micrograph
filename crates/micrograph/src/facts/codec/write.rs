@@ -6,7 +6,8 @@ use crate::facts::codec::layout::{
     named_tables, same_context, table_key, type_name,
 };
 use crate::facts::codec::numbers::{Encoding, Nat, numbers_json, tuples_to_numbers};
-use crate::facts::model::{Document, Place, Predicate, PredicateId, Relation, Sort, ValueId};
+
+use crate::facts::model::{Document, Place, Predicate, PredicateId, Sort, Stored, ValueId};
 use crate::facts::value::{Value, Values};
 use crate::overlay::json::write_string;
 use crate::overlay::ordered::Json;
@@ -32,21 +33,18 @@ struct Table {
     items: BTreeSet<ValueId>,
 }
 
-struct Planned<'d> {
+struct Planned {
     predicate: PredicateId,
-    relation: Relation<'d>,
+    relation: Stored,
     codings: Vec<Coding>,
 }
 
-pub fn text<'d>(document: &'d Document, encoding: Encoding) -> Done<String> {
+pub fn text(document: &Document, encoding: Encoding) -> Done<String> {
     let used: Vec<bool> = (0..document.predicates.len())
         .map(|predicate| {
             document.predicates[predicate].built_in
                 || document.define[predicate].len > 0
-                || document
-                    .graphs
-                    .iter()
-                    .any(|graph| graph.relation(predicate as PredicateId).is_some())
+                || document.stated_in_graphs(predicate as PredicateId)
         })
         .collect();
     let declarations = Declarations::of(document, &used)?;
@@ -88,61 +86,61 @@ pub fn text<'d>(document: &'d Document, encoding: Encoding) -> Done<String> {
         .collect();
     let values = &document.values;
 
-    let plan =
-        |predicate: PredicateId, relation: Relation<'d>, tables: &mut Vec<Table>| -> Planned<'d> {
-            let declared = &document.predicates[predicate as usize];
-            let value_columns = declared
-                .columns
-                .iter()
-                .filter(|sort| matches!(sort, Sort::Value(_)))
-                .count();
-            let codings = declared
-                .columns
-                .iter()
-                .enumerate()
-                .map(|(column, sort)| match sort {
-                    Sort::Value(value_type) if is_unit(value_type) => Coding::Unit,
-                    Sort::Value(value_type) if is_table_kind(value_type, true) => {
-                        let table = table_of(
-                            tables,
-                            value_type,
-                            &key[predicate as usize],
-                            column,
-                            value_columns,
-                        );
-                        if inline_shorter(values, value_type, relation.column(column), encoding) {
-                            Coding::Inline
-                        } else {
-                            Coding::Table(table)
-                        }
+    let plan = |predicate: PredicateId, relation: Stored, tables: &mut Vec<Table>| -> Planned {
+        let declared = &document.predicates[predicate as usize];
+        let value_columns = declared
+            .columns
+            .iter()
+            .filter(|sort| matches!(sort, Sort::Value(_)))
+            .count();
+        let codings = declared
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(column, sort)| match sort {
+                Sort::Value(value_type) if is_unit(value_type) => Coding::Unit,
+                Sort::Value(value_type) if is_table_kind(value_type, true) => {
+                    let table = table_of(
+                        tables,
+                        value_type,
+                        &key[predicate as usize],
+                        column,
+                        value_columns,
+                    );
+                    if inline_shorter(values, value_type, &relation.columns[column], encoding) {
+                        Coding::Inline
+                    } else {
+                        Coding::Table(table)
                     }
-                    Sort::Value(_) => Coding::Scalar,
-                    _ => Coding::Term,
-                })
-                .collect();
-            Planned {
-                predicate,
-                relation,
-                codings,
-            }
-        };
+                }
+                Sort::Value(_) => Coding::Scalar,
+                _ => Coding::Term,
+            })
+            .collect();
+        Planned {
+            predicate,
+            relation,
+            codings,
+        }
+    };
+    let mut expander = document.expander();
     let mut define = Vec::new();
     for (predicate, declared) in document.predicates.iter().enumerate() {
         if declared.place == Place::Define && document.define[predicate].len > 0 {
             define.push(plan(
                 predicate as PredicateId,
-                document.define(predicate as PredicateId),
+                expander.whole(document.define(predicate as PredicateId)),
                 &mut tables,
             ));
         }
     }
     let mut graphs: Vec<Vec<Planned>> = Vec::new();
-    for graph in &document.graphs {
+    for graph in document.graphs() {
         graphs.push(
             graph
                 .relations()
                 .filter(|(_, relation)| !relation.is_empty())
-                .map(|(predicate, relation)| plan(predicate, relation, &mut tables))
+                .map(|(predicate, relation)| plan(predicate, expander.whole(relation), &mut tables))
                 .collect(),
         );
     }
@@ -154,7 +152,7 @@ pub fn text<'d>(document: &'d Document, encoding: Encoding) -> Done<String> {
             let Sort::Value(value_type) = &declared.columns[column] else {
                 continue;
             };
-            for &value in planned.relation.column(column) {
+            for &value in &planned.relation.columns[column] {
                 match coding {
                     Coding::Table(table) => {
                         tables[*table].items.insert(value);
@@ -262,7 +260,7 @@ pub fn text<'d>(document: &'d Document, encoding: Encoding) -> Done<String> {
                     scratch.clear();
                     writing.column(
                         value_type,
-                        planned.relation.column(column),
+                        &planned.relation.columns[column],
                         true,
                         &mut scratch,
                     );
@@ -547,13 +545,13 @@ fn sorted_rows(
     code: &dyn Fn(usize, ValueId) -> Nat,
 ) -> Vec<Row> {
     let declared = &document.predicates[planned.predicate as usize];
-    let relation = planned.relation;
-    let mut rows: Vec<Row> = (0..relation.len())
+    let relation = &planned.relation;
+    let mut rows: Vec<Row> = (0..relation.len)
         .map(|at| {
             let mut numbers = Vec::with_capacity(declared.columns.len());
             let mut inline = Vec::new();
             for (column, sort) in declared.columns.iter().enumerate() {
-                let number = relation.column(column)[at];
+                let number = relation.columns[column][at];
                 match (sort, planned.codings[column]) {
                     (Sort::Word | Sort::Dependency | Sort::Workspace, _) => {
                         numbers.push(number as Nat)
@@ -656,7 +654,7 @@ fn nested(
     };
     match (value_type.named(), values.get(value)) {
         (ValueType::List { items, .. }, Value::List(list)) => {
-            for &item in list.ids() {
+            for item in list.ids() {
                 child(items, item, found);
             }
         }

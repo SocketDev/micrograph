@@ -112,7 +112,7 @@ impl Writing<'_> {
                         unreachable!("a list's value");
                     };
                     lengths.push(list.len() as Nat);
-                    flat.extend_from_slice(list.ids());
+                    flat.extend(list.ids());
                 }
                 out.push('[');
                 numbers_json(&lengths, self.encoding, out);

@@ -1,10 +1,13 @@
 use std::sync::Arc;
 
+use crate::facts::column::Packer;
+use crate::facts::cover::{Contexts, Rows, cover, omitted};
 use crate::facts::model::{
-    Document, Graph, NodeId, Place, Predicate, PredicateId, Sort, Stored, TypeId, ValueId, Words,
+    Document, NodeId, Part, Place, Pooler, Predicate, PredicateId, Sort, Stored, Table, TypeId,
+    ValueId, Words,
 };
 use crate::facts::predicates::{
-    DEPENDS_ON, DIRECT, INCOMPLETE, MODULE, NAME, OPEN_LISTS, PACKAGE, REPLACED, UNRESOLVED,
+    DEPENDS_ON, DIRECT, GROUP, INCOMPLETE, MODULE, NAME, OPEN_LISTS, PACKAGE, REPLACED, UNRESOLVED,
     built_ins,
 };
 use crate::facts::value::Values;
@@ -440,17 +443,30 @@ impl Builder {
         for (predicate, rows) in define.iter_mut().enumerate() {
             let columns = &predicates[predicate].columns;
             numbers.renumber(columns, rows, None);
-            stored.push(Stored::from_rows(columns.len(), std::mem::take(rows)));
+            stored.push(Table::pack(&Stored::from_rows(
+                columns.len(),
+                std::mem::take(rows),
+            )));
         }
         let mut workspaces = Vec::with_capacity(graphs.len());
-        let graphs = graphs
-            .into_iter()
-            .map(|staged| {
-                let (graph, order) = numbers.graph(&predicates, &ranks, staged);
-                workspaces.push(order);
-                graph
-            })
+        let mut counts = Packer::default();
+        let mut poolers: Vec<Pooler> = predicates
+            .iter()
+            .map(|predicate| Pooler::new(&predicate.columns))
             .collect();
+        let mut contexts = Contexts::indexed(&stored, dependency_count);
+        for staged in graphs {
+            counts.push(staged.workspaces);
+            let (parts, order) = numbers.graph(&predicates, &ranks, staged, &mut contexts);
+            workspaces.push(order);
+            let mut parts = parts.into_iter().peekable();
+            for (predicate, pooler) in poolers.iter_mut().enumerate() {
+                let part = parts.next_if(|(at, _)| *at as usize == predicate);
+                pooler.push(part.as_ref().map(|(_, part)| part));
+            }
+        }
+        let pools = poolers.into_iter().map(Pooler::finish).collect();
+        drop(contexts);
         let nodes = dependency_rank
             .iter()
             .map(|&rank| (rank != u32::MAX).then_some(rank))
@@ -471,7 +487,8 @@ impl Builder {
             groups: group_count,
             predicates,
             define: stored,
-            graphs,
+            workspaces: counts.finish(),
+            pools,
             values,
             skipped: Vec::new(),
         };
@@ -740,25 +757,54 @@ impl Numbers<'_> {
         }
     }
 
-    fn graph(&self, predicates: &[Predicate], ranks: &[u32], staged: Staged) -> (Graph, Vec<u32>) {
+    fn graph(
+        &self,
+        predicates: &[Predicate],
+        ranks: &[u32],
+        staged: Staged,
+        contexts: &mut Contexts,
+    ) -> (Vec<(PredicateId, Part)>, Vec<u32>) {
         let mut facts: Vec<(PredicateId, Vec<u32>)> = staged.facts.into_iter().collect();
         facts.sort_unstable_by_key(|(predicate, _)| *predicate);
         for (predicate, rows) in &mut facts {
             self.renumber(&predicates[*predicate as usize].columns, rows, None);
         }
         let order = workspace_order(staged.workspaces, predicates, ranks, &facts);
-        let graph = Graph {
-            workspaces: staged.workspaces,
-            relations: facts
-                .into_iter()
-                .map(|(predicate, mut rows)| {
-                    let columns = &predicates[predicate as usize].columns;
-                    renumber_workspaces(columns, &mut rows, &order);
-                    (predicate, Stored::from_rows(columns.len(), rows))
-                })
-                .collect(),
-        };
-        (graph, order)
+        let mut relations: Vec<(PredicateId, Stored)> = facts
+            .into_iter()
+            .map(|(predicate, mut rows)| {
+                let columns = &predicates[predicate as usize].columns;
+                renumber_workspaces(columns, &mut rows, &order);
+                (predicate, Stored::from_rows(columns.len(), rows))
+            })
+            .collect();
+        let groups = relations
+            .iter()
+            .position(|(predicate, _)| *predicate == GROUP)
+            .map(|at| relations.remove(at).1);
+        contexts.next_graph();
+        let mut parts: Vec<(PredicateId, Part)> = relations
+            .into_iter()
+            .map(|(predicate, stored)| {
+                let columns = &predicates[predicate as usize].columns;
+                let part = match omitted(columns) {
+                    Some((omitted, universe)) => cover(
+                        stored,
+                        omitted,
+                        universe,
+                        contexts,
+                        groups.as_ref().map(|groups| groups as &dyn Rows),
+                    ),
+                    None => Part::stated(stored),
+                };
+                (predicate, part)
+            })
+            .collect();
+        if let Some(groups) = groups {
+            let at = parts.partition_point(|(predicate, _)| *predicate < GROUP);
+            parts.insert(at, (GROUP, Part::stated(groups)));
+        }
+        (parts, order)
     }
 }
 

@@ -168,23 +168,24 @@ fn sample() -> Document {
 fn shape(document: &Document) -> String {
     let mut graphs: Vec<String> = document
         .graphs()
-        .iter()
         .map(|graph| {
             let mut relations: Vec<String> = graph
                 .relations()
                 .map(|(predicate, relation)| {
-                    let tuples: Vec<Vec<String>> = (0..relation.len())
-                        .map(|at| {
-                            relation
-                                .tuple(at)
+                    let mut tuples: Vec<Vec<String>> = Vec::new();
+                    document.each_fact(relation, |tuple| {
+                        tuples.push(
+                            tuple
+                                .iter()
                                 .zip(document.predicates()[predicate as usize].columns.iter())
-                                .map(|(number, sort)| match sort {
+                                .map(|(&number, sort)| match sort {
                                     Sort::Value(_) => document.values().canonical(number),
                                     _ => number.to_string(),
                                 })
-                                .collect()
-                        })
-                        .collect();
+                                .collect(),
+                        )
+                    });
+                    tuples.sort();
                     format!(
                         "{}{tuples:?}",
                         document.predicates()[predicate as usize].name
@@ -198,10 +199,10 @@ fn shape(document: &Document) -> String {
     graphs.sort();
     let define: Vec<String> = (0..document.predicates().len() as u32)
         .map(|predicate| {
-            let relation = document.define(predicate);
-            let tuples: Vec<Vec<u32>> = (0..relation.len())
-                .map(|at| relation.tuple(at).collect())
-                .collect();
+            let mut tuples: Vec<Vec<u32>> = Vec::new();
+            document.each_fact(document.define(predicate), |tuple| {
+                tuples.push(tuple.to_vec())
+            });
             format!("{tuples:?}")
         })
         .collect();
@@ -413,12 +414,11 @@ fn keys_count_the_declarations_a_reader_skips() {
     assert_eq!(read.skipped().len(), 2);
     let mut values: Vec<String> = read
         .graphs()
-        .iter()
         .flat_map(|graph| graph.relations())
         .filter(|(predicate, _)| &*read.predicates()[*predicate as usize].name == "foo")
         .map(|(predicate, relation)| {
             let sort = &read.predicates()[predicate as usize].columns[0];
-            let value = read.values().canonical(relation.column(1)[0]);
+            let value = read.values().canonical(relation.stated().column(1).get(0));
             format!("{sort:?} {value}")
         })
         .collect();
@@ -496,7 +496,7 @@ fn hostile_numbers_are_refused_or_cost_their_size() {
     assert_eq!(far.dependencies(), 1);
     assert_eq!(
         far.words()
-            .get(far.define(PACKAGE).tuple(0).nth(1).unwrap()),
+            .get(far.define(PACKAGE).stated().tuple(0).nth(1).unwrap()),
         "b"
     );
 }

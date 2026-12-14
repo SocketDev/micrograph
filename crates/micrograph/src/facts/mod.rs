@@ -2,7 +2,9 @@
 
 mod build;
 mod codec;
+mod column;
 mod compose;
+mod cover;
 mod model;
 pub mod predicates;
 #[cfg(test)]
@@ -10,9 +12,11 @@ mod tests;
 mod value;
 
 pub use build::{BNode, BWord, Builder, GraphBuilder, Numbering, Term};
+pub use column::Column;
 pub use compose::compose;
+pub use cover::Universe;
 pub use model::{
-    Document, Graph, NodeId, Place, Predicate, PredicateId, Relation, Skipped, Sort, TypeId,
-    ValueId, WordId, Words, WorkspaceId,
+    Covered, Document, Graph, NodeId, Place, Predicate, PredicateId, Relation, Skipped, Sort,
+    Tuples, TypeId, ValueId, WordId, Words, WorkspaceId,
 };
 pub use value::{Value, ValueList, ValueObject, Values};
