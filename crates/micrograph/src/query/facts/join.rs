@@ -87,7 +87,7 @@ struct Join<'a, 'r> {
     visited: Vec<u64>,
     kept: Ticket,
     deduped_len: usize,
-    // The bytes of the closures `sets` keeps.
+    // The bytes of the sets `sets` keeps.
     remembered: usize,
 }
 
@@ -710,8 +710,8 @@ impl Join<'_, '_> {
         Ok(true)
     }
 
-    // Keeps a closure for its next use from the same term, forgetting every one kept once
-    // they pass `REMEMBERED`: one per term would hold the square of the terms.
+    // Keeps a set for its next use from the same term, forgetting every one kept once they
+    // pass `REMEMBERED`: a closure per term would hold the square of the terms.
     fn remember(&mut self, key: (usize, u32), set: &HybridSet) -> Done<()> {
         let bytes = size_of::<((usize, u32), HybridSet)>()
             + set.heap_bytes()
@@ -805,8 +805,7 @@ impl Join<'_, '_> {
                     }
                     None => HybridSet::below([], lists.nodes, work)?,
                 };
-                self.kept.room(&mut self.sets, 1)?;
-                self.sets.insert((atom, term), set.clone());
+                self.remember((atom, term), &set)?;
                 Some(set)
             }
             Access::Closure {
@@ -1311,16 +1310,16 @@ fn read_open_lists(
                 work.steps(nodes.div_ceil(64))?;
                 let mut visited = vec![0u64; nodes.div_ceil(64)];
                 let mut frontier: Vec<u32> = Vec::new();
+                let mut _frontier = work.ticket();
                 for &term in smallest.terms() {
                     work.one()?;
                     if (term as usize) < nodes && admits(&lists, term) {
                         set_bit(&mut visited, term as usize);
-                        held.room(&mut frontier, 1)?;
+                        _frontier.room(&mut frontier, 1)?;
                         frontier.push(term);
                     }
                 }
                 let mut steps = 0;
-                let mut _frontier = work.ticket();
                 while !frontier.is_empty() {
                     for &node in &frontier {
                         for (lists, _) in &reads {

@@ -2229,3 +2229,89 @@ fn forgets_closures_past_a_bound() {
     let (held, _) = allocated_beyond_held(&engine, &cyclic);
     assert!(held < 96e6, "{held}");
 }
+
+fn items_of(json: &str, into: &mut Vec<Json>) {
+    let chunk: Json = serde_json::from_str(json).expect("a chunk's JSON");
+    match chunk["chunk"].as_str() {
+        Some("items") => into.extend(chunk["value"]["items"].as_array().expect("items").clone()),
+        _ => assert_eq!(chunk["status"], "ok", "{json}"),
+    }
+}
+
+#[test]
+fn answers_runs_in_flight_together_as_each_alone() {
+    let engine = engine_of(wide_document(1 << 9, 1 << 5));
+    let every = json!({"op": "match", "patterns": [fact("package", &[var("_"), var("?x")])], "select": ["?x"]});
+    let compiled: Vec<_> = [
+        json!({"op": "dependents", "packages": every}),
+        json!({"op": "introducedBy", "packages": every, "byPackage": true}),
+        json!({"op": "why", "packages": every, "k": 2, "total": true, "bySource": true}),
+        json!({"op": "match", "patterns": [{"walk": "group", "source": "?g", "node": "?d"}, fact("package", &[var("?d"), var("?x")])], "select": ["?g", "?x"]}),
+        json!({"op": "match", "patterns": [{"closure": "dependsOn", "from": "?a", "to": "?b"}], "select": ["?a", "?b"]}),
+    ]
+    .iter()
+    .map(|query| {
+        let query = Query::parse(&query.to_string()).expect("a query");
+        engine.compile(&query, LIMITS).expect("compiled")
+    })
+    .collect();
+    let alone: Vec<Vec<Json>> = compiled
+        .iter()
+        .map(|compiled| {
+            let mut items = Vec::new();
+            engine
+                .run(compiled, &Params::default(), &free(), &mut |chunk| {
+                    items_of(&chunk.json, &mut items)
+                })
+                .expect("an answer");
+            items
+        })
+        .collect();
+    // Every entry no run uses goes as soon as it may, so runs in flight build, share and
+    // lose them between each other's chunks.
+    engine.ledger().set_limit(0.0);
+    let mut cursors: Vec<_> = compiled
+        .iter()
+        .map(|compiled| {
+            engine
+                .start(compiled, &Params::default(), &free())
+                .expect("a cursor")
+        })
+        .collect();
+    let mut together = vec![Vec::new(); cursors.len()];
+    let mut open: Vec<usize> = (0..cursors.len()).collect();
+    while !open.is_empty() {
+        open.retain(|&at| {
+            let chunk = cursors[at].next(&engine, 1, usize::MAX).expect("a chunk");
+            items_of(&chunk.json, &mut together[at]);
+            !chunk.end
+        });
+    }
+    assert_eq!(together, alone);
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..4)
+            .map(|first| {
+                let (engine, compiled) = (&engine, &compiled);
+                scope.spawn(move || {
+                    (0..compiled.len())
+                        .map(|at| (first + at) % compiled.len())
+                        .map(|at| {
+                            let mut items = Vec::new();
+                            engine
+                                .run(&compiled[at], &Params::default(), &free(), &mut |chunk| {
+                                    items_of(&chunk.json, &mut items)
+                                })
+                                .expect("an answer");
+                            (at, items)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        for thread in threads {
+            for (at, items) in thread.join().expect("a thread") {
+                assert_eq!(items, alone[at]);
+            }
+        }
+    });
+}

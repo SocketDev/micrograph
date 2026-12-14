@@ -627,8 +627,8 @@ impl Rows for Tuples<'_> {
     }
 }
 
-/// Expands covered facts, keeping what it learns across relations; it indexes the
-/// document's reach once a relation is covered.
+/// Expands covered facts, keeping what it learns across relations; it builds what expanding
+/// needs once a relation is covered.
 pub struct Expander<'d> {
     define: &'d [Table],
     dependencies: u32,

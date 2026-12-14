@@ -439,7 +439,11 @@ pub fn reach(
 ) -> Done<Rows> {
     let engine = run.engine;
     let domain = domain(run.engine);
-    let Listed { targets, .. } = listers(run, packages, work)?;
+    let Listed {
+        targets,
+        held: _targets,
+        ..
+    } = listers(run, packages, work)?;
     let through = through(run, within, work)?;
     let mut found_held = work.ticket();
     let mut found: Vec<i32> = Vec::new();

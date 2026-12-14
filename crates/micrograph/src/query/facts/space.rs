@@ -30,7 +30,8 @@ impl HeapBytes for Space {
 }
 
 impl Space {
-    /// What it holds, and its scratch while it builds, drawn by `drawn` before it is made.
+    /// Its value numbering, and the scratch that orders it, drawn by `drawn` before they are
+    /// made.
     pub fn new(document: &Document, drawn: &mut Drawn, work: &mut Work) -> Done<Space> {
         let mut workspace_starts = Vec::with_capacity(document.graphs().len() + 1);
         let mut total: u64 = 0;
@@ -76,16 +77,20 @@ impl Space {
                 text.clear();
                 values.write_canonical(at, &mut text);
                 if texts.capacity() < texts.len() + text.len() {
-                    let capacity = (texts.len() + text.len()).max(2 * texts.capacity());
-                    drawn.grow(BUILDING, capacity - texts.capacity())?;
+                    let (had, capacity) = (
+                        texts.capacity(),
+                        (texts.len() + text.len()).max(2 * texts.capacity()),
+                    );
+                    drawn.grow(BUILDING, capacity)?;
                     texts.reserve_exact(capacity - texts.len());
+                    drawn.settle(drawn.bytes() - had);
                 }
                 texts.push_str(&text);
                 ends.push(texts.len());
             }
             let text_of = |at: u32| &texts[ends[at as usize]..ends[at as usize + 1]];
             rank_value = (0..count as u32).collect();
-            rank_value.sort_by(|&x, &y| compare_code_units(text_of(x), text_of(y)));
+            rank_value.sort_unstable_by(|&x, &y| compare_code_units(text_of(x), text_of(y)));
             value_rank = vec![0; rank_value.len()];
             for (rank, &value) in rank_value.iter().enumerate() {
                 value_rank[value as usize] = rank as u32;
