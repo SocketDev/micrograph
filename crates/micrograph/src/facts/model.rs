@@ -7,12 +7,16 @@ use crate::facts::column::{Column, Packed, Packer};
 use crate::facts::cover::{Contexts, Rows, Universe, omitted};
 use crate::facts::predicates::GROUP;
 use crate::facts::value::Values;
+use crate::memory::Share;
 use crate::overlay::types::{ValueType, same_type};
+use crate::util::bytes::HeapBytes;
 use crate::util::js::compare_code_units;
-use crate::work::{Done, Work};
+use crate::util::seeded::HashMap;
+use crate::work::{Done, Work, error};
 
 pub type WordId = u32;
-/// Dependencies are `0..D`, groups `D..D + G`, in every node, dependency and group column.
+/// Dependencies are `0..D`, groups `D..D + G`, in every dependency and group column; a
+/// union column numbers a group in its own sort, `0..G`.
 pub type NodeId = u32;
 pub type WorkspaceId = u32;
 pub type ValueId = u32;
@@ -25,9 +29,8 @@ pub enum Sort {
     Word,
     Dependency,
     Group,
-    /// A dependency or a group.
-    Node,
     Workspace,
+    Union(Union),
     Value(Arc<ValueType>),
 }
 
@@ -35,9 +38,88 @@ impl Sort {
     pub fn same(&self, other: &Sort) -> bool {
         match (self, other) {
             (Sort::Value(x), Sort::Value(y)) => same_type(x, y),
+            (Sort::Union(x), Sort::Union(y)) => x == y,
             (Sort::Value(_), _) | (_, Sort::Value(_)) => false,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
+    }
+
+    /// A term's own sort and its number there.
+    pub fn split(&self, number: u32) -> (&Sort, u32) {
+        match self {
+            Sort::Union(union) => {
+                let (sort, number) = union.split(u128::from(number));
+                (sort, number as u32)
+            }
+            sort => (sort, number),
+        }
+    }
+
+    /// The number in this column of term `number` of `sort`, if it takes that sort.
+    pub fn join(&self, sort: &Sort, number: u32) -> Option<u32> {
+        match self {
+            Sort::Union(union) => u32::try_from(union.join(sort, u128::from(number))?).ok(),
+            _ => self.same(sort).then_some(number),
+        }
+    }
+
+    pub fn holds(&self, sort: &Sort) -> bool {
+        match self {
+            Sort::Union(union) => union.sorts().any(|known| known.same(sort)),
+            _ => self.same(sort),
+        }
+    }
+}
+
+/// Two or more term sorts. A term of the union is `n·k + j`: `n` its number
+/// in its own sort, `j` its sort's place among the union's `k` sorts in
+/// the order word, dependency, group, workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Union(u8);
+
+static TERM_SORTS: [Sort; 4] = [Sort::Word, Sort::Dependency, Sort::Group, Sort::Workspace];
+
+impl Union {
+    pub const NODE: Union = Union(0b0110);
+
+    pub fn of(sorts: &[Sort]) -> Option<Union> {
+        let mut mask = 0u8;
+        for sort in sorts {
+            let bit = 1 << TERM_SORTS.iter().position(|term| term.same(sort))?;
+            if mask & bit != 0 {
+                return None;
+            }
+            mask |= bit;
+        }
+        (mask.count_ones() >= 2).then_some(Union(mask))
+    }
+
+    pub fn sorts(self) -> impl Iterator<Item = &'static Sort> {
+        TERM_SORTS
+            .iter()
+            .enumerate()
+            .filter(move |(at, _)| self.0 & (1 << at) != 0)
+            .map(|(_, sort)| sort)
+    }
+
+    fn count(self) -> u128 {
+        u128::from(self.0.count_ones())
+    }
+
+    /// `number` of a term of `sort`, if the union holds it.
+    pub fn join(self, sort: &Sort, number: u128) -> Option<u128> {
+        let place = self.sorts().position(|known| known.same(sort))?;
+        number.checked_mul(self.count())?.checked_add(place as u128)
+    }
+
+    /// A term's sort and its number in that sort.
+    pub fn split(self, number: u128) -> (&'static Sort, u128) {
+        let place = (number % self.count()) as usize;
+        let sort = self
+            .sorts()
+            .nth(place)
+            .expect("a place among the union's sorts");
+        (sort, number / self.count())
     }
 }
 
@@ -67,6 +149,24 @@ pub struct Words {
     texts: String,
     /// Where each word ends in `texts`.
     ends: Packed,
+}
+
+impl HeapBytes for Words {
+    fn heap_bytes(&self) -> usize {
+        self.texts.heap_bytes() + self.ends.heap_bytes()
+    }
+}
+
+impl HeapBytes for Predicate {
+    fn heap_bytes(&self) -> usize {
+        self.name.heap_bytes() + self.columns.len() * size_of::<Sort>()
+    }
+}
+
+impl HeapBytes for Skipped {
+    fn heap_bytes(&self) -> usize {
+        self.at.heap_bytes()
+    }
 }
 
 impl Words {
@@ -185,6 +285,12 @@ impl Stored {
 pub(crate) struct Table {
     pub len: usize,
     pub columns: Box<[Packed]>,
+}
+
+impl HeapBytes for Table {
+    fn heap_bytes(&self) -> usize {
+        self.columns.heap_bytes()
+    }
 }
 
 impl Table {
@@ -321,6 +427,16 @@ impl Pooler {
             covered_at: self.covered_at.finish(),
             lens: self.lens.finish(),
         }
+    }
+}
+
+impl HeapBytes for Pool {
+    fn heap_bytes(&self) -> usize {
+        self.stated.heap_bytes()
+            + self.covered.heap_bytes()
+            + self.stated_at.heap_bytes()
+            + self.covered_at.heap_bytes()
+            + self.lens.heap_bytes()
     }
 }
 
@@ -496,17 +612,18 @@ impl PartialEq for Tuples<'_> {
 }
 
 impl Rows for Tuples<'_> {
+    fn len(&self) -> usize {
+        if self.width() == 0 { 0 } else { self.len }
+    }
+
     fn at(&self, column: usize, row: usize) -> u32 {
         self.column(column).get(row)
     }
 
-    fn rows_of(&self, first: u32) -> Range<usize> {
-        if self.width() == 0 {
-            return 0..0;
-        }
-        let column = self.column(0);
-        column.partition_point(0..self.len, |x| x < first)
-            ..column.partition_point(0..self.len, |x| x <= first)
+    fn find(&self, column: usize, rows: Range<usize>, value: u32) -> Range<usize> {
+        let column = self.column(column);
+        column.partition_point(rows.clone(), |x| x < value)
+            ..column.partition_point(rows, |x| x <= value)
     }
 }
 
@@ -571,6 +688,19 @@ pub struct Document {
     pub(crate) pools: Vec<Pool>,
     pub(crate) values: Values,
     pub(crate) skipped: Vec<Skipped>,
+    pub(crate) share: Share,
+}
+
+impl HeapBytes for Document {
+    fn heap_bytes(&self) -> usize {
+        self.words.heap_bytes()
+            + self.predicates.heap_bytes()
+            + self.define.heap_bytes()
+            + self.workspaces.heap_bytes()
+            + self.pools.heap_bytes()
+            + self.values.heap_bytes()
+            + self.skipped.heap_bytes()
+    }
 }
 
 impl Document {
@@ -580,6 +710,37 @@ impl Document {
 
     pub fn write(&self, out: &mut impl std::io::Write, work: &mut Work) -> Done<()> {
         codec::write(self, out, work)
+    }
+
+    /// Writes the document as if it stated no fact of the graph predicates
+    /// `unwritten`: their facts, declarations, and the words and numbers only
+    /// they use are left out.
+    pub fn write_without(
+        &self,
+        unwritten: &[PredicateId],
+        out: &mut impl std::io::Write,
+        work: &mut Work,
+    ) -> Done<()> {
+        for &predicate in unwritten {
+            match self.predicates.get(predicate as usize) {
+                Some(declared) if declared.place == Place::Graph => {}
+                Some(declared) => {
+                    return error(format!(
+                        "Predicate {} states no graph's facts",
+                        declared.name
+                    ));
+                }
+                None => return error(format!("No predicate {predicate}")),
+            }
+        }
+        if unwritten
+            .iter()
+            .any(|&predicate| self.stated_in_graphs(predicate))
+        {
+            crate::facts::compose::without(self, unwritten, work)?.write(out, work)
+        } else {
+            self.write(out, work)
+        }
     }
 
     pub fn words(&self) -> &Words {
@@ -645,8 +806,41 @@ impl Document {
             .is_some_and(|pool| pool.lens.len() > 0)
     }
 
-    /// Only the graphs `kept`, in that order.
-    pub(crate) fn keep_graphs(&mut self, kept: &[usize]) {
+    /// Equal graphs as one; per graph, the number of the one it is.
+    pub(crate) fn merge_equal_graphs(&mut self) -> Vec<u32> {
+        let count = self.graphs().len();
+        let mut kept: Vec<usize> = Vec::with_capacity(count);
+        let mut merged = Vec::with_capacity(count);
+        let mut alike: HashMap<Vec<(PredicateId, usize)>, Vec<u32>> = HashMap::default();
+        for at in 0..count {
+            let graph = self.graph(at);
+            let mut shape = vec![(PredicateId::MAX, graph.workspaces() as usize)];
+            shape.extend(
+                graph
+                    .relations()
+                    .map(|(predicate, relation)| (predicate, relation.len())),
+            );
+            let places = alike.entry(shape).or_default();
+            match places
+                .iter()
+                .find(|&&place| same_graph(self.graph(kept[place as usize]), graph))
+            {
+                Some(&place) => merged.push(place),
+                None => {
+                    let place = kept.len() as u32;
+                    places.push(place);
+                    merged.push(place);
+                    kept.push(at);
+                }
+            }
+        }
+        if kept.len() < count {
+            self.keep_graphs(&kept);
+        }
+        merged
+    }
+
+    fn keep_graphs(&mut self, kept: &[usize]) {
         let pools = std::mem::take(&mut self.pools);
         self.pools = pools
             .into_iter()
@@ -680,4 +874,15 @@ impl Document {
     pub fn skipped(&self) -> &[Skipped] {
         &self.skipped
     }
+}
+
+fn same_graph(x: Graph<'_>, y: Graph<'_>) -> bool {
+    x.workspaces() == y.workspaces()
+        && x.relations().count() == y.relations().count()
+        && x.relations().zip(y.relations()).all(|((p, a), (q, b))| {
+            p == q
+                && a.len() == b.len()
+                && a.stated() == b.stated()
+                && a.covered().map(|cover| cover.tuples) == b.covered().map(|cover| cover.tuples)
+        })
 }

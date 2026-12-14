@@ -26,6 +26,14 @@ function isGraphQueryNative(value: unknown): value is GraphQueryNative {
     typeof value.textReader === 'function' &&
     'NativeLockfileWorkspace' in value &&
     typeof value.NativeLockfileWorkspace === 'function' &&
+    'NativeFactWriter' in value &&
+    typeof value.NativeFactWriter === 'function' &&
+    'readFactDocument' in value &&
+    typeof value.readFactDocument === 'function' &&
+    'composeFactDocuments' in value &&
+    typeof value.composeFactDocuments === 'function' &&
+    'factEngineOf' in value &&
+    typeof value.factEngineOf === 'function' &&
     'NativeLockfileWriter' in value &&
     typeof value.NativeLockfileWriter === 'function' &&
     'singleMemberGraphOf' in value &&
@@ -43,7 +51,11 @@ function isGraphQueryNative(value: unknown): value is GraphQueryNative {
     'setEngineThreads' in value &&
     typeof value.setEngineThreads === 'function' &&
     'engineThreads' in value &&
-    typeof value.engineThreads === 'function'
+    typeof value.engineThreads === 'function' &&
+    'setEngineMemoryLimit' in value &&
+    typeof value.setEngineMemoryLimit === 'function' &&
+    'engineMemory' in value &&
+    typeof value.engineMemory === 'function'
   )
 }
 

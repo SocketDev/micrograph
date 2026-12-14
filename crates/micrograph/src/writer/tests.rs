@@ -1,0 +1,778 @@
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::thread;
+
+use serde_json::json;
+
+use crate::facts::predicates::{
+    DECLARED_AT, DEPENDS_ON, DIRECT, GROUP, INCOMPLETE, MEMBER, MEMBER_PACKAGE, MODULE, NAME,
+    PACKAGE, REPLACED, ROOT, UNREACHED, UNRESOLVED,
+};
+use crate::facts::{Document, PredicateId, Values};
+use crate::writer::{Shape, Statements, Tag, WorkspaceInput, Writer};
+
+/// A workspace input built by name.
+#[derive(Default)]
+struct Input(WorkspaceInput);
+
+impl Input {
+    fn word(&mut self, text: &str) -> u32 {
+        self.0.words.push(text.into());
+        self.0.words.len() as u32 - 1
+    }
+
+    fn dependency(&mut self, id: &str) -> u32 {
+        let word = self.word(id);
+        self.0.entries.push(word as i32);
+        self.0.entry_flags.push(0);
+        self.0.entries.len() as u32 - 1
+    }
+
+    fn member(&mut self, key: &str) -> u32 {
+        let word = self.word(key);
+        self.0.members.push(word);
+        self.0.members.len() as u32 - 1
+    }
+
+    fn module(&mut self, member: u32) -> u32 {
+        self.0.entries.push(!(member as i32));
+        self.0.entry_flags.push(0);
+        self.0.entries.len() as u32 - 1
+    }
+
+    fn group(&mut self, member: u32, name: &str, direct: &[u32]) -> u32 {
+        let word = self.word(name);
+        self.0.groups.extend([member, word]);
+        self.0.group_flags.push(0);
+        let group = self.0.group_flags.len() as u32 - 1;
+        for &entry in direct {
+            self.0.direct.extend([group, entry]);
+        }
+        group
+    }
+
+    fn depends_on(&mut self, parent: u32, children: &[u32]) {
+        for &child in children {
+            self.0.depends_on.extend([parent, child]);
+        }
+    }
+
+    fn state(
+        &mut self,
+        predicate: PredicateId,
+        shape: Shape,
+        a: u32,
+        b: u32,
+        value: Option<serde_json::Value>,
+    ) {
+        let taken = u32::from(value.is_some());
+        if let Some(value) = value {
+            self.0.statements.value(&value.to_string());
+        }
+        self.0
+            .statements
+            .rows
+            .extend([predicate, shape as u32, a, b, taken]);
+    }
+
+    fn terms(&mut self, predicate: PredicateId, terms: &[[u32; 3]], values: &[serde_json::Value]) {
+        stated(&mut self.0.statements, predicate, terms, values);
+    }
+}
+
+fn stated(
+    statements: &mut Statements,
+    predicate: PredicateId,
+    terms: &[[u32; 3]],
+    values: &[serde_json::Value],
+) {
+    let start = statements.terms.len() as u32 / 3;
+    statements.terms.extend(terms.iter().flatten());
+    for value in values {
+        statements.value(&value.to_string());
+    }
+    statements.rows.extend([
+        predicate,
+        Shape::Terms as u32,
+        start,
+        terms.len() as u32,
+        values.len() as u32,
+    ]);
+}
+
+fn word(at: u32) -> [u32; 3] {
+    [Tag::Word as u32, at, 0]
+}
+
+const WORKSPACE: [u32; 3] = [Tag::Workspace as u32, 0, 0];
+
+fn group(at: u32) -> [u32; 3] {
+    [Tag::Group as u32, at, 0]
+}
+
+fn of_member(member: u32, entry: u32) -> [u32; 3] {
+    [Tag::MemberDependency as u32, member, entry]
+}
+
+fn of_group(group: u32, entry: u32) -> [u32; 3] {
+    [Tag::GroupDependency as u32, group, entry]
+}
+
+fn declared() -> (Writer, Vec<PredicateId>) {
+    Writer::new(&json!([
+        ["test.scope", {"context": ["workspace", "word", "group", "dependency"], "value": {"type": "string"}}],
+        ["test.at", {"context": ["workspace", "word", "dependency"], "value": {"type": "string"}}],
+        ["test.registry", {"context": ["word"], "value": {"type": "string"}}],
+    ]))
+    .unwrap()
+}
+
+fn facts(document: &Document, graph: Option<usize>, predicate: PredicateId) -> BTreeSet<String> {
+    let text = |sorts: &[crate::facts::Sort], tuple: &[u32]| -> String {
+        sorts
+            .iter()
+            .zip(tuple)
+            .map(|(sort, &number)| match sort {
+                crate::facts::Sort::Word => document.words().get(number).to_string(),
+                crate::facts::Sort::Value(_) => document.values().canonical(number),
+                _ => number.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let sorts = document.predicates()[predicate as usize].columns.clone();
+    let relation = match graph {
+        None => Some(document.define(predicate)),
+        Some(at) => document.graph(at).relation(predicate),
+    };
+    let mut found = BTreeSet::new();
+    if let Some(relation) = relation {
+        document.each_fact(relation, |tuple| {
+            found.insert(text(&sorts, tuple));
+        });
+    }
+    found
+}
+
+fn set(items: &[&str]) -> BTreeSet<String> {
+    items.iter().map(|item| item.to_string()).collect()
+}
+
+fn bytes(document: &Document) -> Vec<u8> {
+    let mut text = Vec::new();
+    document
+        .write(&mut text, &mut crate::work::unmetered())
+        .unwrap();
+    text
+}
+
+#[test]
+fn a_project_becomes_its_facts() {
+    let (writer, _) = declared();
+    let producer = writer.producer(&["example-tool".into()], &[], &[]).unwrap();
+    let mut input = Input::default();
+    let [alpha, beta, gamma] =
+        ["alpha@1.0.0", "beta@2.0.0", "gamma@3.0.0"].map(|id| input.dependency(id));
+    input.depends_on(alpha, &[gamma]);
+    input.depends_on(beta, &[gamma]);
+    let project = input.member(".");
+    input.0.roots.push(project);
+    input.group(project, "main", &[alpha, beta]);
+    assert!(writer.commit(producer, input.0).unwrap().is_empty());
+    let document = writer.finish().unwrap().document;
+    assert_eq!(
+        facts(&document, None, PACKAGE),
+        set(&["0 alpha@1.0.0", "1 beta@2.0.0", "2 gamma@3.0.0"])
+    );
+    assert_eq!(facts(&document, None, DEPENDS_ON), set(&["0 2", "1 2"]));
+    assert_eq!(facts(&document, None, DIRECT), set(&["3 0", "3 1"]));
+    assert_eq!(facts(&document, Some(0), MEMBER), set(&["0 ."]));
+    assert_eq!(facts(&document, Some(0), ROOT), set(&["0 ."]));
+    assert_eq!(facts(&document, Some(0), GROUP), set(&["0 . 3"]));
+    assert!(facts(&document, Some(0), UNREACHED).is_empty());
+}
+
+#[test]
+fn members_resolved_apart_are_replacements() {
+    let (writer, _) = declared();
+    let producer = writer.producer(&["example-tool".into()], &[], &[]).unwrap();
+    let mut input = Input::default();
+    let [alpha, beta, gamma1] =
+        ["alpha@1.0.0", "beta@2.0.0", "gamma@1.0.0"].map(|id| input.dependency(id));
+    input.depends_on(alpha, &[beta]);
+    input.depends_on(beta, &[gamma1]);
+    let [lib_alpha, lib_beta, gamma2] =
+        ["alpha@1.0.0", "beta@2.0.0", "gamma@2.0.0"].map(|id| input.dependency(id));
+    input.depends_on(lib_alpha, &[lib_beta]);
+    input.depends_on(lib_beta, &[gamma2]);
+    for key in ["app", "cli"] {
+        let member = input.member(key);
+        input.group(member, "main", &[alpha]);
+    }
+    let lib = input.member("lib");
+    input.group(lib, "main", &[lib_alpha]);
+    assert!(writer.commit(producer, input.0).unwrap().is_empty());
+    let document = writer.finish().unwrap().document;
+    assert_eq!(document.groups(), 2);
+    assert_eq!(facts(&document, None, REPLACED).len(), 1);
+    assert_eq!(facts(&document, None, NAME), set(&["5 main", "6 main"]));
+    assert_eq!(facts(&document, None, PACKAGE).len(), 5);
+}
+
+#[test]
+fn cycles_members_and_flags_reach_the_facts() {
+    let (writer, _) = declared();
+    let producer = writer.producer(&["example-tool".into()], &[], &[]).unwrap();
+    let mut input = Input::default();
+    let lib = input.member("lib");
+    let app = input.member("app");
+    let [alpha, beta] = ["alpha@1.0.0", "beta@2.0.0"].map(|id| input.dependency(id));
+    input.depends_on(alpha, &[beta]);
+    input.depends_on(beta, &[alpha]);
+    input.0.entry_flags[beta as usize] = 1;
+    let uses_lib = input.module(lib);
+    input.depends_on(uses_lib, &[alpha]);
+    input.group(app, "main", &[uses_lib]);
+    input.group(lib, "main", &[alpha]);
+    let orphan = input.dependency("orphan@1.0.0");
+    let _ = orphan;
+    assert!(writer.commit(producer, input.0).unwrap().is_empty());
+    let document = writer.finish().unwrap().document;
+    assert_eq!(facts(&document, None, MODULE).len(), 1);
+    assert_eq!(facts(&document, None, UNRESOLVED).len(), 1);
+    assert_eq!(facts(&document, Some(0), UNREACHED).len(), 1);
+    let cyclic = facts(&document, None, DEPENDS_ON);
+    assert!(cyclic.len() >= 3, "{cyclic:?}");
+}
+
+#[test]
+fn a_reference_naming_nothing_is_reported_and_the_rest_stated() {
+    let (writer, ids) = declared();
+    let producer = writer.producer(&["example-tool".into()], &[], &[]).unwrap();
+    let mut input = Input::default();
+    let [alpha, beta] = ["alpha@1.0.0", "beta@2.0.0"].map(|id| input.dependency(id));
+    let app = input.member("app");
+    let main = input.group(app, "main", &[alpha]);
+    input.state(ids[0], Shape::GroupDependency, main, beta, Some(json!("x")));
+    input.state(
+        ids[0],
+        Shape::GroupDependency,
+        main,
+        alpha,
+        Some(json!("y")),
+    );
+    input.state(ids[1], Shape::MemberDependency, app, beta, Some(json!("z")));
+    let unnamed = writer.commit(producer, input.0).unwrap();
+    assert_eq!(
+        unnamed,
+        [
+            "test.scope: Group main of member app reaches no entry 1 (beta@2.0.0)",
+            "test.at: Member app reaches no entry 1 (beta@2.0.0)"
+        ]
+    );
+    let document = writer.finish().unwrap().document;
+    assert_eq!(facts(&document, Some(0), ids[0]), set(&["0 app 2 0 \"y\""]));
+}
+
+#[test]
+fn a_statement_at_a_group_covers_its_dependencies() {
+    let (writer, ids) = declared();
+    let producer = writer.producer(&["example-tool".into()], &[], &[]).unwrap();
+    let mut input = Input::default();
+    let [alpha, beta] = ["alpha@1.0.0", "beta@2.0.0"].map(|id| input.dependency(id));
+    input.depends_on(alpha, &[beta]);
+    let app = input.member("app");
+    let main = input.group(app, "main", &[alpha]);
+    input.state(ids[0], Shape::Group, main, 0, Some(json!("test")));
+    input.state(
+        ids[1],
+        Shape::MemberDependency,
+        app,
+        beta,
+        Some(json!("lock")),
+    );
+    writer.commit(producer, input.0).unwrap();
+    let mut packages = Statements::default();
+    packages.words.push("alpha@1.0.0".into());
+    packages.value("\"npm\"");
+    packages.rows.extend([ids[2], Shape::One as u32, 0, 0, 1]);
+    writer.state(producer, &packages).unwrap();
+    let document = writer.finish().unwrap().document;
+    let relation = document.graph(0).relation(ids[0]).unwrap();
+    assert!(relation.covered().is_some());
+    assert_eq!(
+        facts(&document, Some(0), ids[0]),
+        set(&["0 app 2 0 \"test\"", "0 app 2 1 \"test\""])
+    );
+    assert_eq!(
+        facts(&document, Some(0), ids[1]),
+        set(&["0 app 1 \"lock\""])
+    );
+    assert_eq!(
+        facts(&document, Some(0), ids[2]),
+        set(&["alpha@1.0.0 \"npm\""])
+    );
+}
+
+fn workspace(seed: u32) -> WorkspaceInput {
+    let mut input = Input::default();
+    let entries: Vec<u32> = (0..20)
+        .map(|at| input.dependency(&format!("p{}@1.0.{}", (at * 7 + seed) % 11, at % 3)))
+        .collect();
+    for (at, &entry) in entries.iter().enumerate() {
+        let children: Vec<u32> = entries
+            .iter()
+            .enumerate()
+            .filter(|&(child, _)| (child * 13 + at * 5 + seed as usize).is_multiple_of(9))
+            .map(|(_, &child)| child)
+            .collect();
+        input.depends_on(entry, &children);
+    }
+    for key in 0..3 {
+        let member = input.member(&format!("m{key}"));
+        input.group(member, "main", &[entries[(key * 3 + seed as usize) % 20]]);
+        input.group(member, "test", &[entries[(key * 5 + 1) % 20]]);
+    }
+    input.0
+}
+
+#[test]
+fn producers_commit_at_once_as_they_would_in_turn() {
+    let one_by_one = {
+        let (writer, _) = declared();
+        for seed in 0..8 {
+            let producer = writer.producer(&[format!("tool{seed}")], &[], &[]).unwrap();
+            for part in 0..3 {
+                writer.commit(producer, workspace(seed * 3 + part)).unwrap();
+            }
+        }
+        bytes(&writer.finish().unwrap().document)
+    };
+    let (writer, _) = declared();
+    let writer = Arc::new(writer);
+    let producers: Vec<u32> = (0..8)
+        .map(|seed| writer.producer(&[format!("tool{seed}")], &[], &[]).unwrap())
+        .collect();
+    let threads: Vec<_> = producers
+        .into_iter()
+        .rev()
+        .map(|producer| {
+            let writer = writer.clone();
+            thread::spawn(move || {
+                for part in 0..3 {
+                    writer
+                        .commit(producer, workspace(producer * 3 + part))
+                        .unwrap();
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    let writer = Arc::into_inner(writer).unwrap();
+    assert_eq!(bytes(&writer.finish().unwrap().document), one_by_one);
+}
+
+fn hidden(stated: bool) -> crate::writer::Built {
+    let (writer, ids) = Writer::new(&json!([
+        ["test.hidden", {"context": ["word"], "value": {"type": "string"}, "written": false}],
+    ]))
+    .unwrap();
+    let producer = writer.producer(&["example-tool".into()], &[], &[]).unwrap();
+    let mut input = Input::default();
+    let alpha = input.dependency("alpha@1.0.0");
+    let app = input.member("app");
+    input.group(app, "main", &[alpha]);
+    writer.commit(producer, input.0).unwrap();
+    if stated {
+        let mut packages = Statements::default();
+        packages.words.push("only-hidden@1.0.0".into());
+        packages.value("\"kept\"");
+        packages.rows.extend([ids[0], Shape::One as u32, 0, 0, 1]);
+        writer.state(producer, &packages).unwrap();
+    }
+    writer.finish().unwrap()
+}
+
+#[test]
+fn an_unwritten_predicate_is_held_and_left_out_of_the_text() {
+    let built = hidden(true);
+    let id = built
+        .document
+        .predicates()
+        .iter()
+        .position(|predicate| &*predicate.name == "test.hidden")
+        .unwrap() as PredicateId;
+    assert_eq!(
+        facts(&built.document, Some(0), id),
+        set(&["only-hidden@1.0.0 \"kept\""])
+    );
+    let text = |built: &crate::writer::Built| {
+        let mut text = Vec::new();
+        built.write(&mut text).unwrap();
+        text
+    };
+    assert_eq!(text(&built), bytes(&hidden(false).document));
+    let composed = crate::writer::compose_documents(&[&built, &hidden(false)]).unwrap();
+    assert_eq!(text(&composed), bytes(&hidden(false).document));
+}
+
+#[test]
+fn a_refused_commit_states_nothing() {
+    let (writer, ids) = declared();
+    let producer = writer.producer(&["example-tool".into()], &[], &[]).unwrap();
+    let mut input = Input::default();
+    let alpha = input.dependency("alpha@1.0.0");
+    let app = input.member("app");
+    let main = input.group(app, "main", &[alpha]);
+    input.state(ids[0], Shape::Group, main, 0, Some(json!(1)));
+    assert!(writer.commit(producer, input.0).is_err());
+    let mut refused = Input::default();
+    let app = refused.member("app");
+    refused.state(ids[0], Shape::One, app, 0, Some(json!("test")));
+    assert!(writer.commit(producer, refused.0).is_err());
+    let bad: [fn(&mut WorkspaceInput); 4] = [
+        |input| input.roots.push(7),
+        |input| input.member_packages.extend([7, 0]),
+        |input| input.member_packages.push(0),
+        |input| input.entry_flags[0] = 4,
+    ];
+    for bad in bad {
+        let mut input = Input::default();
+        let alpha = input.dependency("alpha@1.0.0");
+        let app = input.member("app");
+        input.group(app, "main", &[alpha]);
+        bad(&mut input.0);
+        assert!(writer.commit(producer, input.0).is_err());
+    }
+    let document = writer.finish().unwrap().document;
+    assert_eq!(document.dependencies(), 0);
+    assert!(facts(&document, Some(0), MEMBER).is_empty());
+}
+
+#[test]
+fn a_value_text_reads_as_its_parsed_value() {
+    for text in [
+        r#"{"file":"a","start":1,"end":2}"#,
+        r#"{"b":1,"a":[true,false,null],"b":"last"}"#,
+        r#"[1.0,-0,0.5,-3,0,-9223372036854775808,18446744073709551615,18446744073709551616,1e3]"#,
+        r#""é😀\n""#,
+        r#""\u00e9\ud83d\ude00\n""#,
+        r#"{"a":{"":[]},"a ":{}}"#,
+        r#"{"\u0061":{"":[]},"a":1,"a\n":{}}"#,
+        " 7 ",
+    ] {
+        let mut read = Values::default();
+        let id = super::json::read(&mut super::json::Reading::new(&mut read), text).unwrap();
+        let mut parsed = Values::default();
+        let expected = parsed.json(&serde_json::from_str(text).unwrap());
+        assert_eq!(read.canonical(id), parsed.canonical(expected), "{text}");
+    }
+    for text in ["", "{", "[1,]", "1 2", r#""\ud800""#, "1e400", "nul"] {
+        assert!(
+            serde_json::from_str::<serde_json::Value>(text).is_err(),
+            "{text}"
+        );
+        let mut values = Values::default();
+        let mut reading = super::json::Reading::new(&mut values);
+        assert!(super::json::read(&mut reading, text).is_err(), "{text}");
+    }
+    for text in [
+        r#""\ufdd0""#,
+        r#"{"\uffff":1}"#,
+        "\"\u{10FFFE}\"",
+        "{\"\u{FDEF}\":1}",
+    ] {
+        let mut values = Values::default();
+        let mut reading = super::json::Reading::new(&mut values);
+        assert!(super::json::read(&mut reading, text).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn a_value_out_of_its_texts_is_refused() {
+    let statements = Statements {
+        texts: b"\"a\"".to_vec(),
+        ends: vec![3, 2, 9],
+        ..Statements::default()
+    };
+    assert_eq!(statements.text(0).ok(), Some("\"a\""));
+    assert!(statements.text(1).is_err());
+    assert!(statements.text(2).is_err());
+    assert!(statements.text(3).is_err());
+    let trailing = Statements {
+        texts: b"\"a\"\"b\"".to_vec(),
+        ends: vec![3],
+        ..Statements::default()
+    };
+    assert!(trailing.parsed().is_err());
+}
+
+fn generic() -> (Writer, Vec<PredicateId>) {
+    Writer::new(&json!([
+        ["test.pair", {"context": ["word", "word"], "values": [{"type": "string"}, {"type": "natural"}]}],
+        ["test.node", {"context": ["workspace", ["dependency", "group"]]}],
+        ["test.uses", {"context": ["dependency", "dependency"], "value": {"type": "string"}}],
+        ["test.in", {"context": [["dependency", "group"], "dependency"]}],
+    ]))
+    .unwrap()
+}
+
+#[test]
+fn terms_name_any_signature_and_values_fill_each_value_column() {
+    let (writer, ids) = generic();
+    let producer = writer.producer(&["example-tool".into()], &[], &[]).unwrap();
+    let mut statements = Statements::default();
+    statements.words.extend(["x".into(), "y".into()]);
+    stated(
+        &mut statements,
+        ids[0],
+        &[word(0), word(1)],
+        &[json!("a"), json!(3)],
+    );
+    writer.state(producer, &statements).unwrap();
+    let mut input = Input::default();
+    let [alpha, beta] = ["alpha@1.0.0", "beta@2.0.0"].map(|id| input.dependency(id));
+    input.depends_on(alpha, &[beta]);
+    let app = input.member("app");
+    let main = input.group(app, "main", &[alpha]);
+    input.terms(ids[1], &[WORKSPACE, group(main)], &[]);
+    input.terms(ids[1], &[WORKSPACE, of_member(app, beta)], &[]);
+    input.terms(
+        ids[2],
+        &[of_member(app, alpha), of_group(main, beta)],
+        &[json!("u")],
+    );
+    assert!(writer.commit(producer, input.0).unwrap().is_empty());
+    let document = writer.finish().unwrap().document;
+    assert_eq!(facts(&document, Some(0), ids[0]), set(&["x y \"a\" 3"]));
+    assert_eq!(facts(&document, Some(0), ids[1]).len(), 2);
+    assert_eq!(facts(&document, Some(0), ids[2]), set(&["0 1 \"u\""]));
+}
+
+#[test]
+fn a_tuple_crosses_only_the_readings_it_names() {
+    let (writer, ids) = generic();
+    let producer = writer.producer(&["example-tool".into()], &[], &[]).unwrap();
+    let mut input = Input::default();
+    let [alpha, beta] = ["alpha@1.0.0", "beta@2.0.0"].map(|id| input.dependency(id));
+    let app = input.member("app");
+    let lib = input.member("lib");
+    let main = input.group(app, "main", &[alpha]);
+    input.group(lib, "main", &[beta]);
+    input.terms(
+        ids[2],
+        &[of_member(app, alpha), of_member(lib, beta)],
+        &[json!("u")],
+    );
+    input.terms(
+        ids[2],
+        &[of_member(app, alpha), of_member(app, beta)],
+        &[json!("v")],
+    );
+    input.terms(ids[3], &[group(main), of_group(main, beta)], &[]);
+    assert_eq!(
+        writer.commit(producer, input.0).unwrap(),
+        [
+            "test.uses: Member app reaches no entry 1 (beta@2.0.0)",
+            "test.in: Group main of member app reaches no entry 1 (beta@2.0.0)",
+        ]
+    );
+    let document = writer.finish().unwrap().document;
+    assert_eq!(facts(&document, Some(0), ids[2]), set(&["0 1 \"u\""]));
+    assert!(facts(&document, Some(0), ids[3]).is_empty());
+}
+
+#[test]
+fn terms_and_values_out_of_their_signature_are_refused() {
+    let (writer, ids) = generic();
+    let producer = writer.producer(&["example-tool".into()], &[], &[]).unwrap();
+    let refused = |terms: &[[u32; 3]], values: &[serde_json::Value]| {
+        let mut statements = Statements::default();
+        statements.words.extend(["x".into(), "y".into()]);
+        stated(&mut statements, ids[0], terms, values);
+        writer.state(producer, &statements).is_err()
+    };
+    let words = [word(0), word(1)];
+    let mut shifted = Statements::default();
+    shifted.words.extend(["x".into(), "y".into()]);
+    stated(&mut shifted, ids[0], &words, &[json!("b"), json!(5)]);
+    stated(&mut shifted, ids[0], &words, &[json!(3)]);
+    assert!(writer.state(producer, &shifted).is_err());
+    assert!(refused(&words, &[json!("a")]));
+    assert!(refused(&words, &[json!("a"), json!(3), json!(4)]));
+    assert!(refused(&words, &[json!(3), json!("a")]));
+    assert!(refused(&[word(0)], &[json!("a"), json!(3)]));
+    assert!(refused(&[word(0), word(2)], &[json!("a"), json!(3)]));
+    assert!(refused(&[word(0), group(0)], &[json!("a"), json!(3)]));
+    assert!(refused(&[word(0), [9, 0, 0]], &[json!("a"), json!(3)]));
+    assert!(!refused(&words, &[json!("a"), json!(3)]));
+    for terms in [
+        [[Tag::Workspace as u32, 1, 0], of_member(0, 0)],
+        [WORKSPACE, of_member(0, 1)],
+    ] {
+        let mut input = Input::default();
+        let alpha = input.dependency("alpha@1.0.0");
+        let app = input.member("app");
+        input.group(app, "main", &[alpha]);
+        input.terms(ids[1], &terms, &[]);
+        assert!(writer.commit(producer, input.0).is_err());
+    }
+    let document = writer.finish().unwrap().document;
+    assert_eq!(facts(&document, Some(0), ids[0]), set(&["x y \"a\" 3"]));
+    assert!(
+        Writer::new(
+            &json!([["test.both", {"context": [], "value": {"type": "string"}, "values": []}]])
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn the_builders_own_predicates_are_refused_of_terms() {
+    let (writer, _) = generic();
+    let producer = writer.producer(&["example-tool".into()], &[], &[]).unwrap();
+    let mut input = Input::default();
+    let alpha = input.dependency("alpha@1.0.0");
+    let app = input.member("app");
+    input.group(app, "main", &[alpha]);
+    let key = input.word("app");
+    input.terms(
+        DECLARED_AT,
+        &[WORKSPACE, word(key), of_member(app, alpha)],
+        &[json!({"file": "pom.xml"})],
+    );
+    assert!(writer.commit(producer, input.0).is_err());
+    let mut input = Input::default();
+    let app = input.member("app");
+    let main = input.group(app, "main", &[]);
+    let ghost = input.word("ghost");
+    input.terms(GROUP, &[WORKSPACE, word(ghost), group(main)], &[]);
+    assert!(writer.commit(producer, input.0).is_err());
+}
+
+#[test]
+fn a_declared_entry_is_read_where_it_is_declared() {
+    let (writer, ids) = declared();
+    let producer = writer.producer(&["example-tool".into()], &[], &[]).unwrap();
+    let mut input = Input::default();
+    let [alpha, beta, gamma] =
+        ["alpha@1.0.0", "beta@2.0.0", "gamma@3.0.0"].map(|id| input.dependency(id));
+    input.depends_on(alpha, &[beta]);
+    let app = input.member("app");
+    let main = input.group(app, "main", &[alpha]);
+    for (entry, at) in [(gamma, "g"), (alpha, "a")] {
+        input.state(
+            DECLARED_AT,
+            Shape::MemberDependency,
+            app,
+            entry,
+            Some(json!({"file": "pom.xml"})),
+        );
+        input.state(ids[1], Shape::MemberDependency, app, entry, Some(json!(at)));
+    }
+    input.state(
+        ids[0],
+        Shape::GroupDependency,
+        main,
+        alpha,
+        Some(json!("s")),
+    );
+    assert!(writer.commit(producer, input.0).unwrap().is_empty());
+    let document = writer.finish().unwrap().document;
+    assert_eq!(facts(&document, Some(0), DECLARED_AT).len(), 2);
+    let node = |text: &str| text.split(' ').rev().nth(1).unwrap().to_string();
+    let at: BTreeSet<String> = facts(&document, Some(0), ids[1])
+        .iter()
+        .map(|fact| node(fact))
+        .collect();
+    let scoped: Vec<String> = facts(&document, Some(0), ids[0])
+        .iter()
+        .map(|fact| node(fact))
+        .collect();
+    assert_eq!(at.len(), 2);
+    assert!(at.contains(&scoped[0]));
+}
+
+#[test]
+fn flags_and_member_packages_reach_the_facts() {
+    let (writer, _) = declared();
+    let producer = writer.producer(&["example-tool".into()], &[], &[]).unwrap();
+    let mut input = Input::default();
+    let alpha = input.dependency("alpha@1.0.0");
+    input.0.entry_flags[alpha as usize] = 2;
+    let app = input.member("app");
+    let main = input.group(app, "main", &[alpha]);
+    input.0.group_flags[main as usize] = 1;
+    let package = input.word("app@1.0.0");
+    input.0.member_packages.extend([app, package]);
+    assert!(writer.commit(producer, input.0).unwrap().is_empty());
+    let document = writer.finish().unwrap().document;
+    assert_eq!(facts(&document, None, INCOMPLETE).len(), 1);
+    assert_eq!(facts(&document, None, UNRESOLVED).len(), 1);
+    assert_eq!(
+        facts(&document, Some(0), MEMBER_PACKAGE),
+        set(&["0 app app@1.0.0"])
+    );
+}
+
+#[test]
+fn declarations_refuse_unknown_keys_and_a_type_defined_apart() {
+    let refused = |declarations: serde_json::Value| Writer::new(&declarations).err().unwrap();
+    let text = json!({"type": "string"});
+    let number = json!({"type": "number"});
+    for declarations in [
+        json!([["x", {"context": ["word"], "writen": false}]]),
+        json!([["t", {"value": text, "context2": []}]]),
+        json!([["t", {"value": text}], ["t", {"value": number}]]),
+        json!([
+            ["t", {"value": text}],
+            ["x", {"context": ["word"], "value": {"type": "ref", "name": "t", "value": number}}]
+        ]),
+        json!([
+            ["x", {"context": ["word"], "value": {"type": "ref", "name": "t", "value": text}}],
+            ["y", {"context": ["word"], "value": {"type": "ref", "name": "t", "value": number}}]
+        ]),
+    ] {
+        refused(declarations);
+    }
+    assert!(
+        Writer::new(&json!([
+            ["t", {"value": text}],
+            ["x", {"context": ["word"], "value": {"type": "ref", "name": "t", "value": text}}]
+        ]))
+        .is_ok()
+    );
+}
+
+#[test]
+fn words_with_a_noncharacter_are_refused() {
+    let (writer, ids) = declared();
+    assert!(writer.producer(&["tool\u{FDD0}".into()], &[], &[]).is_err());
+    let producer = writer.producer(&["example-tool".into()], &[], &[]).unwrap();
+    let mut statements = Statements::default();
+    let word = statements.words.len() as u32;
+    statements.words.push("alpha\u{FFFE}".into());
+    stated(&mut statements, ids[2], &[[0, word, 0]], &[json!("a")]);
+    assert!(writer.state(producer, &statements).is_err());
+    statements.words[0] = "alpha".into();
+    assert!(writer.state(producer, &statements).is_ok());
+    let mut input = Input::default();
+    input.member("app\u{FFFF}");
+    assert!(writer.commit(producer, input.0).is_err());
+    assert!(writer.commit(producer, Input::default().0).is_ok());
+}
+
+#[test]
+fn a_column_takes_any_union_of_two_or_more_sorts() {
+    assert!(Writer::new(&json!([["x", {"context": [["workspace", "word"]]}]])).is_ok());
+    assert!(Writer::new(&json!([["x", {"context": [["word", "dependency", "group"]]}]])).is_ok());
+    for union in [
+        json!(["word"]),
+        json!(["word", "word"]),
+        json!(["word", "node"]),
+    ] {
+        assert!(Writer::new(&json!([["x", {"context": [union]}]])).is_err());
+    }
+}

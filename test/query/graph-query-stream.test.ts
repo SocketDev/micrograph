@@ -4,9 +4,10 @@ import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
 import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
 import { MICRO_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
 import { GraphQueryEngine, Q, collectGraphQuery } from '../../src/query/graph-query.js'
-import { FAILUREACCESS, example } from '../helpers/test-domain.js'
+import { FAILUREACCESS } from '../helpers/test-domain.js'
 import { NATIVE, documentText, listedResult, listedValue, queryEngine } from '../helpers/test-query.js'
 import { dependencyLayers, identity, microSBOMOf, randomModules } from '../helpers/test-utils.js'
+import { RECORD_EXAMPLE } from '../helpers/test-record-example.js'
 
 import type { NativeCursor, NativeEngine, NativeEngineBytes, NativeOverlayValues, NativeSpec } from '../../src/query/graph-query-native.js'
 import type {
@@ -109,7 +110,7 @@ function bytesOf(item: unknown): number {
 }
 
 async function explaining(): Promise<GraphQueryEngine> {
-  const text = example('micro-sbom.md')
+  const text = RECORD_EXAMPLE
   const doc = JSON.parse(text)
   const overlays = await MicroSBOMOverlays.load(text, identity, MICRO_SBOM_OVERLAYS)
   return queryEngine(MICRO_SBOM_SPEC, doc, { overlays })
@@ -160,10 +161,6 @@ function counted(largestBytes?: number): {
     compile(node: string, limits: string | null): { readonly sort: GraphQuerySort; readonly params: string[] } {
       return this.#engine.compile(node, limits)
     }
-    defaultMemoryLimit(): number {
-      return this.#engine.defaultMemoryLimit()
-    }
-
     defaultCacheLimit(): number {
       return this.#engine.defaultCacheLimit()
     }
@@ -334,15 +331,14 @@ describe('stream', () => {
     expect(() => cursor.next(Number.NaN)).toThrow('A chunk cannot hold NaN bytes')
   })
 
-  it("sends the engine's default memory limit unless the host sets one", async () => {
+  it('sends a memory limit only where the host sets one', async () => {
     const { engineOf, sent } = counted()
     const engine = engineOf(documentText(microSBOMOf(randomModules(3))))
     await engine.run(engine.compile(packages))
     await engine.run(engine.compile(packages), { memoryLimit: 1234 })
-    expect(sent().map(options => JSON.parse(options))).toMatchObject([
-      { memoryLimit: engine.defaultMemoryLimit },
-      { memoryLimit: 1234 },
-    ])
+    const [unset, set] = sent().map(options => JSON.parse(options))
+    expect(unset).not.toHaveProperty('memoryLimit')
+    expect(set).toMatchObject({ memoryLimit: 1234 })
   })
 
   it('closes its native cursor as it yields the end', async () => {

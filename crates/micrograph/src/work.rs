@@ -1,13 +1,14 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hash};
 use std::ops::Deref;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
 use crate::cache::{Cost, Ledger, Part, Pins};
+use crate::memory::{Drawn, Memory};
 use crate::util::bytes::{HeapBytes, exact, grown_table, table_bytes};
 use crate::util::hybrid::{Chunk, Chunks, Words};
 use crate::util::js::number;
@@ -63,10 +64,11 @@ pub enum Rule {
     Param,
     Spec,
     Value,
+    Predicate,
 }
 
 impl Rule {
-    pub const ALL: [Rule; 7] = [
+    pub const ALL: [Rule; 8] = [
         Rule::Sort,
         Rule::Overlay,
         Rule::Ref,
@@ -74,6 +76,7 @@ impl Rule {
         Rule::Param,
         Rule::Spec,
         Rule::Value,
+        Rule::Predicate,
     ];
 
     pub fn name(self) -> &'static str {
@@ -85,6 +88,7 @@ impl Rule {
             Rule::Param => "param",
             Rule::Spec => "spec",
             Rule::Value => "value",
+            Rule::Predicate => "predicate",
         }
     }
 }
@@ -108,19 +112,16 @@ pub fn budget_error(operator: &str, limit: f64, budget: Budget) -> Fail {
 const STEPS_PER_CLOCK: f64 = 4096.0;
 const TICKS_PER_CLOCK: u32 = STEPS_PER_CLOCK as u32;
 
-const MEMORY_FLOOR: f64 = 64e6;
-const MEMORY_CEILING: f64 = 500e6;
-const MEMORY_PER_DOCUMENT_BYTE: f64 = 8.0;
-
-pub fn default_memory_limit(document_bytes: usize) -> f64 {
-    (MEMORY_PER_DOCUMENT_BYTE * document_bytes as f64).clamp(MEMORY_FLOOR, MEMORY_CEILING)
-}
+const CACHE_FLOOR: f64 = 64e6;
+const CACHE_CEILING: f64 = 500e6;
 
 pub fn default_cache_limit(document_bytes: usize) -> f64 {
-    (document_bytes as f64)
-        .max(MEMORY_FLOOR)
-        .min(default_memory_limit(document_bytes))
+    (document_bytes as f64).clamp(CACHE_FLOOR, CACHE_CEILING)
 }
+
+// A run draws from the engine this much at a time, so most of its tickets
+// touch only its own counters.
+const SLAB: usize = 1 << 20;
 
 /// The limits a run is metered against, its time counted from when it was asked for.
 pub struct Meter {
@@ -174,8 +175,9 @@ pub struct Work {
     chunks: Chunks,
     ledger: Arc<Ledger>,
     used: FxHashSet<u64>,
-    holding: Ticket,
     frames: Vec<Building>,
+    // The engine draws a kept entry's bytes; the run draws those it builds and does not keep.
+    inlined: Option<Drawn>,
 }
 
 /// The build of a cache entry a run is making, to end with [`crate::cache::Cache::keep`].
@@ -395,33 +397,156 @@ struct Live {
     // The tickets', then the run's own: its chunk tables.
     bytes: AtomicUsize,
     own: AtomicUsize,
+    // The cache entries it uses (B6), whose bytes the engine counts as kept.
+    entries: AtomicUsize,
     held: AtomicUsize,
     // The most since a build's part began.
     mark: AtomicUsize,
+    reserved: AtomicUsize,
+    ended: AtomicBool,
+    memory: Arc<Memory>,
     limit: f64,
     operator: String,
 }
 
+// A run grows what it draws only on the thread running it, which alone gives
+// back while it runs; once it ended, any thread that drops a ticket does. So
+// no give-back races a draw, and plain loads see what they need.
 impl Live {
     fn now(&self) -> usize {
+        self.drawing() + self.entries.load(Ordering::Relaxed)
+    }
+
+    fn drawing(&self) -> usize {
         self.bytes.load(Ordering::Relaxed) + self.own.load(Ordering::Relaxed)
     }
 
-    /// Refuses `more` bytes that would take the run past its limit, else records the peak they make; the caller counts them.
-    fn admit(&self, more: usize) -> Done<()> {
+    fn within_limit(&self, more: usize) -> Done<usize> {
         let now = self.now() + more;
         if now as f64 > self.limit {
             return Err(budget_error(&self.operator, self.limit, Budget::Memory));
         }
-        if now > self.mark.load(Ordering::Relaxed) {
-            self.raise(now);
+        Ok(now)
+    }
+
+    /// Refuses `more` bytes that would take the run past its limit or the
+    /// engine past its own, else records the peak they make; the caller counts them.
+    fn admit(&self, more: usize) -> Done<()> {
+        let now = self.within_limit(more)?;
+        let drawing = self.drawing() + more;
+        if drawing > self.reserved.load(Ordering::Relaxed) {
+            self.draw(drawing)?;
         }
+        self.raise(now);
         Ok(())
     }
 
+    /// As `admit`, counting `more` bytes of tickets.
+    #[inline]
+    fn admit_bytes(&self, more: usize) -> Done<()> {
+        let own = self.own.load(Ordering::Relaxed);
+        let drawing = self.bytes.fetch_add(more, Ordering::Relaxed) + more + own;
+        let now = drawing + self.entries.load(Ordering::Relaxed);
+        if now as f64 > self.limit {
+            self.bytes.fetch_sub(more, Ordering::Relaxed);
+            return Err(budget_error(&self.operator, self.limit, Budget::Memory));
+        }
+        if drawing > self.reserved.load(Ordering::Relaxed)
+            && let Err(fail) = self.draw(drawing)
+        {
+            self.bytes.fetch_sub(more, Ordering::Relaxed);
+            return Err(fail);
+        }
+        self.raise(now);
+        Ok(())
+    }
+
+    /// Holds `more` bytes of cache entries, within the run's limit only.
+    fn hold(&self, more: usize) -> Done<()> {
+        let now = self.within_limit(more)?;
+        self.entries.fetch_add(more, Ordering::Relaxed);
+        self.raise(now);
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn draw(&self, need: usize) -> Done<()> {
+        let short = need.saturating_sub(self.reserved.load(Ordering::Relaxed));
+        let Some(taken) = self
+            .memory
+            .reserve_between(short, short.next_multiple_of(SLAB))
+        else {
+            return Err(self.memory.short(&self.operator));
+        };
+        self.reserved.fetch_add(taken, Ordering::Relaxed);
+        Ok(())
+    }
+
+    // Draws what the run made without asking, made already, and a slab spare if it fits.
+    fn cover(&self) {
+        let short = self
+            .drawing()
+            .saturating_sub(self.reserved.load(Ordering::Relaxed));
+        if short > 0 {
+            let taken = self
+                .memory
+                .charge_between(short, short.next_multiple_of(SLAB));
+            self.reserved.fetch_add(taken, Ordering::Relaxed);
+        }
+    }
+
     fn raise(&self, peak: usize) {
-        self.mark.fetch_max(peak, Ordering::Relaxed);
-        self.held.fetch_max(peak, Ordering::Relaxed);
+        if peak > self.mark.load(Ordering::Relaxed) {
+            self.mark.fetch_max(peak, Ordering::Relaxed);
+            self.held.fetch_max(peak, Ordering::Relaxed);
+        }
+    }
+
+    // On the running thread: keeps up to two slabs spare.
+    #[inline]
+    fn spare(&self) {
+        let keep = self.drawing() + SLAB;
+        if self.reserved.load(Ordering::Relaxed) > keep + SLAB {
+            self.give_back(keep);
+        }
+    }
+
+    // On any thread: an ended run keeps nothing spare.
+    #[inline]
+    fn shrunk(&self) {
+        if self.ended.load(Ordering::Relaxed) {
+            self.give_back(self.drawing());
+        }
+    }
+
+    #[inline(never)]
+    fn give_back(&self, keep: usize) {
+        let cut = self
+            .reserved
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |reserved| {
+                (reserved > keep).then_some(keep)
+            });
+        if let Ok(reserved) = cut {
+            self.memory.release(reserved - keep);
+        }
+    }
+
+    // What the run's tickets still count, in values it kept or answered, stays
+    // drawn; its chunk tables go with it.
+    fn end(&self) {
+        self.entries.store(0, Ordering::Relaxed);
+        self.own.store(0, Ordering::Relaxed);
+        self.ended.store(true, Ordering::Relaxed);
+        self.give_back(self.drawing());
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        let reserved = *self.reserved.get_mut();
+        if reserved > 0 {
+            self.memory.release(reserved);
+        }
     }
 }
 
@@ -439,15 +564,13 @@ impl Ticket {
     }
 
     /// Counts `bytes` from now, refusing before it counts more than the run's limit allows.
+    #[inline]
     pub fn resize(&mut self, bytes: usize) -> Done<()> {
         if bytes <= self.bytes {
             self.shrink(bytes);
             return Ok(());
         }
-        self.live.admit(bytes - self.bytes)?;
-        self.live
-            .bytes
-            .fetch_add(bytes - self.bytes, Ordering::Relaxed);
+        self.live.admit_bytes(bytes - self.bytes)?;
         self.bytes = bytes;
         Ok(())
     }
@@ -482,6 +605,7 @@ impl Ticket {
                 .bytes
                 .fetch_sub(self.bytes - bytes, Ordering::Relaxed);
             self.bytes = bytes;
+            self.live.shrunk();
         }
     }
 
@@ -638,6 +762,7 @@ impl Drop for Ticket {
     fn drop(&mut self) {
         if self.bytes > 0 {
             self.live.bytes.fetch_sub(self.bytes, Ordering::Relaxed);
+            self.live.shrunk();
         }
     }
 }
@@ -886,7 +1011,8 @@ impl<T: HeapBytes> HeapBytes for Counted<T> {
 impl Work {
     /// A run of no engine: what it keeps, its caches' owner keeps.
     pub fn new(operator: &str, meter: &Meter) -> Self {
-        static DETACHED: LazyLock<Arc<Ledger>> = LazyLock::new(|| Ledger::new(f64::INFINITY));
+        static DETACHED: LazyLock<Arc<Ledger>> =
+            LazyLock::new(|| Ledger::new(f64::INFINITY, Memory::new(f64::INFINITY)));
         Work::of(operator, meter, DETACHED.clone())
     }
 
@@ -895,8 +1021,12 @@ impl Work {
         let live = Arc::new(Live {
             bytes: AtomicUsize::new(0),
             own: AtomicUsize::new(0),
+            entries: AtomicUsize::new(0),
             held: AtomicUsize::new(0),
             mark: AtomicUsize::new(0),
+            reserved: AtomicUsize::new(0),
+            ended: AtomicBool::new(false),
+            memory: ledger.memory().clone(),
             limit: meter.memory_limit,
             operator: operator.to_string(),
         });
@@ -906,10 +1036,6 @@ impl Work {
             time_limit_ms: meter.time_limit_ms,
             spent: 0.0,
             built: 0.0,
-            holding: Ticket {
-                live: live.clone(),
-                bytes: 0,
-            },
             live,
             started: meter.asked,
             paused_ms: 0.0,
@@ -925,6 +1051,7 @@ impl Work {
             ledger,
             used: FxHashSet::default(),
             frames: Vec::new(),
+            inlined: None,
         };
         #[cfg(feature = "measure")]
         {
@@ -997,9 +1124,16 @@ impl Work {
             .flat_map(|building| &building.chunks)
             .map(Chunks::bytes)
             .sum();
-        self.live
-            .own
-            .store(self.chunks.bytes() + builds, Ordering::Relaxed);
+        let own = self.chunks.bytes() + builds;
+        let was = self.live.own.load(Ordering::Relaxed);
+        if was != own {
+            self.live.own.store(own, Ordering::Relaxed);
+            if was > own {
+                self.live.spare();
+            } else {
+                self.live.cover();
+            }
+        }
         self.audited();
     }
 
@@ -1073,7 +1207,7 @@ impl Work {
         self.interrupt();
         self.step(replay.steps)?;
         self.live.raise(replay.peak as usize);
-        self.holding.add(replay.added as usize)
+        self.live.hold(replay.added as usize)
     }
 
     /// Begins building an entry, within the build of any entry under way.
@@ -1082,7 +1216,7 @@ impl Work {
         let now = self.live.now();
         self.frames.push(Building {
             held: now as i64,
-            holding: self.holding.bytes() as i64,
+            holding: self.entries() as i64,
             steps: self.spent,
             open: true,
             parts: Vec::new(),
@@ -1099,7 +1233,7 @@ impl Work {
     fn interrupt(&mut self) {
         let now = self.live.now() as i64;
         let mark = self.live.mark.load(Ordering::Relaxed) as i64;
-        let holding = self.holding.bytes() as i64;
+        let holding = self.entries() as i64;
         let spent = self.spent;
         if let Some(building) = self.frames.last_mut()
             && building.open
@@ -1166,7 +1300,7 @@ impl Work {
         self.interrupt();
         let mut building = self.frames.pop().expect("a build under way");
         let added = bytes + chunks + USED_BYTES;
-        if let Err(fail) = self.holding.add(added) {
+        if let Err(fail) = self.live.hold(added) {
             self.reopened();
             return Err(fail);
         }
@@ -1185,6 +1319,7 @@ impl Work {
         Ok(Arc::new(Cost {
             parts: building.parts.into_boxed_slice(),
             held: end,
+            untracked: added,
         }))
     }
 
@@ -1223,12 +1358,22 @@ impl Work {
     /// Ends the build `frame` began without keeping it: it is part of the
     /// build around it, and the run holds `bytes` for what it built.
     pub(crate) fn inlined(&mut self, frame: Frame, bytes: usize) -> Done<()> {
-        let Some(outer) = frame.depth.checked_sub(1) else {
-            self.closed(frame, bytes)?;
-            return Ok(());
+        let held = match frame.depth.checked_sub(1) {
+            None => self.closed(frame, bytes)?.untracked,
+            Some(outer) => {
+                self.abandon(outer);
+                self.live.hold(bytes)?;
+                bytes
+            }
         };
-        self.abandon(outer);
-        self.holding.add(bytes)
+        let memory = &self.live.memory;
+        self.inlined
+            .get_or_insert_with(|| memory.none())
+            .grow(&self.operator, held)
+    }
+
+    fn entries(&self) -> usize {
+        self.live.entries.load(Ordering::Relaxed)
     }
 
     /// Ends the run's use of the cache: what it used may go.
@@ -1248,6 +1393,7 @@ impl Work {
     }
 
     pub fn take(&mut self, bytes: usize) -> Done<Ticket> {
+        self.live.spare();
         let mut ticket = self.ticket();
         ticket.resize(bytes)?;
         Ok(ticket)
@@ -1353,6 +1499,7 @@ impl Work {
 impl Drop for Work {
     fn drop(&mut self) {
         self.unpin();
+        self.live.end();
         #[cfg(feature = "measure")]
         self.unaudited();
     }
@@ -1510,12 +1657,10 @@ mod tests {
     }
 
     #[test]
-    fn default_memory_limit_scales_within_its_bounds() {
-        use super::default_memory_limit;
-        assert_eq!(default_memory_limit(0), 64e6);
-        assert_eq!(default_memory_limit(8_000_000), 64e6);
-        assert_eq!(default_memory_limit(10_000_000), 80e6);
-        assert_eq!(default_memory_limit(62_500_000), 500e6);
-        assert_eq!(default_memory_limit(usize::MAX), 500e6);
+    fn default_cache_limit_scales_within_its_bounds() {
+        use super::default_cache_limit;
+        assert_eq!(default_cache_limit(0), 64e6);
+        assert_eq!(default_cache_limit(80_000_000), 80e6);
+        assert_eq!(default_cache_limit(usize::MAX), 500e6);
     }
 }

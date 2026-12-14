@@ -7,7 +7,7 @@ import { CORPUS_REGISTRIES, corpusSpec } from './test-corpus.js'
 import { valueCoreProblems } from './test-corpus-core.js'
 import { corpusLoadAnswer, corpusRewrite } from './test-corpus-format.js'
 import { corpusStore, documentText } from './test-corpus-store.js'
-import { example } from './test-domain.js'
+import { RECORD_EXAMPLE } from './test-record-example.js'
 
 import type { GraphUnknownPart } from '../../src/graph/graph-builder.js'
 import type { MicroSBOMProblem } from '../../src/format/validate.js'
@@ -89,7 +89,7 @@ function before(base: Doc, key: string, added: Readonly<Record<string, unknown>>
 }
 
 function cases(): ExtensionCase[] {
-  const base: Doc = JSON.parse(example('micro-sbom.md'))
+  const base: Doc = JSON.parse(RECORD_EXAMPLE)
   const overlays = blockOf(base, 'o')
   const declaring = (declarations: unknown[], ...records: unknown[]): Doc => ({ ...before(base, 'o', { e: declarations }), o: [...records, ...overlays] })
   const service = withMember(before(base, 'd', { s: [{ k: [2], n: 'svc' }] }), 'p', 0, { v: [0] })

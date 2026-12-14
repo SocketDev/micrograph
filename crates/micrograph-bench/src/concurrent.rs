@@ -5,8 +5,8 @@ use std::time::Instant;
 use serde::Deserialize;
 
 use micrograph::{
-    Engine, LIMITS, Meter, Node, Overlays, ParamValue, Plan, RUN_CHUNK_BYTES, Records, RunOptions,
-    Spec, Waits,
+    Engine, LIMITS, Memory, Meter, Node, Overlays, ParamValue, Plan, RUN_CHUNK_BYTES, Records,
+    RunOptions, Spec, Waits,
 };
 
 use crate::{
@@ -84,8 +84,8 @@ enum Mode {
 }
 
 enum Shared {
-    Locked(Mutex<Engine>),
-    Free(Engine),
+    Locked(Mutex<Arc<Engine>>),
+    Free(Arc<Engine>),
 }
 
 impl Shared {
@@ -225,7 +225,8 @@ fn measure(
     let engines = (0..if mode == Mode::Many { clients } else { 1 })
         .map(|_| mix.engine(mode))
         .collect::<Result<Vec<_>, _>>()?;
-    let limit = engines[0].with(|engine| memory_limit(engine, engine.default_memory_limit()))?;
+    let limit = memory_limit()?;
+    let refused = Memory::engine().drawing().refused;
     let warmers = if mode == Mode::Free {
         clients
     } else {
@@ -273,6 +274,7 @@ fn measure(
         Ok::<_, String>((all, began.elapsed().as_secs_f64()))
     })?;
     let runs_peak = peak().saturating_sub(start);
+    let drawing = Memory::engine().drawing();
     let cache: usize = engines
         .iter()
         .map(|engine| engine.with(|engine| engine.ledger().bytes()))
@@ -312,11 +314,14 @@ fn measure(
         Mode::One | Mode::Many => String::new(),
     };
     println!(
-        "{name} k={clients}: runs {} in {wall:.2} s, {:.2} runs/s, median {:.1} ms, p90 {:.1} ms, mix {mix_ms:.1} ms, {warmed} {cold_ms:.0} ms{bytes}{waits}{}",
+        "{name} k={clients}: runs {} in {wall:.2} s, {:.2} runs/s, median {:.1} ms, p90 {:.1} ms, mix {mix_ms:.1} ms, {warmed} {cold_ms:.0} ms{bytes}{waits} | engine draws {} MB of {} MB, refused {}{}",
         ms.len(),
         ms.len() as f64 / wall,
         quantile(&ms, 0.5),
         quantile(&ms, 0.9),
+        mb(drawing.used as f64),
+        mb(drawing.limit),
+        drawing.refused - refused,
         failures(&ran.failed),
     );
     Ok(())

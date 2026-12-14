@@ -1,43 +1,28 @@
 use crate::facts::build::{BNode, BWord, Builder, Term};
-use crate::facts::model::{Document, Place, Sort};
+use crate::facts::model::{Document, Place, PredicateId, Sort};
 use crate::work::{Done, Work};
 
 /// The union of the documents' facts, nodes merged by §5; equal graphs are one.
 pub fn compose(documents: &[&Document], work: &mut Work) -> Done<Document> {
     let mut builder = Builder::new(work);
     for document in documents {
-        add(&mut builder, document)?;
+        add(&mut builder, document, &[])?;
     }
-    let mut composed = builder.finish(work)?;
-    let count = composed.graphs().len();
-    let mut kept: Vec<usize> = Vec::with_capacity(count);
-    for at in 0..count {
-        if !kept
-            .iter()
-            .any(|&earlier| same_graph(&composed, earlier, at))
-        {
-            kept.push(at);
-        }
-    }
-    if kept.len() < count {
-        composed.keep_graphs(&kept);
-    }
-    Ok(composed)
+    builder.finish(work)
 }
 
-fn same_graph(document: &Document, x: usize, y: usize) -> bool {
-    let (x, y) = (document.graph(x), document.graph(y));
-    x.workspaces() == y.workspaces()
-        && x.relations().count() == y.relations().count()
-        && x.relations().zip(y.relations()).all(|((p, a), (q, b))| {
-            p == q
-                && a.len() == b.len()
-                && a.stated() == b.stated()
-                && a.covered().map(|cover| cover.tuples) == b.covered().map(|cover| cover.tuples)
-        })
+/// `document` as if it stated no fact of the graph predicates `omitted`.
+pub(crate) fn without(
+    document: &Document,
+    omitted: &[PredicateId],
+    work: &mut Work,
+) -> Done<Document> {
+    let mut builder = Builder::new(work);
+    add(&mut builder, document, omitted)?;
+    builder.finish(work)
 }
 
-fn add(builder: &mut Builder, document: &Document) -> Done<()> {
+fn add(builder: &mut Builder, document: &Document, omitted: &[PredicateId]) -> Done<()> {
     let predicates = (0..document.predicates.len() as u32)
         .map(|predicate| builder.declare_from(document, predicate))
         .collect::<Done<Vec<_>>>()?;
@@ -82,6 +67,9 @@ fn add(builder: &mut Builder, document: &Document) -> Done<()> {
             .map(|_| staged.workspace())
             .collect();
         for (predicate, relation) in graph.relations() {
+            if omitted.contains(&predicate) {
+                continue;
+            }
             let declared = &document.predicates[predicate as usize];
             let mut stated = Ok(());
             expander.each_fact(relation, |tuple| {
@@ -110,8 +98,16 @@ fn term<'d>(
 ) -> Term<'d> {
     match sort {
         Sort::Word => Term::Word(words[number as usize]),
-        Sort::Dependency | Sort::Group | Sort::Node => Term::Node(nodes[number as usize]),
+        Sort::Dependency | Sort::Group => Term::Node(nodes[number as usize]),
         Sort::Workspace => Term::Workspace(workspaces[number as usize]),
+        Sort::Union(_) => {
+            let (plain, number) = sort.split(number);
+            let number = match plain {
+                Sort::Group => document.dependencies + number,
+                _ => number,
+            };
+            term(document, plain, number, words, nodes, workspaces)
+        }
         Sort::Value(_) => Term::Stored(document, number),
     }
 }

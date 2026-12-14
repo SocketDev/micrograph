@@ -3,17 +3,18 @@ import { describe, expect, it } from 'vitest'
 import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
 import { Q } from '../../src/query/graph-query.js'
 import { ATLAS, atlas } from '../helpers/test-atlas-docs.js'
-import { FAILUREACCESS, dependenciesOf, example, microSBOMSpecWithout } from '../helpers/test-domain.js'
+import { FAILUREACCESS, dependenciesOf, microSBOMSpecWithout } from '../helpers/test-domain.js'
 import { referencePaths } from '../helpers/test-paths-reference.js'
 import { queryEngine, refusal, subjectPaths, valueOf } from '../helpers/test-query.js'
 import { randomModules } from '../helpers/test-utils.js'
 import { fieldsAt, groupWalk, withUnresolved } from '../helpers/test-walk-reference.js'
+import { RECORD_EXAMPLE } from '../helpers/test-record-example.js'
 
 import type { GraphIntroduced } from '../../src/query/graph-query.js'
 
 describe('introducedBy', () => {
   it('gives §10 the direct dependencies that bring a package in', async () => {
-    const engine = queryEngine(MICRO_SBOM_SPEC, JSON.parse(example('micro-sbom.md')))
+    const engine = queryEngine(MICRO_SBOM_SPEC, JSON.parse(RECORD_EXAMPLE))
     const packages = Q.nodes('package', 'id', FAILUREACCESS)
     const found = await valueOf(engine, Q.introducedBy('use', packages), 'subjects')
     expect(await subjectPaths(found.value)).toEqual([
@@ -23,7 +24,7 @@ describe('introducedBy', () => {
   })
 
   it('leaves the paths answers of the same packages as on a fresh engine', async () => {
-    const doc = JSON.parse(example('micro-sbom.md'))
+    const doc = JSON.parse(RECORD_EXAMPLE)
     const packages = Q.nodes('package', 'id', FAILUREACCESS)
     const paths = Q.paths('group', Q.nodes('dependencyGroup'), packages.listers('subject', 'dependency'))
     const warm = queryEngine(MICRO_SBOM_SPEC, doc)
@@ -34,7 +35,7 @@ describe('introducedBy', () => {
   })
 
   it('refuses a spec with no domain and packages of another kind', async () => {
-    const engine = queryEngine(MICRO_SBOM_SPEC, JSON.parse(example('micro-sbom.md')))
+    const engine = queryEngine(MICRO_SBOM_SPEC, JSON.parse(RECORD_EXAMPLE))
     expect(refusal(() => engine.compile(Q.introducedBy('use', Q.nodes('package'))))).toBeUndefined()
     expect(refusal(() => queryEngine(ATLAS, atlas()).compile(Q.introducedBy('leg', Q.nodes('place'))))).toBe('spec')
     expect(refusal(() => engine.compile(Q.introducedBy('use', Q.nodes('member'))))).toBe('sort')
@@ -42,7 +43,7 @@ describe('introducedBy', () => {
   })
 
   it('refuses a domain that binds no uses, which why and dependents do not read', async () => {
-    const doc = JSON.parse(example('micro-sbom.md'))
+    const doc = JSON.parse(RECORD_EXAMPLE)
     const bare = queryEngine(microSBOMSpecWithout('uses'), doc)
     const full = queryEngine(MICRO_SBOM_SPEC, doc)
     expect(refusal(() => bare.compile(Q.introducedBy('use', Q.nodes('package'))))).toBe('spec')

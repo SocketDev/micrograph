@@ -1196,16 +1196,21 @@ impl<'a> Reader<'a> {
                 continue;
             }
             let context = self.context(class);
-            for &child in model.step(node) {
+            let contexts = self.contexts;
+            for &stepped in model.step(node) {
                 work.one()?;
-                let child =
-                    context.map_or(child, |context| self.contexts.rewritten(context, child));
-                if !self.reads(child) {
-                    continue;
+                let (own, replaced) = match context {
+                    Some(context) => (None, Some(contexts.rewritten(context, stepped))),
+                    None => (Some(stepped), None),
+                };
+                for child in own.into_iter().chain(replaced.into_iter().flatten()) {
+                    if !self.reads(child) {
+                        continue;
+                    }
+                    let id = self.id(class, child, work)?;
+                    self.held.room(&mut targets, 1)?;
+                    targets.push(id);
                 }
-                let id = self.id(class, child, work)?;
-                self.held.room(&mut targets, 1)?;
-                targets.push(id);
             }
             self.held.room(&mut start, 1)?;
             start.push(targets.len() as i32);
@@ -1338,6 +1343,11 @@ impl Reading {
 }
 
 impl Relation {
+    /// Keeps `ticket`'s charge for as long as the relation lives.
+    pub fn hold(&mut self, ticket: Ticket) {
+        self.held.join(ticket);
+    }
+
     /// `targets` ascending; `unresolved` is the walk's, ascending. A reading the engine did not
     /// keep comes with the ticket that counts it, which the relation holds.
     pub fn build(

@@ -24,9 +24,10 @@ import { GraphBudgetError } from '@socketsecurity/micrograph/graph-errors'
 import { GraphTreeMeter } from '@socketsecurity/micrograph/subject-index'
 import { validateMicroSBOM } from '@socketsecurity/micrograph/validate'
 
-import { STRESS_REGISTRY, buildStressGraph, stressShape, stressTargets } from './stress-graph.js'
+import { STRESS_REGISTRY, buildStressFacts, buildStressGraph, stressShape, stressTargets } from './stress-graph.js'
 import {
   STRESS_EXPLAINED,
+  STRESS_MEMORY_LIMIT,
   STRESS_TIGHT_DIVISOR,
   runStressQuery,
   stressBudgetBreaks,
@@ -44,9 +45,9 @@ import type { MicroSBOMEncoding } from '@socketsecurity/micrograph/micro-sbom-ex
 import type { StressValueSet, StressValues } from './stress-graph.js'
 import type { StressLimits, StressParams, StressQuery, StressRun } from './stress-queries.js'
 
-type Stage = 'build' | 'brotli' | 'listing' | 'read' | 'rewrite' | 'compose' | 'macrograph' | 'validate' | 'queries'
+type Stage = 'build' | 'facts' | 'brotli' | 'listing' | 'read' | 'rewrite' | 'compose' | 'macrograph' | 'validate' | 'queries'
 
-const STAGES: readonly Stage[] = ['build', 'brotli', 'listing', 'read', 'rewrite', 'compose', 'macrograph', 'validate', 'queries']
+const STAGES: readonly Stage[] = ['build', 'facts', 'brotli', 'listing', 'read', 'rewrite', 'compose', 'macrograph', 'validate', 'queries']
 
 type Options = {
   readonly size: number
@@ -57,7 +58,7 @@ type Options = {
   readonly brotli: number
   readonly budget: number
   readonly timeLimitMs: number
-  // The memory limit a query refused under the engine's default runs again with.
+  // The memory limit a query refused under the base per-run limit runs again with.
   readonly ampleMb: number
   readonly doc: string
   readonly values: StressValueSet
@@ -276,6 +277,21 @@ async function buildStage(meter: Meter, options: Options): Promise<void> {
   await meter.phase('engine (store)', () => microSBOMStoreQueryEngine(overlays, { unresolvedOverlays: SOCKET_UNRESOLVED_OVERLAYS }))
 }
 
+async function factsStage(meter: Meter, options: Options): Promise<void> {
+  const shape = stressShape(options.size, options.seed, options.values)
+  const built = await meter.phase(
+    'build',
+    () => buildStressFacts(shape),
+    ({ counts }) => ({ detail: `${JSON.stringify(shape)} ${JSON.stringify(counts)}` }),
+  )
+  const document = built.value?.document
+  if (!document) {
+    return
+  }
+  mkdirSync(options.out, { recursive: true })
+  await meter.phase('write', () => writtenPieces(document.pieces(), `${options.doc.replace(/\.json$/, '')}-facts.json`), writtenDetail)
+}
+
 type Written = { readonly bytes: number; readonly digest: string }
 
 type StressOverlays = MicroSBOMOverlays<string, StressValues>
@@ -287,11 +303,19 @@ async function written<P, Values>(
   path?: string,
   kept = Infinity,
 ): Promise<Written> {
+  async function* chunks(): AsyncGenerator<Uint8Array> {
+    for await (const text of exportMicroSBOM(overlays, { encoding, size: 1 << 20 })) {
+      yield Buffer.from(text)
+    }
+  }
+  return writtenPieces(chunks(), path, kept)
+}
+
+async function writtenPieces(pieces: AsyncIterable<Uint8Array>, path?: string, kept = Infinity): Promise<Written> {
   const digest = createHash('sha256')
   let bytes = 0
-  async function* chunks(): AsyncGenerator<Buffer> {
-    for await (const text of exportMicroSBOM(overlays, { encoding, size: 1 << 20 })) {
-      const chunk = Buffer.from(text)
+  async function* chunks(): AsyncGenerator<Uint8Array> {
+    for await (const chunk of pieces) {
       digest.update(chunk)
       bytes += chunk.length
       if (bytes <= kept) {
@@ -580,7 +604,7 @@ async function queriesStage(meter: Meter, options: Options): Promise<void> {
     return
   }
   const params = stressTargets(stressShape(options.size, options.seed, options.values))
-  const base: StressLimits = { budget: options.budget, timeLimitMs: options.timeLimitMs, memoryLimit: engine.defaultMemoryLimit }
+  const base: StressLimits = { budget: options.budget, timeLimitMs: options.timeLimitMs, memoryLimit: STRESS_MEMORY_LIMIT }
   const trivial: StressQuery = { name: 'producers', expr: Q.nodes('producer') }
   let overheadMb = 0
   for (let at = 0; at < CALIBRATION_RUNS; at++) {
@@ -592,7 +616,7 @@ async function queriesStage(meter: Meter, options: Options): Promise<void> {
     phase: 'fixed run overhead',
     outcome: 'ok',
     ms: 0,
-    detail: `${overheadMb.toFixed(1)} MB, the most RSS a trivial run adds; default memory limit ${mb(engine.defaultMemoryLimit).toFixed(1)} MB; ${overlays ? '' : 'no overlays: their load broke'}`,
+    detail: `${overheadMb.toFixed(1)} MB, the most RSS a trivial run adds; memory limit per run ${mb(STRESS_MEMORY_LIMIT).toFixed(1)} MB; ${overlays ? '' : 'no overlays: their load broke'}`,
   })
   // Beside B2 and B5, the host's own bounds: RSS within the limit, the cache built and a run's fixed cost; a prompt refusal past a time limit.
   const breaks = (limits: StressLimits, { run, rssStartMb, peakMb }: Measured): string[] => {
@@ -639,6 +663,8 @@ async function runStage(stage: Stage, options: Options): Promise<void> {
   switch (stage) {
     case 'build':
       return buildStage(meter, options)
+    case 'facts':
+      return factsStage(meter, options)
     case 'brotli':
       return brotliStage(meter, options)
     case 'listing':

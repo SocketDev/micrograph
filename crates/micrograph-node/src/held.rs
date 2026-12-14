@@ -14,7 +14,7 @@ use crate::loaded::{
 use crate::overlay::{NativeRegistry, registries};
 use crate::pool::Queued;
 use crate::store::{NativeNumbering, NativeStore, Shared, StoreTask, unbroken};
-use crate::{closed, failed, invalid, locked, overlay_refused, thrown};
+use crate::{closed, drawn_values, failed, invalid, locked, overlay_refused, thrown};
 
 pub(crate) struct Bound {
     pub(crate) held: Held,
@@ -415,8 +415,9 @@ impl NativeHeld {
             let values = held
                 .reading(|held| held.values_at(&store.store, overlay as usize, &numbering))?
                 .map_err(thrown)?;
+            let values = drawn_values(values)?;
             Ok(NativeOverlayValues {
-                values: Arc::new(values),
+                values,
                 numbering,
                 key,
             })

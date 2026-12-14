@@ -34,7 +34,7 @@ impl Order {
         }
     }
 
-    fn holds(self, x: f64, y: f64) -> bool {
+    pub(crate) fn holds(self, x: f64, y: f64) -> bool {
         match self {
             Order::Below => x < y,
             Order::AtMost => x <= y,
@@ -45,7 +45,7 @@ impl Order {
 }
 
 /// A test of one overlay value (`Pred`), as the wrapper sends it.
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Clone, Debug)]
 #[serde(tag = "pred", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Pred {
     Eq {

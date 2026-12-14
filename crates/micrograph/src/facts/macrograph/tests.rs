@@ -3,11 +3,11 @@ use std::io::{Cursor, Read, Seek, SeekFrom};
 use serde_json::json;
 
 use crate::facts::predicates::{
-    DECLARED_AT, DEFINED_AT, DEPENDS_ON, DIRECT, ENVIRONMENT, GROUP, INCOMPLETE, MEMBER,
-    MEMBER_PACKAGE, MODULE, NAME, PACKAGE, PRODUCER, REPLACED, ROOT, SOURCE, TOOL, UNREACHED,
+    DECLARED_AT, DEFINED_AT, DEPENDS_ON, DIRECT, ENVIRONMENT, GENERATED_BY, GROUP, INCOMPLETE,
+    MEMBER, MEMBER_PACKAGE, MODULE, NAME, PACKAGE, REPLACED, ROOT, SOURCE, TOOL, UNREACHED,
     UNRESOLVED, WRITTEN_AT,
 };
-use crate::facts::{BNode, Builder, Document, Sort, Term};
+use crate::facts::{BNode, Builder, Document, Sort, Term, Union};
 use crate::testing::Random;
 use crate::work::{Done, unmetered};
 
@@ -166,8 +166,8 @@ fn spec_example() -> Document {
     };
     state(&mut graph, TOOL, &[Term::Word(maven)]);
     state(&mut graph, SOURCE, &[Term::Word(pom)]);
-    let producer = json!({"name": "example-tool", "version": "1.0.0"});
-    state(&mut graph, PRODUCER, &[Term::Value(&producer)]);
+    let generated_by = json!({"name": "example-tool", "version": "1.0.0"});
+    state(&mut graph, GENERATED_BY, &[Term::Value(&generated_by)]);
     let w = || match w {
         Term::Workspace(at) => Term::Workspace(at),
         _ => unreachable!(),
@@ -238,7 +238,7 @@ const SPEC_EXAMPLE: &str = r#"{
     {
       "tool": ["maven"],
       "source": ["pom.xml"],
-      "producer": [{ "name": "example-tool", "version": "1.0.0" }],
+      "generatedBy": [{ "name": "example-tool", "version": "1.0.0" }],
       "workspaces": [
         {
           "environment": [{ "java": "21.0.3", "maven": "3.9.9" }],
@@ -285,7 +285,7 @@ fn layout_order_and_repeats_state_nothing() {
         "org.example:a":{"group":[2,1,2],"member":true,"memberPackage":["pkg:maven/org.example/a@1.0"],
           "definedAt":[{"file":"a/pom.xml"}],"declaredAt":[[4,{"start":812,"file":"a/pom.xml","end":961}]]}},
         "environment":[{"maven":"3.9.9","java":"21.0.3"}]}],
-      "producer":[{"version":"1.0.0","name":"example-tool"}],"source":["pom.xml"],"tool":["maven","maven"]}],
+      "generatedBy":[{"version":"1.0.0","name":"example-tool"}],"source":["pom.xml"],"tool":["maven","maven"]}],
       "groups":[{"direct":[1,0],"replaced":[[4,3]],"name":["main"]},{"name":["test"],"direct":[5]},{"name":["main"],"direct":[4]}],
       "dependencies":[{"dependsOn":[4],"module":["org.example:a"]},{"package":["pkg:maven/com.google.jimfs/jimfs@1.3.0?type=jar"],"dependsOn":[4]},
         {"package":["pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar"]},
@@ -378,11 +378,12 @@ fn malformed_macrographs_are_refused() {
     );
     assert!(matches!(read(&doubled), Err(crate::work::Fail::Text(_))));
     for (term, problem) in [
-        ("{}", "names no node"),
-        ("{ \"file\": 0 }", "names a node of sort file"),
+        ("{}", "names no term"),
+        ("{ \"file\": 0 }", "names a term of sort file"),
+        ("{ \"word\": \"a\" }", "names a term of sort word"),
         (
             "{ \"dependency\": 0, \"group\": 0 }",
-            "names two nodes in one term",
+            "names two terms in one",
         ),
         ("{ \"dependency\": 2147483648 }", "names a node past 2^31"),
     ] {
@@ -395,6 +396,17 @@ fn malformed_macrographs_are_refused() {
         let message = format!("{:?}", read(&text).err().expect("refused"));
         assert!(message.contains(problem), "{message} for {term}");
     }
+}
+
+#[test]
+fn a_union_term_names_the_workspace_its_position_lists() {
+    let text = r#"{ "spec": "micro-sbom", "encoding": "macrograph", "version": 1,
+      "declarations": [{ "name": "at", "columns": [["word", "workspace"]] }],
+      "graphs": [{ "at": [{ "workspace": 1 }],
+        "workspaces": [{}, { "members": { "a": { "member": true } } }] }] }"#;
+    let again = round_trips(&read(text).unwrap());
+    assert!(again.contains("\"at\": [{ \"workspace\": 0 }]"), "{again}");
+    assert_eq!(again.matches("\"members\"").count(), 1, "{again}");
 }
 
 #[test]
@@ -435,19 +447,33 @@ fn random_document(random: &mut Random) -> Document {
         builder
             .declare(
                 "test.flag",
-                &[Sort::Node],
+                &[Sort::Union(Union::NODE)],
                 Some(&json!({"type": "true"})),
                 &[],
             )
             .unwrap(),
         builder
-            .declare("producer", &[Sort::Word, Sort::Workspace], None, &[])
+            .declare("generatedBy", &[Sort::Word, Sort::Workspace], None, &[])
             .unwrap(),
         builder
             .declare(
                 "workspaces",
                 &[Sort::Group],
                 Some(&json!({"type": "json"})),
+                &[],
+            )
+            .unwrap(),
+        builder
+            .declare(
+                "test.any",
+                &[
+                    Sort::Union(
+                        Union::of(&[Sort::Word, Sort::Dependency, Sort::Group, Sort::Workspace])
+                            .unwrap(),
+                    ),
+                    Sort::Union(Union::of(&[Sort::Workspace, Sort::Word]).unwrap()),
+                ],
+                None,
                 &[],
             )
             .unwrap(),
@@ -595,6 +621,20 @@ fn random_document(random: &mut Random) -> Document {
                 .state(declared[1], &[Term::Node(node), Term::Value(&json!(true))])
                 .unwrap();
         }
+        for _ in 0..random.index(3) {
+            let workspace = Term::Workspace(workspaces[random.index(workspaces.len())]);
+            let any = match random.below(4) {
+                0 => Term::Word(keys[random.index(keys.len())]),
+                1 => Term::Node(nodes[random.index(count)]),
+                2 => Term::Node(groups[random.index(groups.len())]),
+                _ => Term::Workspace(workspaces[random.index(workspaces.len())]),
+            };
+            let either = match random.below(2) {
+                0 => Term::Word(keys[random.index(keys.len())]),
+                _ => workspace,
+            };
+            graph.state(declared[4], &[any, either]).unwrap();
+        }
         if random.below(2) == 0 {
             let value =
                 json!({"deep": [[1.5, null, false], {"\"q\"": "\n"}], "big": 12345678901234567u64});
@@ -619,7 +659,7 @@ fn declared_names_never_take_a_nest_or_built_in_key() {
     let mut random = Random(3);
     let text = (0..1000)
         .map(|_| round_trips(&random_document(&mut random)))
-        .find(|text| text.contains("\"producer#1\"") && text.contains("\"workspaces#0\""))
+        .find(|text| text.contains("\"generatedBy#1\"") && text.contains("\"workspaces#0\""))
         .expect("a document declaring both");
     assert!(text.contains("\"name\": \"workspaces\""));
 }
@@ -639,9 +679,6 @@ fn a_huge_workspace_number_is_refused_not_allocated() {
 #[test]
 fn a_graph_states_who_made_it_without_a_tool() {
     let mut builder = Builder::new(&mut unmetered());
-    let generated_by = builder
-        .declare("generatedBy", &[], Some(&json!({"type": "string"})), &[])
-        .unwrap();
     let advisory = builder
         .declare(
             "advisory",
@@ -652,16 +689,19 @@ fn a_graph_states_who_made_it_without_a_tool() {
         .unwrap();
     let guava = package(&mut builder, "pkg:maven/com.google.guava/guava@33.0.0-jre");
     let jimfs = package(&mut builder, "pkg:maven/com.google.jimfs/jimfs@1.3.0");
-    let (host, id) = (json!("advisories"), json!("ADVISORY-1"));
+    let (host, id) = (json!({"name": "advisories"}), json!("ADVISORY-1"));
     let mut graph = builder.graph();
-    graph.state(generated_by, &[Term::Value(&host)]).unwrap();
+    graph.state(GENERATED_BY, &[Term::Value(&host)]).unwrap();
     for node in [guava, jimfs] {
         graph
             .state(advisory, &[Term::Node(node), Term::Value(&id)])
             .unwrap();
     }
     let text = round_trips(&builder.finish(&mut unmetered()).unwrap());
-    assert!(text.contains("\"generatedBy\": [\"advisories\"]"), "{text}");
+    assert!(
+        text.contains("\"generatedBy\": [{ \"name\": \"advisories\" }]"),
+        "{text}"
+    );
     assert!(!text.contains("\"tool\""), "{text}");
 }
 

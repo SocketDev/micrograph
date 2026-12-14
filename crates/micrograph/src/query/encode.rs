@@ -90,6 +90,38 @@ pub struct Writer<'a> {
     refused: Option<Fail>,
 }
 
+/// Items a chunk is written from, one at a time.
+pub trait Stream {
+    fn done(&self) -> bool;
+
+    /// Writes the next item.
+    fn write(&mut self, writer: &mut Writer) -> Done<()>;
+
+    /// Moves past the item last written.
+    fn advance(&mut self, work: &mut Work);
+}
+
+struct Listed<'v> {
+    value: &'v Value,
+    items: &'v mut Items,
+    space: &'v Space,
+    handles: &'v mut Handles,
+}
+
+impl Stream for Listed<'_> {
+    fn done(&self) -> bool {
+        self.items.done()
+    }
+
+    fn write(&mut self, writer: &mut Writer) -> Done<()> {
+        writer.item(self.value, self.items, self.handles)
+    }
+
+    fn advance(&mut self, work: &mut Work) {
+        self.items.advance(self.space, work);
+    }
+}
+
 impl<'a> Writer<'a> {
     /// A chunk of `value`'s items, whose JSON is at most `largest` bytes.
     pub fn new(
@@ -98,7 +130,16 @@ impl<'a> Writer<'a> {
         value: &Value,
         largest: usize,
     ) -> Writer<'a> {
-        let (opening, closing) = frame(value);
+        Writer::framed(work, ticket, frame(value), largest)
+    }
+
+    /// A chunk of items between `opening` and `closing`, whose JSON is at most `largest` bytes.
+    pub fn framed(
+        work: &'a mut Work,
+        ticket: &'a mut Ticket,
+        (opening, closing): (String, &'static str),
+        largest: usize,
+    ) -> Writer<'a> {
         Writer {
             room: largest.saturating_sub(opening.len() + closing.len()),
             item: opening.len(),
@@ -124,6 +165,22 @@ impl<'a> Writer<'a> {
         max_bytes: usize,
         handles: &mut Handles,
     ) -> (usize, Option<Fail>) {
+        let mut listed = Listed {
+            value,
+            items,
+            space,
+            handles,
+        };
+        self.stream(&mut listed, carried, max_bytes)
+    }
+
+    /// Writes the items left in `stream`, as `run` does.
+    pub fn stream(
+        &mut self,
+        stream: &mut impl Stream,
+        carried: &mut Option<Vec<u8>>,
+        max_bytes: usize,
+    ) -> (usize, Option<Fail>) {
         if self.over() {
             return (0, Some(too_long(self.largest)));
         }
@@ -136,10 +193,14 @@ impl<'a> Writer<'a> {
             }
             (written, bytes) = (1, item.len());
         }
-        while !items.done() {
+        while !stream.done() {
             let mark = self.out.len();
             self.start(written == 0);
-            if let Err(fail) = self.item(value, items, handles) {
+            if let Err(fail) = self
+                .element()
+                .and_then(|()| stream.write(self))
+                .and_then(|()| self.held())
+            {
                 self.out.truncate(mark);
                 return (written, Some(fail));
             }
@@ -153,12 +214,12 @@ impl<'a> Writer<'a> {
                 self.kept = item.capacity();
                 *carried = Some(item);
                 self.out.truncate(mark);
-                items.advance(space, self.work);
+                stream.advance(self.work);
                 return (written, None);
             }
             written += 1;
             bytes += size;
-            items.advance(space, self.work);
+            stream.advance(self.work);
         }
         (written, None)
     }
@@ -187,7 +248,11 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    fn element(&mut self) -> Done<()> {
+    pub(crate) fn work(&mut self) -> &mut Work {
+        self.work
+    }
+
+    pub(crate) fn element(&mut self) -> Done<()> {
         self.work.one()?;
         self.held()
     }
@@ -211,21 +276,21 @@ impl<'a> Writer<'a> {
         self.refused.is_none()
     }
 
-    fn put(&mut self, bytes: &[u8]) {
+    pub(crate) fn put(&mut self, bytes: &[u8]) {
         if self.room(bytes.len()) {
             self.out.extend_from_slice(bytes);
         }
     }
 
-    fn raw(&mut self, text: &str) {
+    pub(crate) fn raw(&mut self, text: &str) {
         self.put(text.as_bytes());
     }
 
-    fn number(&mut self, number: impl Integer) {
+    pub(crate) fn number(&mut self, number: impl Integer) {
         self.put(itoa::Buffer::new().format(number).as_bytes());
     }
 
-    fn json<T: Serialize + ?Sized>(&mut self, value: &T) {
+    pub(crate) fn json<T: Serialize + ?Sized>(&mut self, value: &T) {
         if self.refused.is_none()
             && let Err(fail) = counted_json(&mut self.out, self.ticket, self.closing.len(), value)
         {
@@ -233,17 +298,21 @@ impl<'a> Writer<'a> {
         }
     }
 
-    fn comma(&mut self, at: usize) {
+    pub(crate) fn comma(&mut self, at: usize) {
         if at > 0 {
             self.raw(",");
         }
     }
 
-    fn bool(&mut self, value: bool) {
+    pub(crate) fn bool(&mut self, value: bool) {
         self.raw(if value { "true" } else { "false" });
     }
 
-    fn list<T: Copy>(&mut self, list: &[T], mut each: impl FnMut(&mut Self, T)) -> Done<()> {
+    pub(crate) fn list<T: Copy>(
+        &mut self,
+        list: &[T],
+        mut each: impl FnMut(&mut Self, T),
+    ) -> Done<()> {
         self.raw("[");
         for (at, &entry) in list.iter().enumerate() {
             self.element()?;
@@ -254,11 +323,14 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    fn numbers(&mut self, list: &[i32]) -> Done<()> {
+    pub(crate) fn numbers(&mut self, list: &[i32]) -> Done<()> {
         self.list(list, |writer, number| writer.number(number))
     }
 
-    fn pairs<A: Integer + Copy, B: Integer + Copy>(&mut self, list: &[(A, B)]) -> Done<()> {
+    pub(crate) fn pairs<A: Integer + Copy, B: Integer + Copy>(
+        &mut self,
+        list: &[(A, B)],
+    ) -> Done<()> {
         self.list(list, |writer, (a, b)| {
             writer.raw("[");
             writer.number(a);
@@ -317,7 +389,7 @@ impl<'a> Writer<'a> {
     }
 
     // JSON.parse reads every number as a double; the wrapper revives this shape as a bigint.
-    fn count(&mut self, value: &Count) {
+    pub(crate) fn count(&mut self, value: &Count) {
         match value {
             Count::Small(small) => self.number(*small),
             Count::Big(big) => {
@@ -550,7 +622,6 @@ impl<'a> Writer<'a> {
     }
 
     fn item(&mut self, value: &Value, items: &mut Items, handles: &mut Handles) -> Done<()> {
-        self.element()?;
         match items {
             Items::Graphs(graphs) => {
                 let Some(item) = graphs.next(self.work)? else {
@@ -577,7 +648,7 @@ impl<'a> Writer<'a> {
                 *at += 1;
             }
         }
-        self.held()
+        Ok(())
     }
 
     fn entry(&mut self, value: &Value, at: usize, handles: &mut Handles) -> Done<()> {
@@ -843,12 +914,12 @@ struct Problem<'a> {
 }
 
 #[derive(Serialize)]
-struct EndChunk<'a> {
+struct EndChunk<'a, P> {
     chunk: &'static str,
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<&'a Failure>,
-    problems: Vec<Problem<'a>>,
+    problems: Vec<P>,
     stats: &'a Stats,
 }
 
@@ -864,6 +935,14 @@ pub fn end_chunk(
         .filter(|(_, nodes)| !nodes.is_empty())
         .map(|(kind, nodes)| Problem { kind, nodes })
         .collect();
+    end_chunk_of(outcome, problems, stats)
+}
+
+pub fn end_chunk_of<P: Serialize>(
+    outcome: Result<(), &Failure>,
+    problems: Vec<P>,
+    stats: &Stats,
+) -> String {
     let written = EndChunk {
         chunk: "end",
         status: if outcome.is_ok() { "ok" } else { "error" },
@@ -1434,7 +1513,7 @@ mod tests {
         r#"{"op":"ends","input":{"op":"set","operation":"except","left":{"op":"subjects","kind":"leg"},"right":{"op":"set","operation":"except","left":{"op":"subjects","kind":"leg"},"right":{"op":"subjects","kind":"leg"}}}}"#,
     ];
 
-    fn engine() -> Engine {
+    fn engine() -> Arc<Engine> {
         let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));
         let records = Arc::new(Records::parse(&spec, ROUTE_DOCUMENT).expect("records"));
         Engine::new(spec, records, HostMarks::default()).expect("engine")

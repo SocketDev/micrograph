@@ -5,9 +5,14 @@ import { MICRO_SBOM_OVERLAY_DECLARATIONS, defineGraphOverlayRegistry } from '@so
 import { SOCKET_OVERLAY_DECLARATIONS } from '@socketsecurity/micrograph/socket-overlays'
 import { MicroSBOMStore } from '@socketsecurity/micrograph/store'
 
+import { builder } from './stress-facts.generated.js'
+
 import type { LockfileGroup, LockfileSubject } from '@socketsecurity/micrograph/lockfile'
 import type { GraphOverlayValues } from '@socketsecurity/micrograph/overlay-registry'
 import type { MavenScope } from '@socketsecurity/micrograph/socket-overlays'
+import type { MicroSBOMDocument } from '@socketsecurity/micrograph/fact-document'
+import type { MicroSBOMBuilder, MicroSBOMDependency, MicroSBOMMember, MicroSBOMProducer } from '@socketsecurity/micrograph/fact-builder'
+import type { Statements } from './stress-facts.generated.js'
 
 export const STRESS_REGISTRY = defineGraphOverlayRegistry({
   ...MICRO_SBOM_OVERLAY_DECLARATIONS,
@@ -48,6 +53,7 @@ export const STRESS_REGISTRY = defineGraphOverlayRegistry({
 })
 
 export type StressValues = GraphOverlayValues<typeof STRESS_REGISTRY>
+
 
 /** What a generated graph's size follows: everything else is drawn from `seed`. */
 export type StressShape = {
@@ -465,28 +471,255 @@ export async function buildStressGraph(
   return { overlays, counts }
 }
 
+/** `buildStressGraph`'s graph through the fact builder: values of every use of a group are stated at the group. */
+export async function buildStressFacts(
+  shape: StressShape,
+  progress: StressProgress = () => undefined,
+): Promise<{ document: MicroSBOMDocument; counts: StressCounts }> {
+  const b = builder()
+  const universe = new Universe(shape.seed, shape.names)
+  const counts: StressCounts = { producers: 0, workspaces: 0, members: 0, positions: 0, values: 0 }
+  const counted = () => {
+    counts.values++
+  }
+  const perDependency = shape.values === 'all'
+  const host = b.producer({ generatedBy: { name: 'example-advisories', version: '1.0.0' } })
+  const stated = new Set<string>()
+  const inFlight: Promise<void>[] = []
+  let workspaceId = 0
+  for (let p = 0; p < shape.producers; p++) {
+    const ecosystem = ecosystemOf(shape.seed, p)
+    const workspaceCount = unit(shape.seed, SALT.workspaces, p) < 0.9 ? 1 : 2 + (hash(shape.seed, SALT.workspaces, p) % 3)
+    const producer = b.producer({
+      tool: ecosystem.name,
+      source: `repo-${p}/${ecosystem.manifest}`,
+      run: hash(shape.seed, p).toString(16).padStart(8, '0'),
+      generatedBy: { name: `example-${ecosystem.name}-scanner`, version: `2.${p % 7}.0` },
+    })
+    counted()
+    const reached = new Map<string, number>()
+    for (let w = 0; w < workspaceCount; w++) {
+      const dir = `repo-${p}/${w === 0 ? '' : `w${w}/`}`
+      const committed = stateWorkspace(b, producer, host, universe, ecosystem, workspaceId++, dir, reached, perDependency, counts)
+      // Handled now, so a commit failing while an earlier one is awaited ends the run through its own await.
+      committed.catch(() => undefined)
+      inFlight.push(committed)
+      if (inFlight.length >= IN_FLIGHT) {
+        await inFlight.shift()
+      }
+      counts.workspaces++
+    }
+    for (const [id, key] of reached) {
+      const name = Math.floor(key / (1 << VERSION_BITS))
+      const pkg = producer.package(id)
+      b.state.example.license(pkg, at(LICENSES, hash(shape.seed, name) % LICENSES.length))
+      counted()
+      if (!stated.has(id)) {
+        stated.add(id)
+        const { repository, digest, advisories } = packageValues(shape.seed, ecosystem, key)
+        const known = host.package(id)
+        b.state.example.repository(known, repository)
+        b.state.example.digest(known, digest)
+        for (const advisory of advisories) {
+          b.state.example.advisory(known, advisory)
+        }
+        counts.values += 2 + advisories.length
+      }
+    }
+    counts.producers++
+    progress(p + 1, shape.producers)
+  }
+  await Promise.all(inFlight)
+  return { document: await b.finish(), counts }
+}
+
+type StressBuilder = MicroSBOMBuilder<Statements>
+
+// Workspaces a facts build encodes at once.
+const IN_FLIGHT = 4
+
+function stateWorkspace(
+  b: StressBuilder,
+  producer: MicroSBOMProducer,
+  host: MicroSBOMProducer,
+  universe: Universe,
+  ecosystem: Ecosystem,
+  workspace: number,
+  dir: string,
+  reached: Map<string, number>,
+  perDependency: boolean,
+  counts: StressCounts,
+): Promise<void> {
+  const counted = () => {
+    counts.values++
+  }
+  const { seed } = universe
+  const age = unit(seed, SALT.age, workspace)
+  const resolved = new Map<number, number>()
+  const resolve: Resolution = name => {
+    let at = resolved.get(name)
+    if (at === undefined) {
+      const latest = universe.versions(ecosystem, name) - 1
+      const u = unit(seed, SALT.resolve, workspace, name)
+      at = u < 0.75 ? latest : Math.max(0, latest - 1 - Math.floor(age * 3 * unit(seed, SALT.resolve, workspace, name, 1)))
+      resolved.set(name, at)
+    }
+    return at
+  }
+  const memberCount = Math.min(MAX_MEMBERS, Math.floor(pareto(unit(seed, SALT.members, workspace), 1, 1.1)))
+  const keys = Array.from({ length: memberCount }, (_, j) =>
+    ecosystem.name === 'maven' ? `org.example${workspace}:${j === 0 ? 'parent' : word(j)}` : `@example-${workspace}/${j === 0 ? 'root' : word(j)}`,
+  )
+  const depends = new Map<number, number[]>()
+  const graphs: MemberGraph[] = []
+  for (let j = 0; j < memberCount; j++) {
+    graphs.push(memberGraph(universe, ecosystem, workspace, j, keys, resolve, depends))
+  }
+  counts.members += memberCount
+  const ws = producer.workspace()
+  b.state.environment(ws, environmentOf(ecosystem, workspace))
+  counted()
+  const members = keys.map(key => ws.member(key))
+  const byKey = new Map(keys.map((key, j) => [key, at(members, j)]))
+  at(members, 0).root()
+  const idOf = (key: number) => packageId(universe, ecosystem, workspace, key)
+  const lines = new Map<string, number>()
+  const lockfileFile = `${dir}${ecosystem.lockfile}`
+  const unknown = new Set<string>()
+  for (const [j, graph] of graphs.entries()) {
+    const member: MicroSBOMMember = at(members, j)
+    if (graph.packageKey !== undefined) {
+      const id = idOf(graph.packageKey)
+      member.memberPackage(id)
+      if (perDependency) {
+        reached.set(id, graph.packageKey)
+      }
+    }
+    counts.positions += graph.subjects.length
+    const entries: MicroSBOMDependency[] = graph.subjects.map(subject => {
+      if ('member' in subject) {
+        const other = byKey.get(subject.member)
+        if (other === undefined) {
+          throw new Error(`No member ${subject.member}`)
+        }
+        return ws.module(other)
+      }
+      const id = idOf(subject.packageKey)
+      const entry = ws.dependency(id)
+      if (subject.unresolved) {
+        entry.unresolved()
+        unknown.add(id)
+      }
+      if (subject.incomplete) {
+        entry.incomplete()
+      }
+      if (perDependency) {
+        reached.set(id, subject.packageKey)
+      }
+      return entry
+    })
+    for (const [node, children] of graph.children.entries()) {
+      at(entries, node).dependsOn(...children.map(child => at(entries, child)))
+    }
+    const memberDir = j === 0 ? dir : `${dir}${ecosystem.name === 'maven' ? '' : 'packages/'}${word(j)}/`
+    const manifest = `${memberDir}${ecosystem.manifest}`
+    b.state.definedAt(member, { file: manifest })
+    counted()
+    for (const [k, node] of perDependency ? graph.declared.entries() : []) {
+      const line = 10 + k * 3
+      b.state.declaredAt(member.dependency(at(entries, node)), { file: manifest, start: line, end: line + 2 })
+      counted()
+    }
+    const written = new Set<number>()
+    for (const [g, { group, direct, unresolved, incomplete }] of graph.groups.entries()) {
+      const handle = member.group(group.name).direct(...direct.map(node => at(entries, node)))
+      if (unresolved) {
+        handle.unresolved()
+      }
+      if (incomplete) {
+        handle.incomplete()
+      }
+      if (!perDependency) {
+        continue
+      }
+      b.state.example.stage(handle, weighted(STAGES, unit(universe.seed, SALT.stage, workspace, j, g)))
+      counted()
+      if (group.scope !== undefined) {
+        b.state.maven.scope(handle, group.scope)
+        counted()
+      } else if (group.dev) {
+        b.state.socket.dev(handle, true)
+        counted()
+      }
+      if (ecosystem.lockfile === undefined) {
+        continue
+      }
+      const pending = [...direct]
+      for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+        if (written.has(node)) {
+          continue
+        }
+        written.add(node)
+        pending.push(...(graph.children[node] ?? []))
+        const subject = graph.subjects[node]
+        if (subject === undefined || 'member' in subject) {
+          continue
+        }
+        const id = idOf(subject.packageKey)
+        let line = lines.get(id)
+        if (line === undefined) {
+          line = 1 + lines.size * 6
+          lines.set(id, line)
+        }
+        b.state.writtenAt(member.dependency(at(entries, node)), { file: lockfileFile, start: line, end: line + 5 })
+        counted()
+      }
+    }
+  }
+  for (const id of perDependency ? unknown : []) {
+    b.state.socket.unknown(host.package(id), true)
+    counted()
+  }
+  return ws.commit()
+}
+
+type PackageValues = {
+  readonly repository: string
+  readonly digest: string
+  readonly advisories: StressValues['example.advisory'][]
+}
+
 // Where a package came from, its digest, and the advisories against its version: an advisory names a name and holds for some of its versions.
-function statePackage(seed: number, ecosystem: Ecosystem, pkg: number, key: number, set: Setter): void {
+function packageValues(seed: number, ecosystem: Ecosystem, key: number): PackageValues {
   const name = Math.floor(key / (1 << VERSION_BITS))
   const version = key % (1 << VERSION_BITS)
-  set('example.repository', [pkg], weighted(REPOSITORIES, unit(seed, SALT.repository, ecosystem.salt, name)))
-  const digest = Array.from({ length: 8 }, (_, at) => hash(seed, SALT.digest, ecosystem.salt, key, at).toString(16).padStart(8, '0'))
-  set('example.digest', [pkg], digest.join(''))
-  if (unit(seed, SALT.advisory, ecosystem.salt, name) >= ADVISED) {
-    return
-  }
-  const advisories = 1 + (hash(seed, SALT.advisory, ecosystem.salt, name) % MAX_ADVISORIES)
-  for (let k = 0; k < advisories; k++) {
-    if (unit(seed, SALT.advisory, ecosystem.salt, name, k, version >> 1) >= 0.6) {
-      continue
+  const repository = weighted(REPOSITORIES, unit(seed, SALT.repository, ecosystem.salt, name))
+  const digest = Array.from({ length: 8 }, (_, at) => hash(seed, SALT.digest, ecosystem.salt, key, at).toString(16).padStart(8, '0')).join('')
+  const advisories: StressValues['example.advisory'][] = []
+  if (unit(seed, SALT.advisory, ecosystem.salt, name) < ADVISED) {
+    const count = 1 + (hash(seed, SALT.advisory, ecosystem.salt, name) % MAX_ADVISORIES)
+    for (let k = 0; k < count; k++) {
+      if (unit(seed, SALT.advisory, ecosystem.salt, name, k, version >> 1) >= 0.6) {
+        continue
+      }
+      const u = unit(seed, SALT.advisory, ecosystem.salt, name, k, -1)
+      const band = u < 0.25 ? 0 : u < 0.65 ? 1 : u < 0.9 ? 2 : 3
+      advisories.push({
+        id: `ADV-${ecosystem.salt}-${name}-${k}`,
+        severity: at(SEVERITIES, band),
+        score: band * 25 + (hash(seed, SALT.advisory, ecosystem.salt, name, k) % 25),
+      })
     }
-    const u = unit(seed, SALT.advisory, ecosystem.salt, name, k, -1)
-    const band = u < 0.25 ? 0 : u < 0.65 ? 1 : u < 0.9 ? 2 : 3
-    set('example.advisory', [pkg], {
-      id: `ADV-${ecosystem.salt}-${name}-${k}`,
-      severity: at(SEVERITIES, band),
-      score: band * 25 + (hash(seed, SALT.advisory, ecosystem.salt, name, k) % 25),
-    })
+  }
+  return { repository, digest, advisories }
+}
+
+function statePackage(seed: number, ecosystem: Ecosystem, pkg: number, key: number, set: Setter): void {
+  const { repository, digest, advisories } = packageValues(seed, ecosystem, key)
+  set('example.repository', [pkg], repository)
+  set('example.digest', [pkg], digest)
+  for (const advisory of advisories) {
+    set('example.advisory', [pkg], advisory)
   }
 }
 

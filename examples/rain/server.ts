@@ -25,6 +25,8 @@ import type { GraphSpec } from '@socketsecurity/micrograph/graph-spec'
 import type { Charge } from '../demos/demo.ts'
 import type { Terrain } from './terrain.ts'
 
+const MEMORY_LIMIT = 64e6
+
 const HERE = new URL('./', import.meta.url)
 
 const SIZES = {
@@ -211,7 +213,7 @@ function isSea({ terrain: { cells }, offset }: World, position: number): boolean
 
 function runner(found: World, ran: (charge: Charge) => void = () => undefined): Run {
   return async (plan, params) => {
-    const result = await found.engine.run(plan, params === undefined ? {} : { params })
+    const result = await found.engine.run(plan, params === undefined ? { memoryLimit: MEMORY_LIMIT } : { params, memoryLimit: MEMORY_LIMIT })
     ran(chargeOf(result))
     return result
   }
@@ -255,7 +257,7 @@ export async function* flow(found: World): AsyncGenerator<FlowPart, void, undefi
   let seaCount = 0
   let most = 0
   let end: GraphQueryChunk | undefined
-  for await (const chunk of found.engine.stream(found.plans.flow, { maxChunkBytes: FLOW_CHUNK_BYTES })) {
+  for await (const chunk of found.engine.stream(found.plans.flow, { maxChunkBytes: FLOW_CHUNK_BYTES, memoryLimit: MEMORY_LIMIT })) {
     if (chunk.chunk === 'end') {
       end = chunk
       break
@@ -450,7 +452,7 @@ function describe(found: World, size: Size) {
     land: cells.length,
     bytes: found.bytes,
     timings: found.timings,
-    defaultMemoryLimit: found.engine.defaultMemoryLimit,
+    defaultMemoryLimit: MEMORY_LIMIT,
     memory: memory(),
   }
 }

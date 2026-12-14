@@ -16,8 +16,9 @@ pub use build::{BNode, BWord, Builder, GraphBuilder, Numbering, Term};
 pub use column::Column;
 pub use compose::compose;
 pub use cover::Universe;
+pub(crate) use cover::omitted;
 pub use model::{
     Covered, Document, Graph, NodeId, Place, Predicate, PredicateId, Relation, Skipped, Sort,
-    Tuples, TypeId, ValueId, WordId, Words, WorkspaceId,
+    Tuples, TypeId, Union, ValueId, WordId, Words, WorkspaceId,
 };
 pub use value::{Value, ValueList, ValueObject, Values};

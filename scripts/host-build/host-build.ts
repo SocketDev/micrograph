@@ -12,10 +12,12 @@ import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
 import { MICRO_SBOM_OVERLAY_DECLARATIONS, defineGraphOverlayRegistry } from '@socketsecurity/micrograph/overlay-registry'
 import { MicroSBOMStore } from '@socketsecurity/micrograph/store'
 
+import { builder } from './host-facts.generated.ts'
 import { Scan, scanShape, walkGroup } from './host-graph.ts'
 
 import type { LockfileMember, LockfileSubject, LockfileWritten } from '@socketsecurity/micrograph/lockfile'
 import type { GraphOverlayValues } from '@socketsecurity/micrograph/overlay-registry'
+import type { MicroSBOMDependency, MicroSBOMEntry, MicroSBOMProducer } from '@socketsecurity/micrograph/fact-builder'
 import type { ScannedWorkspace } from './host-graph.ts'
 
 export const HOST_REGISTRY = defineGraphOverlayRegistry({
@@ -50,11 +52,15 @@ export const HOST_REGISTRY = defineGraphOverlayRegistry({
   },
 })
 
+
+// Workspaces a facts run encodes at once.
+const IN_FLIGHT = 4
+
 const SEVERITIES = ['critical', 'high', 'low', 'medium'] as const
 
 type HostValues = GraphOverlayValues<typeof HOST_REGISTRY>
 
-export type HostMode = 'baseline' | 'record'
+export type HostMode = 'baseline' | 'record' | 'facts'
 
 export type HostPhase = 'walk' | 'add' | 'overlays' | 'numbering' | 'write'
 
@@ -80,6 +86,26 @@ export type HostRun = {
 type Recorder = {
   workspace(producer: number, w: number, scanned: ScannedWorkspace): Promise<void>
   producer(p: number): Promise<void>
+}
+
+async function writtenTo(out: string | undefined, chunks: AsyncIterable<Uint8Array>): Promise<{ bytes: number; digest: string }> {
+  const hash = createHash('sha256')
+  const fd = out === undefined ? undefined : openSync(out, 'w')
+  let bytes = 0
+  try {
+    for await (const chunk of chunks) {
+      bytes += chunk.length
+      hash.update(chunk)
+      if (fd !== undefined) {
+        writeSync(fd, chunk)
+      }
+    }
+  } finally {
+    if (fd !== undefined) {
+      closeSync(fd)
+    }
+  }
+  return { bytes, digest: hash.digest('hex') }
 }
 
 /** Walks the scan of about `targetBytes`, recording it through the builder in `record` mode, and writes the document to `out`. */
@@ -144,6 +170,142 @@ export async function hostBuild(
       async producer() {},
     }
     write = async () => ({ bytes: 0, digest: String(checksum) })
+  } else if (mode === 'facts') {
+    const b = builder()
+    const host = b.producer({ generatedBy: { name: 'example-advisories', version: '1.0.0' } })
+    const advised = new Set<string>()
+    const producers: MicroSBOMProducer[] = []
+    const inFlight: Promise<void>[] = []
+    const counted = () => {
+      counts.values++
+    }
+    recorder = {
+      async workspace(p, _, scanned) {
+        await timedAsync('add', async () => {
+          const about = scan.producer(p)
+          const producer = (producers[p] ??= b.producer({
+            tool: about.tool,
+            source: about.source,
+            run: about.run,
+            generatedBy: { name: about.tool, version: about.version },
+          }))
+          const workspace = producer.workspace()
+          b.state.environment(workspace, scanned.environment)
+          counted()
+          const members = scanned.members.map(member => workspace.member(member.key))
+          const byKey = new Map(scanned.members.map((member, j) => [member.key, members[j]]))
+          members[0]?.root()
+          const entries: MicroSBOMEntry[][] = scanned.members.map((member, j) => {
+            const handle = members[j]
+            if (handle === undefined) {
+              throw new Error(`No member ${j}`)
+            }
+            if (member.package !== undefined) {
+              handle.memberPackage(scanned.packages[member.package]?.id ?? '')
+            }
+            b.state.definedAt(handle, { file: member.manifest })
+            counted()
+            const nodes: MicroSBOMDependency[] = member.nodes.map(node => {
+              if ('package' in node) {
+                const entry = workspace.dependency(scanned.packages[node.package]?.id ?? '')
+                if (node.unresolved) {
+                  entry.unresolved()
+                }
+                if (node.incomplete) {
+                  entry.incomplete()
+                }
+                return entry
+              }
+              const other = byKey.get(node.member)
+              if (other === undefined) {
+                throw new Error(`No member ${node.member}`)
+              }
+              return workspace.module(other)
+            })
+            for (const [at, node] of member.nodes.entries()) {
+              nodes[at]?.dependsOn(...node.dependsOn.flatMap(target => nodes[target] ?? []))
+            }
+            for (const scannedGroup of member.groups) {
+              const group = handle.group(scannedGroup.name)
+              group.direct(...scannedGroup.direct.flatMap(node => nodes[node] ?? []))
+              if (scannedGroup.unresolved) {
+                group.unresolved()
+              }
+              if (scannedGroup.incomplete) {
+                group.incomplete()
+              }
+              b.state.example.scope(group, scannedGroup.scope)
+              counted()
+              if (scannedGroup.profile !== undefined) {
+                b.state.example.profile(group, scannedGroup.profile)
+                counted()
+              }
+            }
+            for (const [node, line] of member.declared) {
+              const entry = nodes[node]
+              if (entry !== undefined) {
+                b.state.declaredAt(handle.dependency(entry), { file: member.manifest, start: line, end: line })
+                counted()
+              }
+            }
+            return nodes
+          })
+          const registries = new Set<string>()
+          let last = -1
+          const written = new Set<number>()
+          walkWorkspace(scanned, (j, _g, node) => {
+            const found = scanned.members[j]?.nodes[node]
+            if (found === undefined || !('package' in found)) {
+              return
+            }
+            if (j !== last) {
+              last = j
+              written.clear()
+            }
+            const pkg = scanned.packages[found.package]
+            const entry = entries[j]?.[node]
+            const member = members[j]
+            if (pkg === undefined || entry === undefined || member === undefined) {
+              return
+            }
+            if (scanned.lockfile !== undefined && !written.has(node)) {
+              written.add(node)
+              b.state.writtenAt(member.dependency(entry), { file: scanned.lockfile, start: pkg.line, end: pkg.line + 5 })
+              counted()
+            }
+            if (!registries.has(pkg.id)) {
+              registries.add(pkg.id)
+              b.state.example.registry(producer.package(pkg.id), pkg.registry)
+              counted()
+            }
+            if (!advised.has(pkg.id)) {
+              advised.add(pkg.id)
+              for (const advisory of pkg.advisories) {
+                b.state.example.advisory(host.package(pkg.id), { id: advisory, severity: SEVERITIES[advisory.length % 4] ?? 'low', summary: `A flaw in ${pkg.id}` })
+                counted()
+              }
+            }
+          })
+          const committed = workspace.commit()
+          // Handled now, so a commit failing while an earlier one is awaited ends the run through its own await.
+          committed.catch(() => undefined)
+          inFlight.push(committed)
+          if (inFlight.length >= IN_FLIGHT) {
+            await inFlight.shift()
+          }
+        })
+      },
+      async producer() {},
+    }
+    write = async () => {
+      phase('numbering')
+      const document = await timedAsync('numbering', async () => {
+        await Promise.all(inFlight)
+        return b.finish()
+      })
+      phase('write')
+      return timedAsync('write', () => writtenTo(out, document.pieces()))
+    }
   } else {
     const store = new MicroSBOMStore((id: string) => id)
     const overlays = new MicroSBOMOverlays(store, HOST_REGISTRY)
@@ -243,26 +405,12 @@ export async function hostBuild(
       phase('numbering')
       await timedAsync('numbering', () => store.numbering())
       phase('write')
-      return timedAsync('write', async () => {
-        const hash = createHash('sha256')
-        const fd = out === undefined ? undefined : openSync(out, 'w')
-        let bytes = 0
-        try {
-          for await (const chunk of overlays.chunks(1 << 20)) {
-            const data = Buffer.from(chunk, 'utf8')
-            bytes += data.length
-            hash.update(data)
-            if (fd !== undefined) {
-              writeSync(fd, data)
-            }
-          }
-        } finally {
-          if (fd !== undefined) {
-            closeSync(fd)
-          }
+      async function* chunks(): AsyncGenerator<Uint8Array> {
+        for await (const chunk of overlays.chunks(1 << 20)) {
+          yield Buffer.from(chunk, 'utf8')
         }
-        return { bytes, digest: hash.digest('hex') }
-      })
+      }
+      return timedAsync('write', () => writtenTo(out, chunks()))
     }
   }
   phase(mode === 'baseline' ? 'walk' : 'build')
@@ -355,7 +503,7 @@ async function main(argv: readonly string[]): Promise<void> {
     const name = argv[at]?.replace(/^--/, '') ?? ''
     const value = argv[at + 1]
     if (!FLAGS.has(name) || value === undefined) {
-      throw new Error(`Usage: host-build.ts --size 10MB [--seed 1] [--mode baseline|record|both] [--out dir]`)
+      throw new Error(`Usage: host-build.ts --size 10MB [--seed 1] [--mode baseline|record|facts|both] [--out dir]`)
     }
     args.set(name, value)
   }
@@ -368,9 +516,9 @@ async function main(argv: readonly string[]): Promise<void> {
   }
   const dir = args.get('out') ?? join(tmpdir(), 'micrograph-host-build')
   const mode = args.get('mode') ?? 'both'
-  if (mode === 'baseline' || mode === 'record') {
+  if (mode === 'baseline' || mode === 'record' || mode === 'facts') {
     mkdirSync(dir, { recursive: true })
-    const run = await measured(mode, size, seed, mode === 'record' ? join(dir, `host-${sizeText}-s${seed}.json`) : undefined)
+    const run = await measured(mode, size, seed, mode !== 'baseline' ? join(dir, `host-${sizeText}-s${seed}${mode === 'facts' ? '-facts' : ''}.json`) : undefined)
     process.stdout.write(`${JSON.stringify(run)}\n`)
     return
   }

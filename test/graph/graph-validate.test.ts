@@ -5,7 +5,6 @@ import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
 import microSBOMJson from '../../src/format/micro-sbom-spec.json' with { type: 'json' }
 import atlasJson from '../helpers/test-atlas-spec.json' with { type: 'json' }
 import { corpusFiles, corpusLines, corpusSpec, field, readCorpus, text, texts } from '../helpers/test-corpus.js'
-import { example } from '../helpers/test-domain.js'
 import { type Random, below, random } from '../helpers/test-scenarios.js'
 import { RecordList, laidOut } from '../helpers/test-record-list.js'
 import { valueCoreProblems } from '../helpers/test-corpus-core.js'
@@ -15,6 +14,7 @@ import { type GraphSpec, GraphSpecError, compileGraphSpec } from '../../src/grap
 import { GraphQueryEngine } from '../../src/query/graph-query.js'
 import { graphCoreProblems, graphExtensionProblems, validateGraph } from '../../src/graph/graph-validate.js'
 import { GraphTextError } from '../../src/graph/graph-errors.js'
+import { RECORD_EXAMPLE } from '../helpers/test-record-example.js'
 
 const ATLAS = compileGraphSpec(atlasJson)
 
@@ -216,7 +216,7 @@ describe('the core rules', () => {
 
   it('read values nested as deep as a document may', async () => {
     const deep = `${'['.repeat(GRAPH_MAX_DEPTH - 3)}1${']'.repeat(GRAPH_MAX_DEPTH - 3)}`
-    const json = example('micro-sbom.md')
+    const json = RECORD_EXAMPLE
       .replace('"k": [', `"k": [{"i":"x","more":${deep}},`)
       .replace('"d": [', `"d": [{"p":${deep}},`)
     const problems = await valueCoreProblems(MICRO_SBOM_SPEC, JSON.parse(json))
@@ -255,7 +255,7 @@ describe('the core rules', () => {
   })
 
   it('read escaped member names as their values do', async () => {
-    const json = example('micro-sbom.md')
+    const json = RECORD_EXAMPLE
       .replace('"k": [', String.raw`"k": [{"\u0069":"a"},`)
       .replace(
         '"d": [',

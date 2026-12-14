@@ -7,8 +7,12 @@ import type { GraphSpec } from '../../src/graph/graph-spec.js'
 import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
 import { nodeListOf } from './test-record-list.js'
 import { fieldsAt } from './test-walk-reference.js'
+import { RECORD_EXAMPLE } from './test-record-example.js'
 
 export const FAILUREACCESS = 'pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar'
+
+/** `why` of failureaccess 1.0.2 in RS §10's example, k 3, with its total, by source. */
+export const FAILUREACCESS_WHY = [{ package: 1, source: 15, chains: [[12, 5], [12, 6, 0], [14, 5], [14, 6, 2]], paths: [1, 3], total: 2 }]
 
 /** The first JSON block of `file`'s §10. */
 export function example(file: string): string {
@@ -19,7 +23,7 @@ export function example(file: string): string {
 
 /** §10's node records as a record list (`test-record-list.ts`). */
 export function exampleDoc(): Record<string, unknown>[] {
-  return nodeListOf(MICRO_SBOM_SPEC, JSON.parse(example('micro-sbom.md')))
+  return nodeListOf(MICRO_SBOM_SPEC, JSON.parse(RECORD_EXAMPLE))
 }
 
 export function microSBOMSpecWithout(field: 'uses' | 'unreached' | 'workspace' | 'reads'): GraphSpec {

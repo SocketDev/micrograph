@@ -7,6 +7,5 @@
     "allowImportingTsExtensions": true,
     "rootDir": "."
   },
-  "include": ["src", "test", "examples", "scripts", "vitest.config.ts"],
-  "exclude": []
+  "include": ["src", "test", "examples", "scripts", "vitest.config.ts"]
 }

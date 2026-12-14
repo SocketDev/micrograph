@@ -2,7 +2,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::facts::codec::Declarations;
-use crate::facts::macrograph::{DECLARATION_KEYS, MEMBERS, Nest, WORKSPACES, keys};
+use crate::facts::macrograph::{DECLARATION_KEYS, MEMBERS, Nest, WORKSPACES, keys, sort_name};
 use crate::facts::model::{Document, Expander, PredicateId, Sort, Stored, Tuples};
 use crate::facts::value::Value;
 use crate::macrograph::layout::{JsonPart, Layout, Shape, Tree};
@@ -121,7 +121,7 @@ enum Part<'d> {
     Members(usize, u32),
     Entries(Scope, PredicateId, Range<usize>, usize),
     Row(Scope, PredicateId, usize, usize),
-    Tagged(&'static str, u32),
+    Tagged(&'static Sort, u32),
     Number(u32),
     Word(u32),
     Value(Value<'d>),
@@ -325,11 +325,8 @@ impl<'d> Writer<'d> {
     }
 
     fn laid_out(&mut self, holder: Holder) -> Vec<(Name<'d>, Part<'d>)> {
-        let dependencies = self.document.dependencies;
+        let document = self.document;
         let (scope, nest, place): (Scope, Nest, &[u32]) = match holder {
-            Holder::Node(Nest::Group, group) => {
-                (Scope::Define, Nest::Group, &[dependencies + group])
-            }
             Holder::Node(nest, node) => (Scope::Define, nest, &[node]),
             Holder::Graph(at) => (Scope::Graph(at), Nest::Graph, &[]),
             Holder::Workspace(at, workspace) => (Scope::Graph(at), Nest::Workspace, &[workspace]),
@@ -340,7 +337,23 @@ impl<'d> Writer<'d> {
         let mut object = Vec::new();
         for at in 0..self.held_in(nest).len() {
             let predicate = self.held_in(nest)[at];
-            let rows = self.placed(scope, predicate, place);
+            let rows = match holder {
+                Holder::Node(nest, node) => {
+                    let own = match nest {
+                        Nest::Dependency => &Sort::Dependency,
+                        _ => &Sort::Group,
+                    };
+                    let number = match &document.predicates[predicate as usize].columns[0] {
+                        Sort::Group => document.dependencies + node,
+                        column @ Sort::Union(_) => column
+                            .join(own, node)
+                            .expect("a node a union column can name"),
+                        _ => node,
+                    };
+                    self.placed(scope, predicate, &[number])
+                }
+                _ => self.placed(scope, predicate, place),
+            };
             if !rows.is_empty() {
                 let entries = Part::Entries(scope, predicate, rows, place.len());
                 object.push((Name::Key(predicate), entries));
@@ -371,8 +384,10 @@ impl<'d> Writer<'d> {
             Sort::Word => Part::Word(number),
             Sort::Dependency | Sort::Workspace => Part::Number(number),
             Sort::Group => Part::Number(number - document.dependencies),
-            Sort::Node if number < document.dependencies => Part::Tagged("dependency", number),
-            Sort::Node => Part::Tagged("group", number - document.dependencies),
+            Sort::Union(union) => {
+                let (sort, number) = union.split(u128::from(number));
+                Part::Tagged(sort, number as u32)
+            }
             Sort::Value(_) => Part::Value(document.values.get(number)),
         }
     }
@@ -471,7 +486,13 @@ impl<'d> Tree for Writer<'d> {
             Part::Row(scope, predicate, row, place) => {
                 (None, self.term(*scope, *predicate, place + at, *row))
             }
-            Part::Tagged(sort, number) => (Some(Name::Text(sort)), Part::Number(*number)),
+            Part::Tagged(sort, number) => {
+                let term = match sort {
+                    Sort::Word => Part::Word(*number),
+                    _ => Part::Number(*number),
+                };
+                (Some(Name::Text(sort_name(sort))), term)
+            }
             Part::Value(Value::List(list)) => {
                 (None, Part::Value(list.get(at).expect("an element")))
             }

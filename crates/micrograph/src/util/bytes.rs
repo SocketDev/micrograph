@@ -73,6 +73,12 @@ impl<T: HeapBytes> HeapBytes for Option<T> {
     }
 }
 
+impl HeapBytes for Box<str> {
+    fn heap_bytes(&self) -> usize {
+        self.len()
+    }
+}
+
 impl HeapBytes for String {
     fn heap_bytes(&self) -> usize {
         self.capacity()
@@ -335,6 +341,8 @@ mod tests {
             (Some("spec-example"), &[]),
             (None, &["module-cycles", "workspaces-1", "modules-2"]),
         ];
+        // The process's memory is made once, on first use.
+        crate::memory::Memory::engine();
         for (loaded, added) in cases {
             let loaded = loaded.map(document);
             let added: Vec<Vec<u8>> = added.iter().map(|name| document(name)).collect();

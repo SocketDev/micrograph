@@ -41,6 +41,16 @@ impl Nest {
     }
 }
 
+fn sort_name(sort: &Sort) -> &'static str {
+    match sort {
+        Sort::Word => "word",
+        Sort::Dependency => "dependency",
+        Sort::Group => "group",
+        Sort::Workspace => "workspace",
+        Sort::Union(_) | Sort::Value(_) => unreachable!("a sort a union holds"),
+    }
+}
+
 const DECLARATION_KEYS: DeclarationKeys = DeclarationKeys {
     block: "declarations",
     name: "name",

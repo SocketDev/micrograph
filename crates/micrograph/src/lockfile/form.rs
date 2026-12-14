@@ -5,6 +5,7 @@ use crate::graph::records::Records;
 use crate::graph::unknown::reaching_unknown;
 use crate::lockfile::encoding::{Encoding, Graph, Workspace};
 use crate::spec::{Extension, Param, Spec};
+use crate::util::bytes::HeapBytes;
 use crate::util::js::compare_code_units;
 use crate::util::refine::{Rankable, rank_by_first};
 use crate::work::{Done, error};
@@ -47,10 +48,25 @@ pub(super) struct Shape {
     pub(super) declarations: String,
 }
 
+impl HeapBytes for Shape {
+    fn heap_bytes(&self) -> usize {
+        self.group_name.heap_bytes()
+            + self.flags.heap_bytes()
+            + self.labels.heap_bytes()
+            + self.declarations.heap_bytes()
+    }
+}
+
 /// W13 as the spec's `lockfileForm` extension states it.
 pub struct LockfileForm {
     pub rule: String,
     shape: Shape,
+}
+
+impl HeapBytes for LockfileForm {
+    fn heap_bytes(&self) -> usize {
+        self.rule.heap_bytes() + self.shape.heap_bytes()
+    }
 }
 
 struct Params<'a> {

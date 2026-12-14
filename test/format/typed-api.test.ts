@@ -1,5 +1,7 @@
 import { execFile } from 'node:child_process'
-import { readFileSync, readdirSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
@@ -29,12 +31,36 @@ function expected(): string[] {
     .sort()
 }
 
+// The package's subpaths as their sources, as vitest.config.ts maps them, so
+// the fixtures need no build.
+function sourcePaths(): Record<string, string[]> {
+  const { exports }: { exports: Record<string, { default: string }> } = JSON.parse(
+    readFileSync(`${ROOT}/package.json`, 'utf8'),
+  )
+  return Object.fromEntries(
+    Object.entries(exports).map(([subpath, entry]) => [
+      `@socketsecurity/micrograph${subpath.slice(1)}`,
+      [join(ROOT, entry.default.replace(/^\.\/dist\//, 'src/').replace(/\.js$/, '.ts'))],
+    ]),
+  )
+}
+
 async function reported(): Promise<string[]> {
+  const at = mkdtempSync(join(tmpdir(), 'typed-api-'))
+  const config = join(at, 'tsconfig.json')
+  writeFileSync(
+    config,
+    JSON.stringify({
+      extends: `${FIXTURES}tsconfig.json`,
+      compilerOptions: { paths: sourcePaths(), typeRoots: [join(ROOT, 'node_modules/@types')] },
+      include: [`${FIXTURES}*.ts`],
+    }),
+  )
   const output = await promisify(execFile)(
     TSC,
-    ['-p', `${FIXTURES}tsconfig.json`, '--noEmit', '--pretty', 'false'],
+    ['-p', config, '--noEmit', '--pretty', 'false'],
     { cwd: ROOT, encoding: 'utf8' },
-  ).then(
+  ).finally(() => rmSync(at, { recursive: true, force: true })).then(
     ({ stdout }) => stdout,
     (error: unknown) =>
       typeof error === 'object' && error !== null && 'stdout' in error

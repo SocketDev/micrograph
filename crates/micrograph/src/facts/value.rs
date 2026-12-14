@@ -7,6 +7,7 @@ use crate::facts::column::{Packed, Packer};
 use crate::facts::model::ValueId;
 use crate::overlay::json::write_string;
 use crate::overlay::types::{ValueType, is_hex, property_at};
+use crate::util::bytes::{HeapBytes, table_bytes};
 use crate::util::js::{compare_code_units, number};
 use crate::util::seeded::HashMap;
 use crate::util::stack::deeper;
@@ -91,6 +92,7 @@ pub struct Values {
     shapes: Vec<Box<[u32]>>,
     shape_at: HashMap<Box<[u32]>, u32>,
     buffer: Vec<u32>,
+    copied: Vec<ValueId>,
     index: HashTable<ValueId>,
     hasher: RandomState,
 }
@@ -134,6 +136,7 @@ impl Default for Values {
             shapes: Vec::new(),
             shape_at: HashMap::default(),
             buffer: Vec::new(),
+            copied: Vec::new(),
             index: HashTable::new(),
             hasher: RandomState::default(),
         }
@@ -153,6 +156,32 @@ fn string_len(text: &str) -> usize {
 
 fn offset(len: usize) -> u32 {
     u32::try_from(len).expect("values within 2^32 words")
+}
+
+impl HeapBytes for Arena {
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Arena::Open(numbers) => numbers.heap_bytes(),
+            Arena::Packed(column) => column.heap_bytes(),
+        }
+    }
+}
+
+impl HeapBytes for Values {
+    fn heap_bytes(&self) -> usize {
+        self.kinds.heap_bytes()
+            + self.at.heap_bytes()
+            + self.words.heap_bytes()
+            + self.text_at.heap_bytes()
+            + self.texts.heap_bytes()
+            + self.names.heap_bytes()
+            + self.name_at.heap_bytes()
+            + self.shapes.heap_bytes()
+            + self.shape_at.heap_bytes()
+            + self.buffer.heap_bytes()
+            + self.copied.heap_bytes()
+            + table_bytes::<ValueId>(self.index.capacity())
+    }
 }
 
 impl Values {
@@ -342,6 +371,15 @@ impl Values {
     }
 
     pub fn json(&mut self, value: &serde_json::Value) -> ValueId {
+        self.json_of(value, false)
+    }
+
+    /// `value` as read, a string after `EXACT` the integer it marks.
+    pub(crate) fn read_json(&mut self, value: &serde_json::Value) -> ValueId {
+        self.json_of(value, true)
+    }
+
+    fn json_of(&mut self, value: &serde_json::Value, marked: bool) -> ValueId {
         match value {
             serde_json::Value::Null => self.intern(Kind::Null, &[], ""),
             serde_json::Value::Bool(bool) => {
@@ -350,18 +388,21 @@ impl Values {
             serde_json::Value::Number(written) => {
                 self.intern(Kind::Number, &[], &number_text(written))
             }
-            serde_json::Value::String(text) => self.intern(Kind::Text, &[], text),
+            serde_json::Value::String(text) => match text.strip_prefix(EXACT).filter(|_| marked) {
+                Some(integer) => self.intern(Kind::Number, &[], integer),
+                None => self.intern(Kind::Text, &[], text),
+            },
             serde_json::Value::Array(items) => {
                 let items: Vec<ValueId> = items
                     .iter()
-                    .map(|item| deeper(|| self.json(item)))
+                    .map(|item| deeper(|| self.json_of(item, marked)))
                     .collect();
                 self.intern(Kind::List, &items, "")
             }
             serde_json::Value::Object(members) => {
                 let members: Vec<(&str, ValueId)> = members
                     .iter()
-                    .map(|(name, member)| (name.as_str(), deeper(|| self.json(member))))
+                    .map(|(name, member)| (name.as_str(), deeper(|| self.json_of(member, marked))))
                     .collect();
                 self.object(members)
             }
@@ -376,18 +417,37 @@ impl Values {
             Value::Number(text) => self.intern(Kind::Number, &[], text),
             Value::Text(text) => self.intern(Kind::Text, &[], text),
             Value::List(list) => {
-                let items: Vec<ValueId> = list
-                    .ids()
-                    .map(|item| deeper(|| self.copy(from, item)))
-                    .collect();
-                self.intern(Kind::List, &items, "")
+                let start = self.copied.len();
+                for item in list.ids() {
+                    let item = deeper(|| self.copy(from, item));
+                    self.copied.push(item);
+                }
+                let copied = std::mem::take(&mut self.copied);
+                let id = self.intern(Kind::List, &copied[start..], "");
+                self.copied = copied;
+                self.copied.truncate(start);
+                id
             }
             Value::Object(object) => {
-                let members: Vec<(&str, ValueId)> = object
-                    .ids()
-                    .map(|(name, member)| (name, deeper(|| self.copy(from, member))))
-                    .collect();
-                self.object(members)
+                let start = self.copied.len();
+                for (_, member) in object.ids() {
+                    let member = deeper(|| self.copy(from, member));
+                    self.copied.push(member);
+                }
+                let mut words = std::mem::take(&mut self.buffer);
+                words.clear();
+                for (name, _) in object.ids() {
+                    let name = self.name(name);
+                    words.push(name);
+                }
+                let shape = self.shape(&words);
+                words.clear();
+                words.push(shape);
+                words.extend_from_slice(&self.copied[start..]);
+                self.copied.truncate(start);
+                let id = self.intern(Kind::Object, &words, "");
+                self.buffer = words;
+                id
             }
         }
     }
@@ -551,6 +611,7 @@ impl Values {
             shapes: self.shapes,
             shape_at: HashMap::default(),
             buffer: Vec::new(),
+            copied: Vec::new(),
             index: HashTable::new(),
             hasher: self.hasher,
         };
@@ -566,7 +627,7 @@ impl Values {
             ValueType::Hex { bytes } => matches!(value, Value::Text(text)
                 if is_hex(text) && bytes.is_none_or(|bytes| text.len() as f64 == 2.0 * bytes)),
             ValueType::Natural => {
-                matches!(value, Value::Number(text) if text.bytes().all(|byte| byte.is_ascii_digit()))
+                matches!(value, Value::Number(text) if text.bytes().all(|byte| byte.is_ascii_digit()) && text.parse::<u128>().is_ok())
             }
             ValueType::True => matches!(value, Value::Bool(true)),
             ValueType::Null => matches!(value, Value::Null),
@@ -618,6 +679,9 @@ impl Values {
         }
     }
 }
+
+/// Marks an integer the reader's JSON cannot hold; I-JSON text has no noncharacter.
+pub(crate) const EXACT: char = '\u{FFFF}';
 
 fn number_text(written: &serde_json::Number) -> String {
     if let Some(natural) = written.as_u64() {

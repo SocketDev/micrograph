@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+use crate::util::bytes::HeapBytes;
+
 pub(crate) const BLOCK: usize = 64;
 
 /// Numbers in blocks of 64, each held as its least number and the fewest
@@ -136,8 +138,10 @@ impl Packed {
     pub fn to_vec(&self) -> Vec<u32> {
         (0..self.len).map(|at| self.get(at)).collect()
     }
+}
 
-    pub(crate) fn heap_bytes(&self) -> usize {
+impl HeapBytes for Packed {
+    fn heap_bytes(&self) -> usize {
         self.bases.len() * 4 + self.widths.len() + self.starts.len() * 4 + self.bits.len() * 8
     }
 }
@@ -204,6 +208,7 @@ impl std::fmt::Debug for Column<'_> {
 mod tests {
     use super::Packed;
     use crate::testing::Random;
+    use crate::util::bytes::HeapBytes;
 
     #[test]
     fn packed_numbers_read_back() {

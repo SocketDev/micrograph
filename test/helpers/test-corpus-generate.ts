@@ -9,7 +9,8 @@ import { ATLAS, FAR_STEPS, WIDE_STEPS, atlas } from './test-atlas-docs.js'
 import { CORPUS_REGISTRIES, CORPUS_REGISTRY_DIR, CORPUS_SPECS, corpusSpec, documentLines } from './test-corpus.js'
 import { lockfileDocument } from './test-corpus-documents.js'
 import { lockfileCorpusFiles } from './test-corpus-lockfile.js'
-import { FAILUREACCESS, example, exampleDoc } from './test-domain.js'
+import { projectionCorpusFiles } from './test-corpus-projection.js'
+import { FAILUREACCESS, FAILUREACCESS_WHY, example, exampleDoc } from './test-domain.js'
 import { type Generated, formatFiles } from './test-corpus-format.js'
 import { chainedPaths, referenceComponents, referenceDominators, referencePaths } from './test-paths-reference.js'
 import { corpusCount, referenceAnswer } from './test-query-reference.js'
@@ -20,6 +21,7 @@ import { fieldsAt, routeWalk } from './test-walk-reference.js'
 import { specSource } from './test-spec-source.js'
 import { child, engineDescription } from './test-spec-corpus.js'
 import { validateMicroSBOM } from '../../src/format/validate.js'
+import { RECORD_EXAMPLE } from './test-record-example.js'
 
 import type {
   GraphQueryLimits,
@@ -626,7 +628,7 @@ function operatorCases(cases: Cases, first: string, second = first): void {
   })
 }
 
-// Query language §10 and RS §10, as the docs state them.
+// RS §10's example.
 function exampleCases(cases: Cases): void {
   const failureaccess = named(FAILUREACCESS)
   const older = named('pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar')
@@ -634,7 +636,7 @@ function exampleCases(cases: Cases): void {
     ok: true,
     value: {
       sort: 'why',
-      listings: JSON.parse(example('query-language.md')),
+      listings: FAILUREACCESS_WHY,
     },
     problems: [],
   })
@@ -1129,7 +1131,7 @@ export async function generatedCorpus(scale = 1, seeds = CORPUS_SEEDS): Promise<
     return found
   }
 
-  const specExample = new Cases(document('spec-example', exampleDoc(), false, exampleOverlays(), JSON.parse(example('micro-sbom.md'))))
+  const specExample = new Cases(document('spec-example', exampleDoc(), false, exampleOverlays(), JSON.parse(RECORD_EXAMPLE)))
   exampleCases(specExample)
   suite('spec-example', specExample.lines)
   const atlasCases = new Cases(document('atlas', atlas(), true), 'atlas')
@@ -1195,6 +1197,7 @@ export async function generatedCorpus(scale = 1, seeds = CORPUS_SEEDS): Promise<
   for (const file of [...(await formatFiles()), ...(await lockfileCorpusFiles())]) {
     files.push(file)
   }
+  files.push(...(await projectionCorpusFiles(files)))
   for (const name of readdirSync(CORPUS_REGISTRY_DIR).filter(file => file.endsWith('.json')).sort()) {
     files.push({ path: `registries/${name}`, text: readFileSync(join(CORPUS_REGISTRY_DIR, name), 'utf8') })
   }

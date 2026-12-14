@@ -10,10 +10,12 @@ use serde::Deserialize;
 use tikv_jemallocator::Jemalloc;
 
 use micrograph::{
-    Answer, Engine, HostMarks, LIMITS, Meter, Node, Overlays, ParamValue, Plan, RUN_CHUNK_BYTES,
-    Records, Registry, RunOptions, Spec, Stats, ValuesBuilder, compile,
+    Answer, Engine, HostMarks, LIMITS, Memory, Meter, Node, Overlays, ParamValue, Plan,
+    RUN_CHUNK_BYTES, Records, Registry, RunOptions, Spec, Stats, ValuesBuilder, compile,
 };
 
+mod bridge;
+mod checks;
 mod concurrent;
 
 struct Counting;
@@ -152,11 +154,12 @@ const USAGE: &str = "usage: micrograph-bench <dir> list
        micrograph-bench <dir> <query> bound
        micrograph-bench <dir> session <rounds> [revised]
        micrograph-bench <dir> concurrent one|free|many <clients> <rounds>
+       micrograph-bench bridge <spec.json> <document.json> <registry.json>...
 
 <dir> holds spec.json, doc.json, queries.json ({params, queries: [{name, node}]})
 and optionally overlays.json ([{name, starts, paths, texts}]) with declarations.json,
 the overlays' declaration block, its records by their members' names.
-MEMORY_LIMIT_MB sets the runs' memory limit: a number, or `default`.
+MEMORY_LIMIT_MB sets each run's memory limit; ENGINE_MEMORY_MB, the engine's.
 HOST_MARKS names the overlays whose subjects the host could not resolve, comma-separated.
 CACHE_LIMIT_MB sets the cache limit of `mem`, `session` and each engine of `concurrent`.
 `bound` runs the query under a fraction of each limit it needs warm, and reports how far
@@ -167,6 +170,8 @@ first came, the whole run's time and the most it allocated.
 `session` runs every query in turn on one engine, `rounds` times, and reports per round
 what the runs built and what the cache keeps; `revised` sends each run the overlays
 under a new revision, as a host whose overlays change between runs does.
+`bridge` loads a document's records and overlays, the registries its built-ins, then
+bridges them to facts, and reports each step's time and the most it allocated.
 `concurrent` runs every query in turn from each of a number of clients at once, for
 each count in the comma-separated `clients`, after a warm round: on one engine
 locked per call as a host does, on one engine running them at once, or on an engine
@@ -174,7 +179,7 @@ of its own per client. It reports throughput and latency of the runs that end ok
 those that fail, the most the runs allocated together and what the cache keeps.
 `free` runs its cold round from every client at once too, and reports how often
 runs waited on another's build of an entry and how many of those used it.
-Runs take the engine's default memory limit unless MEMORY_LIMIT_MB sets one.
+Runs have no memory limit of their own unless MEMORY_LIMIT_MB sets one.
 UNCOUNTED turns off counting allocations, so clients allocating at once do not contend
 on the counters; it then reports no bytes.";
 
@@ -286,12 +291,12 @@ impl Setup {
         })
     }
 
-    fn engine(&self) -> Result<Engine, String> {
+    fn engine(&self) -> Result<Arc<Engine>, String> {
         engine_of(&self.spec, self.records.clone(), &self.overlays)
     }
 
-    fn options(&self, engine: &Engine) -> Result<RunOptions, String> {
-        let memory_limit = memory_limit(engine, f64::INFINITY)?;
+    fn options(&self) -> Result<RunOptions, String> {
+        let memory_limit = memory_limit()?;
         let mut params = micrograph::Params::default();
         for name in &self.plan.params {
             let values = self
@@ -315,7 +320,7 @@ impl Setup {
     fn limited(&self, engine: &Engine, meter: Meter) -> Result<Answer, String> {
         let options = RunOptions {
             meter,
-            ..self.options(engine)?
+            ..self.options()?
         };
         engine
             .run(&self.node, &self.plan, &options, self.overlays.clone())
@@ -323,7 +328,7 @@ impl Setup {
     }
 
     fn run(&self, engine: &Engine) -> Result<Answer, String> {
-        let options = self.options(engine)?;
+        let options = self.options()?;
         let answer = engine
             .run(&self.node, &self.plan, &options, self.overlays.clone())
             .map_err(failed)?;
@@ -355,7 +360,7 @@ pub(crate) fn engine_of(
     spec: &Arc<Spec>,
     records: Arc<Records>,
     overlays: &Overlays,
-) -> Result<Engine, String> {
+) -> Result<Arc<Engine>, String> {
     let names: Vec<String> = std::env::var("HOST_MARKS")
         .map(|names| {
             names
@@ -370,20 +375,29 @@ pub(crate) fn engine_of(
     Engine::new(spec.clone(), records, marks).map_err(failed)
 }
 
-pub(crate) fn memory_limit(engine: &Engine, unset: f64) -> Result<f64, String> {
-    Ok(match std::env::var("MEMORY_LIMIT_MB").ok().as_deref() {
-        None => unset,
-        Some("default") => engine.default_memory_limit(),
-        Some(mb) => {
-            mb.parse::<f64>()
-                .map_err(|_| format!("MEMORY_LIMIT_MB is no number: {mb}"))?
-                * 1024.0
-                * 1024.0
-        }
-    })
+fn megabytes(name: &str) -> Result<Option<f64>, String> {
+    std::env::var(name)
+        .ok()
+        .map(|mb| match mb.parse::<f64>() {
+            Ok(megabytes) if megabytes >= 0.0 => Ok(megabytes * 1024.0 * 1024.0),
+            _ => Err(format!("{name} is no number of megabytes: {mb}")),
+        })
+        .transpose()
+}
+
+pub(crate) fn memory_limit() -> Result<f64, String> {
+    Ok(megabytes("MEMORY_LIMIT_MB")?.unwrap_or(f64::INFINITY))
 }
 
 fn main() -> ExitCode {
+    match megabytes("ENGINE_MEMORY_MB") {
+        Ok(Some(limit)) => Memory::engine().set_limit(limit),
+        Ok(None) => {}
+        Err(problem) => {
+            eprintln!("{problem}");
+            return ExitCode::FAILURE;
+        }
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let outcome = match &args[..] {
         [dir, list] if list == "list" => listed(dir),
@@ -408,6 +422,9 @@ fn main() -> ExitCode {
             .parse::<usize>()
             .map_err(|_| USAGE.to_string())
             .and_then(|rounds| concurrent::concurrent(dir, mode, clients, rounds)),
+        [mode, spec, document, registries @ ..] if mode == "bridge" && !registries.is_empty() => {
+            bridge::bridged(spec, document, registries)
+        }
         _ => Err(USAGE.to_string()),
     };
     match outcome {
@@ -462,15 +479,9 @@ fn timed(dir: &str, name: &str, warm: bool, runs: usize) -> Result<(), String> {
 }
 
 pub(crate) fn cache_limit(engine: &Engine) -> Result<(), String> {
-    let Ok(limit) = std::env::var("CACHE_LIMIT_MB") else {
-        return Ok(());
-    };
-    let mb = limit
-        .parse::<f64>()
-        .ok()
-        .filter(|mb| mb.is_finite() && *mb >= 0.0)
-        .ok_or(format!("CACHE_LIMIT_MB is no size: {limit}"))?;
-    engine.ledger().set_limit(mb * 1024.0 * 1024.0);
+    if let Some(limit) = megabytes("CACHE_LIMIT_MB")? {
+        engine.ledger().set_limit(limit);
+    }
     Ok(())
 }
 
@@ -501,7 +512,7 @@ fn sessions(dir: &str, rounds: usize, revised: bool) -> Result<(), String> {
             }
             let options = RunOptions {
                 params,
-                ..setup.options(&engine)?
+                ..setup.options()?
             };
             let answer = engine
                 .run(node, plan, &options, overlays.clone())
@@ -525,7 +536,7 @@ fn sessions(dir: &str, rounds: usize, revised: bool) -> Result<(), String> {
 fn digested(dir: &str, name: &str) -> Result<(), String> {
     let setup = Setup::read(dir, name)?;
     let engine = setup.engine()?;
-    let options = setup.options(&engine)?;
+    let options = setup.options()?;
     let mut cursor = engine
         .start(&setup.node, &setup.plan, &options, setup.overlays.clone())
         .map_err(failed)?;
@@ -571,7 +582,7 @@ fn digested(dir: &str, name: &str) -> Result<(), String> {
 fn streamed(dir: &str, name: &str) -> Result<(), String> {
     let setup = Setup::read(dir, name)?;
     let engine = setup.engine()?;
-    let options = setup.options(&engine)?;
+    let options = setup.options()?;
     let start = peak_from_now();
     let started = Instant::now();
     let mut cursor = engine
@@ -654,6 +665,7 @@ fn measured(dir: &str, name: &str) -> Result<(), String> {
     println!("{name} parts, bytes each frees when dropped:");
     let before_parts = live();
     let mut listed = 0;
+    let engine = Arc::try_unwrap(engine).map_err(|_| "the engine is still shared".to_string())?;
     for (part, value) in engine.parts() {
         listed += freed(part, || drop(value));
     }

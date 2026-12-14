@@ -6,8 +6,8 @@ use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqA
 
 use crate::facts::build::Builder;
 use crate::facts::codec::declare;
-use crate::facts::macrograph::{DECLARATION_KEYS, MEMBERS, Nest, WORKSPACES, keys};
-use crate::facts::model::{Document, PredicateId, Skipped, Sort};
+use crate::facts::macrograph::{DECLARATION_KEYS, MEMBERS, Nest, WORKSPACES, keys, sort_name};
+use crate::facts::model::{Document, PredicateId, Skipped, Sort, Union};
 use crate::util::i_json::{Breaks, Utf8, text_break, text_refused, whole};
 use crate::util::seeded::{HashMap, HashSet};
 use crate::work::{Done, Fail, Work, error};
@@ -270,7 +270,16 @@ impl<'de> Visitor<'de> for Body<'_> {
 }
 
 fn node_number(at: u32, group: bool) -> Option<u32> {
-    at.checked_mul(2)?.checked_add(u32::from(group))
+    let own = if group {
+        &Sort::Group
+    } else {
+        &Sort::Dependency
+    };
+    joined(Union::NODE, own, at)
+}
+
+fn joined(union: Union, sort: &Sort, number: u32) -> Option<u32> {
+    u32::try_from(union.join(sort, u128::from(number))?).ok()
 }
 
 #[derive(Default)]
@@ -348,11 +357,17 @@ impl Reader {
     fn state(&mut self, predicate: PredicateId) -> Done<()> {
         self.numbered.clear();
         for (column, &number) in self.row.iter().enumerate() {
-            let number = match self.sorts[predicate as usize][column] {
-                Sort::Workspace => {
-                    let next = self.named.len() as u32;
-                    *self.named.entry(number).or_insert(next)
-                }
+            let mut named = |at: u32| {
+                let next = self.named.len() as u32;
+                *self.named.entry(at).or_insert(next)
+            };
+            let number = match &self.sorts[predicate as usize][column] {
+                Sort::Workspace => named(number),
+                Sort::Union(union) => match union.split(u128::from(number)) {
+                    (Sort::Workspace, at) => joined(*union, &Sort::Workspace, named(at as u32))
+                        .map_or_else(|| error("A term names a workspace past 2^32"), Ok)?,
+                    _ => number,
+                },
                 _ => number,
             };
             self.numbered.push(number);
@@ -522,10 +537,14 @@ impl<'de> Visitor<'de> for Facts<'_> {
                         let sorts = reader.sorts[predicate as usize].clone();
                         reader.row.clear();
                         reader.row.extend_from_slice(&self.prefix[..place]);
-                        if let (Some(Sort::Node), Some(first)) =
+                        if let (Some(Sort::Union(union)), Some(first)) =
                             (sorts.first(), reader.row.first_mut())
                         {
-                            match node_number(*first, self.nest == Nest::Group) {
+                            let own = match self.nest {
+                                Nest::Group => &Sort::Group,
+                                _ => &Sort::Dependency,
+                            };
+                            match joined(*union, own, *first) {
                                 Some(number) => *first = number,
                                 None => return Err(reader.shape("names a node past 2^31")),
                             }
@@ -658,6 +677,7 @@ impl<'de> Visitor<'de> for Entries<'_> {
                     reader: self.reader,
                     sort,
                 })?
+                .map(|number| self.reader.row.push(number))
             } else {
                 seq.next_element_seed(Row {
                     reader: self.reader,
@@ -705,9 +725,10 @@ impl<'de> Visitor<'de> for Row<'_> {
                 reader: self.reader,
                 sort,
             };
-            if seq.next_element_seed(term)?.is_none() {
+            let Some(number) = seq.next_element_seed(term)? else {
                 return Err(self.reader.shape("has a fact short of terms"));
-            }
+            };
+            self.reader.row.push(number);
         }
         if seq.next_element::<IgnoredAny>()?.is_some() {
             return Err(self.reader.shape("has a fact of too many terms"));
@@ -722,9 +743,9 @@ struct Term<'a> {
 }
 
 impl<'de> DeserializeSeed<'de> for Term<'_> {
-    type Value = ();
+    type Value = u32;
 
-    fn deserialize<D: Deserializer<'de>>(self, json: D) -> Result<(), D::Error> {
+    fn deserialize<D: Deserializer<'de>>(self, json: D) -> Result<u32, D::Error> {
         let reader = self.reader;
         let number = match self.sort {
             Sort::Word => json.deserialize_str(Word {
@@ -745,16 +766,16 @@ impl<'de> DeserializeSeed<'de> for Term<'_> {
                     (_, None) => return Err(reader.shape("names a workspace past 2^32")),
                 }
             }
-            Sort::Node => json.deserialize_map(Tagged {
+            Sort::Union(union) => json.deserialize_map(Tagged {
                 reader: &mut *reader,
+                union: *union,
             })?,
             Sort::Value(_) => {
                 let value: serde_json::Value = serde::Deserialize::deserialize(json)?;
                 reader.builder.values_mut().json(&value)
             }
         };
-        reader.row.push(number);
-        Ok(())
+        Ok(number)
     }
 }
 
@@ -779,32 +800,31 @@ impl<'de> Visitor<'de> for Word<'_> {
 
 struct Tagged<'a> {
     reader: &'a mut Reader,
+    union: Union,
 }
 
 impl<'de> Visitor<'de> for Tagged<'_> {
     type Value = u32;
 
     fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        formatter.write_str("a dependency or a group")
+        formatter.write_str("a term tagged with its sort")
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<u32, A::Error> {
-        let Some(sort) = map.next_key_seed(Key)? else {
-            return Err(self.reader.shape("names no node"));
+        let reader = self.reader;
+        let Some(tag) = map.next_key_seed(Key)? else {
+            return Err(reader.shape("names no term"));
         };
-        let at: u64 = map.next_value()?;
-        let (named, group) = match &*sort {
-            "dependency" => (&mut self.reader.dependencies, false),
-            "group" => (&mut self.reader.groups, true),
-            _ => return Err(self.reader.shape(&format!("names a node of sort {sort}"))),
+        let Some(sort) = self.union.sorts().find(|sort| sort_name(sort) == &*tag) else {
+            return Err(reader.shape(&format!("names a term of sort {tag}")));
         };
-        named.name(at);
+        let number = map.next_value_seed(Term {
+            reader: &mut *reader,
+            sort,
+        })?;
         if map.next_key::<IgnoredAny>()?.is_some() {
-            return Err(self.reader.shape("names two nodes in one term"));
+            return Err(reader.shape("names two terms in one"));
         }
-        u32::try_from(at)
-            .ok()
-            .and_then(|at| node_number(at, group))
-            .ok_or_else(|| self.reader.shape("names a node past 2^31"))
+        joined(self.union, sort, number).ok_or_else(|| reader.shape("names a term past 2^32"))
     }
 }

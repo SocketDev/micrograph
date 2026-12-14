@@ -1,0 +1,12 @@
+{
+  "example.scope": { "context": ["workspace", "word", "group", "dependency"], "value": { "type": "enum", "values": ["runtime", "test"] } },
+  "example.registry": { "context": ["word"], "value": { "type": "string" } },
+  "example.hidden": { "context": ["word"], "value": { "type": "string" }, "written": false },
+  "example.pair": { "context": ["word", "word"], "values": [{ "type": "string" }, { "type": "natural" }] },
+  "example.node": { "context": ["workspace", ["dependency", "group"]] },
+  "example.uses": { "context": ["dependency", "dependency"] },
+  "example.tier": { "context": ["word"], "value": { "type": "enum", "values": ["gold"] } },
+  "example.count": { "context": ["word"], "value": { "type": "natural" } },
+  "advisory": { "value": { "type": "object", "properties": { "id": { "type": "string" }, "severity": { "type": "enum", "values": ["high", "low"] } }, "required": ["id"] } },
+  "example.advisory": { "context": ["word"], "value": { "type": "ref", "name": "advisory" } }
+}

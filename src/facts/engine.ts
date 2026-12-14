@@ -1,0 +1,146 @@
+import { engine } from '../engine/engine.js'
+
+import type { NativeFactEngine } from '../query/graph-query-native.js'
+import type { MicroSBOMDocument } from './document.js'
+import type { MicroSBOMDeclarations } from './builder.js'
+import type { FactAnyRows, FactFlagged, FactItem, FactParamsOf, FactRunnable, FactVar } from './query.js'
+
+/** The host's limits on a query's nesting, nodes and param values (C6). */
+export type FactQueryLimits = { readonly maxDepth: number; readonly maxNodes: number; readonly maxParamValues: number }
+
+/** A run's budgets (§8), and the params its query declares. */
+export type FactRunOptions<Q> = {
+  readonly budget?: number
+  readonly timeLimitMs?: number
+  readonly memoryLimit?: number
+  readonly limits?: FactQueryLimits
+} & (FactParamsOf<Q> extends undefined ? { readonly params?: undefined } : { readonly params: FactParamsOf<Q> })
+
+export type FactStreamOptions<Q> = FactRunOptions<Q> & {
+  /** A chunk's items' bytes, which one item may exceed. */
+  readonly maxChunkBytes?: number
+}
+
+export type FactProblem = FactFlagged & { readonly kind: 'unresolved' | 'incomplete' }
+
+export type FactStats = { readonly ms: number; readonly steps: number; readonly held: number; readonly built: number }
+
+export type FactFailure =
+  | { readonly kind: 'steps' | 'time' | 'memory'; readonly message: string }
+  | { readonly kind: 'query'; readonly rule: 'param' | 'limit'; readonly message: string }
+
+export type FactItems<I> = { readonly chunk: 'items'; readonly value: { readonly sort: string; readonly items: readonly I[] } }
+
+/** How a run ended (§6), with its caveat and stats; items before an error are partial. */
+export type FactEnd =
+  | { readonly chunk: 'end'; readonly status: 'ok'; readonly problems: readonly FactProblem[]; readonly stats: FactStats }
+  | {
+      readonly chunk: 'end'
+      readonly status: 'error'
+      readonly error: FactFailure
+      readonly problems: readonly FactProblem[]
+      readonly stats: FactStats
+    }
+
+export type FactChunk<I> = FactItems<I> | FactEnd
+
+/** A run's value or failure, never both (§6). */
+export type FactResult<I> =
+  | { readonly status: 'ok'; readonly items: readonly I[]; readonly problems: readonly FactProblem[]; readonly stats: FactStats }
+  | Extract<FactEnd, { readonly status: 'error' }>
+
+// JSON.parse reads every number as a double, so the engine writes a larger count or total as `{ $bigint }`.
+function parsed<I>(text: string): FactChunk<I> {
+  const chunk: FactChunk<I> = JSON.parse(text)
+  if (chunk.chunk === 'items' && text.includes('"$bigint"')) {
+    for (const item of chunk.value.items) {
+      const held: unknown = item
+      if (typeof held !== 'object' || held === null) {
+        continue
+      }
+      for (const field of ['count', 'total']) {
+        const big: unknown = Reflect.get(held, field)
+        if (typeof big === 'object' && big !== null && '$bigint' in big && typeof big.$bigint === 'string') {
+          Reflect.set(held, field, BigInt(big.$bigint))
+        }
+      }
+    }
+  }
+  return chunk
+}
+
+/** A document's fact queries (docs/query-language.md); runs share it at once. */
+export class FactEngine {
+  readonly #native: NativeFactEngine
+
+  constructor(native: NativeFactEngine) {
+    this.#native = native
+  }
+
+  /** The bytes kept cached between runs (§8 B6), which takes effect as a run starts or ends. */
+  get cacheLimit(): number {
+    return this.#native.cacheLimit()
+  }
+
+  set cacheLimit(bytes: number) {
+    this.#native.setCacheLimit(bytes)
+  }
+
+  /** Drops the engine, now or as runs in flight end; every later run and chunk refuses. */
+  close(): void {
+    this.#native.close()
+  }
+
+  /** The answer in chunks (§6), each written as it is read; closing the stream early releases the answer. */
+  stream<Q extends FactRunnable>(query: Q, ...options: OptionsFor<Q, FactStreamOptions<Q>>): AsyncGenerator<FactChunk<FactItem<Q>>, void, undefined> {
+    const [given] = options
+    return this.#chunks(query, given ?? {})
+  }
+
+  /** The whole answer. */
+  async run<Q extends FactRunnable>(query: Q, ...options: OptionsFor<Q, FactRunOptions<Q>>): Promise<FactResult<FactItem<Q>>> {
+    const [given] = options
+    const items: FactItem<Q>[] = []
+    for await (const chunk of this.#chunks<FactItem<Q>>(query, given ?? {})) {
+      if (chunk.chunk === 'items') {
+        items.push(...chunk.value.items)
+      } else if (chunk.status === 'ok') {
+        return { status: 'ok', items, problems: chunk.problems, stats: chunk.stats }
+      } else {
+        return chunk
+      }
+    }
+    throw new Error('The run ended without its end')
+  }
+
+  async *#chunks<I>(query: FactRunnable, options: Omit<FactStreamOptions<FactRunnable>, 'params'> & { readonly params?: unknown }): AsyncGenerator<FactChunk<I>, void, undefined> {
+    const { maxChunkBytes, ...run } = options
+    const cursor = await this.#native.start(JSON.stringify(query.json), JSON.stringify(run))
+    try {
+      for (;;) {
+        const chunk = parsed<I>(await cursor.next(maxChunkBytes))
+        yield chunk
+        if (chunk.chunk === 'end') {
+          return
+        }
+      }
+    } finally {
+      cursor.close()
+    }
+  }
+}
+
+type OptionsFor<Q, O> = FactParamsOf<Q> extends undefined ? [options?: O] : [options: O]
+
+/**
+ * `document`'s fact query engine, over MicroSBOM's predicates and those `predicates` declares;
+ * `marks`, dependencies the host could not resolve, count as unresolved (§7).
+ */
+export async function factEngine(
+  document: MicroSBOMDocument,
+  options: { readonly predicates?: MicroSBOMDeclarations; readonly marks?: FactAnyRows<readonly [FactVar<'dependency'>]> } = {},
+): Promise<FactEngine> {
+  const marks = options.marks === undefined ? undefined : JSON.stringify(options.marks.json)
+  const predicates = JSON.stringify(Object.entries(options.predicates ?? {}))
+  return new FactEngine(await engine().factEngineOf(document.native, predicates, marks))
+}
