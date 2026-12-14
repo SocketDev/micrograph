@@ -267,15 +267,15 @@ fn named_by(run: &Run, node: i32, work: &mut Work) -> Done<Vec<i32>> {
     let Some(id) = known.id else {
         return Ok(Vec::new());
     };
-    let relation = engine.document.define(id);
-    if relation.is_empty() {
+    let tuples = engine.document.define(id).stated();
+    if tuples.is_empty() {
         return Ok(Vec::new());
     }
-    let (nodes, words) = (relation.column(0), relation.column(1));
-    let low = nodes.partition_point(|&at| (at as i32) < node);
-    let high = nodes.partition_point(|&at| (at as i32) <= node);
+    let (nodes, words) = (tuples.column(0), tuples.column(1));
+    let low = nodes.partition_point(0..tuples.len(), |at| (at as i32) < node);
+    let high = nodes.partition_point(low..tuples.len(), |at| (at as i32) <= node);
     work.steps(high - low + 1)?;
-    Ok(words[low..high].iter().map(|&word| word as i32).collect())
+    Ok((low..high).map(|row| words.get(row) as i32).collect())
 }
 
 fn split(walked: &Walked, caveat: Vec<i32>) -> (Vec<i32>, Vec<i32>) {

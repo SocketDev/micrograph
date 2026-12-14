@@ -1,4 +1,4 @@
-use crate::facts::{Document, Relation};
+use crate::facts::{Column, Document, Relation};
 use crate::query::facts::plan::{Known, VSort};
 use crate::query::facts::rows::sort_rows;
 use crate::query::facts::space::Space;
@@ -26,7 +26,7 @@ impl HeapBytes for Index {
 /// document holds it.
 pub enum Table<'a> {
     Rows(&'a [u32], usize),
-    Columns(Vec<&'a [u32]>, usize),
+    Columns(Vec<Column<'a>>, usize),
 }
 
 impl Table<'_> {
@@ -44,7 +44,7 @@ impl Table<'_> {
     pub fn get(&self, row: usize, column: usize) -> u32 {
         match self {
             Table::Rows(data, width) => data[row * width + column],
-            Table::Columns(columns, _) => columns[column][row],
+            Table::Columns(columns, _) => columns[column].get(row),
         }
     }
 
@@ -87,7 +87,6 @@ fn relations<'d>(document: &'d Document, known: &Known) -> Vec<(usize, Relation<
         true => vec![(0, document.define(id))],
         false => document
             .graphs()
-            .iter()
             .enumerate()
             .filter_map(|(graph, facts)| facts.relation(id).map(|relation| (graph, relation)))
             .collect(),
@@ -119,20 +118,19 @@ pub fn build(
     let mut scratch = work.ticket();
     scratch.add(total * width * size_of::<u32>())?;
     let mut data = Vec::with_capacity(total * width);
+    let mut expander = document.expander();
+    let mut failed = Ok(());
     for (graph, relation) in &relations {
-        if relation.is_empty() {
-            continue;
-        }
-        let columns: Vec<&[u32]> = (0..known.columns.len())
-            .map(|at| relation.column(at))
-            .collect();
-        for row in 0..relation.len() {
-            work.tick()?;
+        expander.each_fact(*relation, |tuple| {
+            if failed.is_err() {
+                return;
+            }
+            failed = work.tick();
             if equal
                 .iter()
-                .any(|&(x, y)| columns[x as usize][row] != columns[y as usize][row])
+                .any(|&(x, y)| tuple[x as usize] != tuple[y as usize])
             {
-                continue;
+                return;
             }
             for &column in layout {
                 data.push(match column {
@@ -140,11 +138,12 @@ pub fn build(
                     _ => space.term(
                         &known.columns[column as usize],
                         *graph,
-                        columns[column as usize][row],
+                        tuple[column as usize],
                     ),
                 });
             }
-        }
+        });
+        std::mem::replace(&mut failed, Ok(()))?;
     }
     sort_rows(width, &mut data, &mut scratch, work)?;
     data.shrink_to_fit();

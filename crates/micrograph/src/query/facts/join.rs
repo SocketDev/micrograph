@@ -242,14 +242,11 @@ impl Spec {
                 let known = &run.engine.catalog.predicates[predicate];
                 match known.id {
                     Some(id) => {
-                        let relation = run.engine.document.define(id);
-                        let columns = match relation.is_empty() {
-                            true => vec![&[][..]; known.columns.len()],
-                            false => (0..known.columns.len())
-                                .map(|at| relation.column(at))
-                                .collect(),
-                        };
-                        Table::Columns(columns, relation.len())
+                        let tuples = run.engine.document.define(id).stated();
+                        let columns = (0..known.columns.len())
+                            .map(|at| tuples.column(at))
+                            .collect();
+                        Table::Columns(columns, tuples.len())
                     }
                     None => Table::Rows(&[], known.columns.len()),
                 }
