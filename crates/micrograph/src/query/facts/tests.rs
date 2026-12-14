@@ -313,6 +313,18 @@ fn refuses_what_does_not_compile() {
         "select": ["?x"],
     });
     assert_eq!(refused(on_node), "value");
+    for (first, second) in [
+        ("cyclonedx.name", "cyclonedx.isExternal"),
+        ("cyclonedx.isExternal", "cyclonedx.name"),
+    ] {
+        let joined = json!({
+            "op": "match",
+            "patterns": [fact(first, &[var("_"), var("?v")]), fact(second, &[var("_"), var("?v")])],
+            "tests": [{"var": "?v", "test": {"pred": "glob", "match": {"arg": "literal", "value": "x*"}}}],
+            "select": ["?v"],
+        });
+        assert_eq!(refused(joined), "value");
+    }
     let anonymous = json!({"op": "match", "patterns": [fact("package", &[var("?x"), var("_")])], "select": [""]});
     assert_eq!(refused(anonymous), "sort");
     assert_eq!(refused(group_paths()), "sort");
@@ -328,6 +340,17 @@ fn refuses_what_does_not_compile() {
     assert!(
         matches!(FactSpec::compile(&twice), Err(Fail::Query { message, .. }) if message.contains("unreached"))
     );
+    let location = "{ \"ref\": \"location\" }";
+    let nowhere = SPEC.replacen(location, "{ \"ref\": \"nowhere\" }", 1);
+    assert!(nowhere != SPEC && FactSpec::compile(&nowhere).is_err());
+    let after = SPEC.replacen(location, &format!("{location}, \"word\""), 1);
+    assert!(after != SPEC && FactSpec::compile(&after).is_err());
+    let retyped = SPEC.replacen(location, "{ \"type\": \"string\" }", 1);
+    let spec = Arc::new(FactSpec::compile(&retyped).expect("a spec"));
+    assert!(matches!(
+        FactEngine::new(Arc::new(example()), spec, None),
+        Err(Fail::Query { rule, .. }) if rule.name() == "spec"
+    ));
 }
 
 fn group_paths() -> Json {
@@ -662,4 +685,28 @@ fn keeps_set_operations_over_mixed_rows() {
     assert_eq!(set("union", &direct, &reach), reached);
     assert_eq!(set("intersect", &reach, &direct), stepped);
     assert_eq!(set("except", &direct, &reach), json!([]));
+}
+
+#[test]
+fn answers_after_a_run_that_ran_out() {
+    let engine = engine_of(example());
+    let query = json!({"op": "why", "packages": packages_named(FA1), "k": 3, "total": true, "bySource": true});
+    let fresh = ask(&engine_of(example()), query.clone()).expect("an answer");
+    for meter in [
+        Meter {
+            memory_limit: 1.0,
+            ..free()
+        },
+        Meter {
+            budget: 3.0,
+            ..free()
+        },
+    ] {
+        assert!(ask_with(&engine, query.clone(), &Params::default(), &meter).is_err());
+        engine.ledger().set_limit(0.0);
+        engine.settle();
+        assert_eq!(engine.ledger().bytes(), 0);
+        engine.ledger().set_limit(f64::INFINITY);
+        assert_eq!(ask(&engine, query.clone()).expect("an answer"), fresh);
+    }
 }

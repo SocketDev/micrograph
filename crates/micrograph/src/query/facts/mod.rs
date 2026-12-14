@@ -2,6 +2,7 @@ pub mod answer;
 pub mod ast;
 pub mod engine;
 pub mod eval;
+pub mod holds;
 pub mod index;
 pub mod join;
 pub mod paths;

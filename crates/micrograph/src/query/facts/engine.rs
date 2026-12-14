@@ -148,14 +148,15 @@ impl FactEngine {
                 break;
             }
             let victims = Victims::waiting(victims);
-            self.indexes.evict(&victims);
-            self.walks.evict(&victims);
+            // Holders first: a model holds its walk's lists.
             self.models
                 .evict_nested(&victims, |model| model.evict(&victims));
             for reverses in &self.reverses {
                 reverses.evict(&victims);
             }
             self.readings.evict(&victims);
+            self.walks.evict(&victims);
+            self.indexes.evict(&victims);
             held.extend(
                 victims
                     .into_ids()

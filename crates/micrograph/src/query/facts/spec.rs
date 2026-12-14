@@ -1,6 +1,10 @@
+use std::sync::Arc;
+
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::overlay::ordered::Json;
+use crate::overlay::types::{Type, TypeError, ValueType, fail, value_type};
 use crate::util::i_json::i_json_text;
 use crate::util::js::compare_code_units;
 use crate::work::{Done, Rule, query_error};
@@ -16,7 +20,7 @@ pub enum TermSort {
 pub enum Column {
     /// One sort, or a union of several.
     Term(Vec<TermSort>),
-    Value,
+    Value(Type),
 }
 
 #[derive(Clone, Debug)]
@@ -71,8 +75,7 @@ struct Written {
     version: u32,
     sorts: Vec<WrittenSort>,
     #[serde(default)]
-    #[allow(dead_code)]
-    types: Option<serde_json::Map<String, Value>>,
+    types: Option<Json>,
     define: Vec<WrittenPredicate>,
     #[serde(default)]
     state: Vec<WrittenPredicate>,
@@ -138,6 +141,7 @@ impl FactSpec {
             Ok(written) => written,
             Err(problem) => return refused(format!("The spec is not one: {problem}")),
         };
+        let types = written.types.unwrap_or(Json::Object(Vec::new()));
         let mut sorts = Vec::new();
         for sort in written.sorts {
             if sort.name == "word" || sorts.iter().any(|known: &SpecSort| known.name == sort.name) {
@@ -166,7 +170,7 @@ impl FactSpec {
                     .map(|predicate| (false, predicate)),
             )
         {
-            let compiled = spec.predicate_of(predicate, define)?;
+            let compiled = spec.predicate_of(predicate, define, &types)?;
             spec.predicates.push(compiled);
         }
         let mut names: Vec<&String> = written.walks.keys().collect();
@@ -196,13 +200,21 @@ impl FactSpec {
         }
     }
 
-    fn predicate_of(&self, written: WrittenPredicate, define: bool) -> Done<SpecPredicate> {
+    fn predicate_of(
+        &self,
+        written: WrittenPredicate,
+        define: bool,
+        types: &Json,
+    ) -> Done<SpecPredicate> {
         let name = written.name;
         if self.predicates.iter().any(|known| known.name == name) {
             return refused(format!("The spec names predicate {name} twice"));
         }
         let mut columns = Vec::new();
         for column in &written.columns {
+            if matches!(columns.last(), Some(Column::Value(_))) && !column.is_object() {
+                return refused(format!("Predicate {name} has a term column after a value"));
+            }
             let names: Vec<&str> = match column {
                 Value::String(one) => vec![one],
                 Value::Array(union) => match union.iter().map(Value::as_str).collect() {
@@ -214,7 +226,17 @@ impl FactSpec {
                     }
                 },
                 Value::Object(_) => {
-                    columns.push(Column::Value);
+                    let typed = Json::deserialize(column)
+                        .map_err(|problem| problem.to_string())
+                        .and_then(|value| {
+                            let named = |name: &str, place: &str| named_type(types, name, place);
+                            value_type(&value, &named, &name, true)
+                                .map_err(|TypeError(problem)| problem)
+                        });
+                    match typed {
+                        Ok(typed) => columns.push(Column::Value(typed)),
+                        Err(problem) => return refused(problem),
+                    }
                     continue;
                 }
                 _ => return refused(format!("Predicate {name} has a column that is none")),
@@ -249,7 +271,7 @@ impl FactSpec {
                 .map(|column| match column {
                     Column::Term(union) if union.len() == 1 => self.sort_name(union[0]).to_string(),
                     Column::Term(_) => "node".to_string(),
-                    Column::Value => "value".to_string(),
+                    Column::Value(_) => "value".to_string(),
                 })
                 .collect(),
         };
@@ -423,4 +445,16 @@ impl FactSpec {
             unreached,
         })
     }
+}
+
+fn named_type(types: &Json, name: &str, place: &str) -> Result<Type, TypeError> {
+    let Some(found) = types.get(name) else {
+        return fail(place, &format!("names no type {name}"));
+    };
+    let named = |name: &str, place: &str| named_type(types, name, place);
+    Ok(Arc::new(ValueType::Named {
+        name: name.to_string(),
+        shared: false,
+        value: value_type(found, &named, name, true)?,
+    }))
 }

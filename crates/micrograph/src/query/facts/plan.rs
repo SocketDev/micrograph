@@ -3,7 +3,7 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 
 use crate::facts::{Document, PredicateId, Sort, Union};
-use crate::overlay::types::{Type, ValueType};
+use crate::overlay::types::{Type, ValueType, same_type};
 use crate::query::facts::ast::{Attach, Pattern, Query, Slot, Test};
 use crate::query::facts::spec::{Column, FactSpec, TermSort};
 use crate::query::node::{Arg, Limits, SetOperation};
@@ -144,7 +144,7 @@ fn spec_sort(spec: &FactSpec, column: &Column) -> Done<VSort> {
                 ),
             }
         }
-        Column::Value => Ok(VSort::Value(Arc::new(ValueType::Json))),
+        Column::Value(type_) => Ok(VSort::Value(type_.clone())),
     }
 }
 
@@ -181,7 +181,12 @@ impl Catalog {
                         && columns
                             .iter()
                             .zip(&stated)
-                            .all(|(held, stated)| held.same(stated));
+                            .all(|(held, stated)| match (held, stated) {
+                                (VSort::Value(held), VSort::Value(stated)) => {
+                                    same_type(held, stated)
+                                }
+                                _ => held.same(stated),
+                            });
                     if !fits {
                         return query_error(
                             Rule::Spec,
@@ -477,6 +482,8 @@ struct Compiler<'a> {
     count: f64,
     slots: usize,
     scopes: Vec<(String, Scoped)>,
+    // Of the match being compiled, each value type a variable is bound at besides its own.
+    also: Vec<(usize, Type)>,
 }
 
 fn sort_error<T>(message: String) -> Done<T> {
@@ -501,6 +508,7 @@ pub fn compile(engine: u64, catalog: &Catalog, query: &Query, limits: Limits) ->
         count: 0.0,
         slots: 0,
         scopes: Vec::new(),
+        also: Vec::new(),
     };
     let plan = compiler.any(query, 1)?;
     if let Plan::Paths(_) = plan {
@@ -1138,6 +1146,20 @@ impl Compiler<'_> {
         given: Option<(&RowsPlan, usize)>,
         depth: usize,
     ) -> Done<MatchPlan> {
+        let outer = std::mem::take(&mut self.also);
+        let plan = self.match_plan(patterns, tests, select, given, depth);
+        self.also = outer;
+        plan
+    }
+
+    fn match_plan(
+        &mut self,
+        patterns: &[Pattern],
+        tests: &[Test],
+        select: &[String],
+        given: Option<(&RowsPlan, usize)>,
+        depth: usize,
+    ) -> Done<MatchPlan> {
         let mut plan = MatchPlan {
             vars: Vec::new(),
             atoms: Vec::new(),
@@ -1166,7 +1188,12 @@ impl Compiler<'_> {
                 return sort_error(format!("No pattern binds {}", test.var));
             };
             match &plan.vars[at].sort {
-                VSort::Value(type_) => check(&test.test, type_, &test.var)?,
+                VSort::Value(type_) => {
+                    check(&test.test, type_, &test.var)?;
+                    for (_, type_) in self.also.iter().filter(|(var, _)| *var == at) {
+                        check(&test.test, type_, &test.var)?;
+                    }
+                }
                 VSort::Word => check(&test.test, &ValueType::String, &test.var)?,
                 other => {
                     return query_error(
@@ -1204,6 +1231,12 @@ impl Compiler<'_> {
                                 sort.name()
                             ));
                         };
+                        if let (VSort::Value(held), VSort::Value(more)) =
+                            (&plan.vars[at].sort, sort)
+                            && !same_type(held, more)
+                        {
+                            self.also.push((at, more.clone()));
+                        }
                         plan.vars[at].sort = met;
                         Ok(Some(at))
                     }
