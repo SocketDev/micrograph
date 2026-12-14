@@ -1352,9 +1352,22 @@ fn every_states_what_each_fact_states() {
         assert_eq!(every.stated, full.stated, "seed {seed}");
         assert_eq!(use_facts(&every.document), every.stated, "seed {seed}");
         assert_eq!(bytes(&every.document), bytes(&full.document), "seed {seed}");
+        let covered = |relation: crate::facts::Relation| {
+            relation.covered().map_or(0, |cover| cover.tuples.len())
+        };
         for (x, y) in every.document.graphs().zip(full.document.graphs()) {
             for ((_, x), (_, y)) in x.relations().zip(y.relations()) {
                 assert_eq!(x.len(), y.len(), "seed {seed}");
+                assert_eq!(x.stated().len(), y.stated().len(), "seed {seed}");
+                assert_eq!(covered(x), covered(y), "seed {seed}");
+            }
+        }
+        let composed = crate::facts::compose(&[&every.document], &mut unmetered()).unwrap();
+        assert_eq!(bytes(&composed), bytes(&every.document), "seed {seed}");
+        for (x, y) in composed.graphs().zip(every.document.graphs()) {
+            for ((_, x), (_, y)) in x.relations().zip(y.relations()) {
+                assert_eq!(covered(x), covered(y), "seed {seed}");
+                assert_eq!(x.stated().len(), y.stated().len(), "seed {seed}");
             }
         }
     }
@@ -1824,4 +1837,253 @@ fn a_workspace_only_a_covered_union_column_names_is_numbered() {
         .unwrap();
     let document = builder.finish(&mut unmetered()).unwrap();
     assert_eq!(document.graph(0).workspaces(), 1);
+}
+
+#[test]
+fn equal_graphs_are_one_however_their_facts_are_stated() {
+    type Fact<'a> = (Option<&'a str>, usize, &'a str);
+    let build = |length: usize, graphs: &[&[Fact]]| {
+        let mut builder = Builder::new(&mut unmetered());
+        let chain: Vec<BNode> = (0..length)
+            .map(|at| package(&mut builder, &format!("p{at}")))
+            .collect();
+        chain
+            .windows(2)
+            .for_each(|pair| edge(&mut builder, pair[0], pair[1]));
+        let group = builder.group().unwrap();
+        let name = builder.word("g").unwrap();
+        builder
+            .define(NAME, &[Term::Node(group), Term::Word(name)])
+            .unwrap();
+        builder
+            .define(DIRECT, &[Term::Node(group), Term::Node(chain[0])])
+            .unwrap();
+        let at = builder
+            .declare(
+                "test.at",
+                &[Sort::Workspace, Sort::Word, Sort::Dependency],
+                Some(&json!({"type": "string"})),
+                &[],
+            )
+            .unwrap();
+        let on = builder
+            .declare(
+                "test.on",
+                &[Sort::Workspace, Sort::Word, Sort::Dependency],
+                None,
+                &[],
+            )
+            .unwrap();
+        let keys = [builder.word("k1").unwrap(), builder.word("k2").unwrap()];
+        for &facts in graphs {
+            let mut graph = builder.graph();
+            let workspace = graph.workspace();
+            for key in keys {
+                graph
+                    .state(
+                        GROUP,
+                        &[
+                            Term::Workspace(workspace),
+                            Term::Word(key),
+                            Term::Node(group),
+                        ],
+                    )
+                    .unwrap();
+            }
+            for key in keys {
+                graph
+                    .state(
+                        on,
+                        &[
+                            Term::Workspace(workspace),
+                            Term::Word(key),
+                            Term::Node(chain[1]),
+                        ],
+                    )
+                    .unwrap();
+            }
+            for &(key, dependency, value) in facts {
+                let key = match key {
+                    Some("k1") => Term::Word(keys[0]),
+                    Some(_) => Term::Word(keys[1]),
+                    None => Term::Every,
+                };
+                graph
+                    .state(
+                        at,
+                        &[
+                            Term::Workspace(workspace),
+                            key,
+                            Term::Node(chain[dependency]),
+                            Term::Value(&json!(value)),
+                        ],
+                    )
+                    .unwrap();
+            }
+        }
+        builder.finish(&mut unmetered()).unwrap()
+    };
+    let bytes = |document: &Document| {
+        let mut text = Vec::new();
+        document.write(&mut text, &mut unmetered()).unwrap();
+        text
+    };
+    for length in [2, 10] {
+        let last = length - 1;
+        let every: &[Fact] = &[(None, last, "x")];
+        let each: &[Fact] = &[(Some("k1"), last, "x"), (Some("k2"), last, "x")];
+        let document = build(length, &[every, each]);
+        assert_eq!(document.graphs().len(), 1, "length {length}");
+        assert_eq!(bytes(&document), bytes(&build(length, &[each])));
+        let read = Document::read(&bytes(&document), &mut unmetered()).unwrap();
+        assert_eq!(bytes(&read), bytes(&document));
+        let composed = crate::facts::compose(&[&document], &mut unmetered()).unwrap();
+        assert_eq!(bytes(&composed), bytes(&document));
+        let apart = build(
+            length,
+            &[
+                &[(None, last, "x"), (Some("k1"), 0, "y")],
+                &[(None, last, "x"), (Some("k2"), 0, "y")],
+            ],
+        );
+        assert_eq!(apart.graphs().len(), 2, "length {length}");
+    }
+}
+
+#[test]
+fn noncharacters_are_refused_before_they_are_written() {
+    let mut builder = Builder::new(&mut unmetered());
+    assert!(builder.word("pkg:x\u{FDD0}").is_err());
+    assert!(builder.word("pkg:x\u{FFFF}").is_err());
+    assert!(
+        builder
+            .declare("test.n\u{FFFF}", &[Sort::Word], None, &[])
+            .is_err()
+    );
+    assert!(
+        builder
+            .declare(
+                "test.e",
+                &[Sort::Word],
+                Some(&json!({"type": "enum", "values": ["a\u{FDD0}"]})),
+                &[],
+            )
+            .is_err()
+    );
+    for value in [
+        json!("x\u{FFFE}y"),
+        json!({"a\u{FFFF}": 1}),
+        json!([{"tags": ["\u{1FFFE}"]}]),
+    ] {
+        let mut builder = Builder::new(&mut unmetered());
+        let note = builder
+            .declare(
+                "test.note",
+                &[Sort::Word],
+                Some(&json!({"type": "json"})),
+                &[],
+            )
+            .unwrap();
+        let word = builder.word("a").unwrap();
+        builder
+            .graph()
+            .state(note, &[Term::Word(word), Term::Value(&value)])
+            .unwrap();
+        assert!(builder.finish(&mut unmetered()).is_err(), "{value}");
+    }
+}
+
+#[test]
+fn a_workspace_no_fact_names_changes_no_bytes() {
+    let build = |unnamed: bool| {
+        let mut builder = Builder::new(&mut unmetered());
+        let a = package(&mut builder, "a");
+        let b = package(&mut builder, "b");
+        edge(&mut builder, a, b);
+        let group = builder.group().unwrap();
+        builder
+            .define(DIRECT, &[Term::Node(group), Term::Node(a)])
+            .unwrap();
+        let used = builder
+            .declare(
+                "test.use",
+                &[Sort::Workspace, Sort::Word, Sort::Group, Sort::Dependency],
+                Some(&json!({"type": "string"})),
+                &[],
+            )
+            .unwrap();
+        let key = builder.word("k").unwrap();
+        let mut graph = builder.graph();
+        if unnamed {
+            graph.workspace();
+        }
+        let workspace = graph.workspace();
+        let at = [
+            Term::Workspace(workspace),
+            Term::Word(key),
+            Term::Node(group),
+        ];
+        graph.state(GROUP, &at).unwrap();
+        let value = json!("x");
+        graph
+            .state(
+                used,
+                &[at[0], at[1], at[2], Term::Every, Term::Value(&value)],
+            )
+            .unwrap();
+        let mut text = Vec::new();
+        builder
+            .finish(&mut unmetered())
+            .unwrap()
+            .write(&mut text, &mut unmetered())
+            .unwrap();
+        text
+    };
+    assert_eq!(build(true), build(false));
+}
+
+#[test]
+fn a_covered_fact_standing_for_none_names_no_workspace() {
+    let build = |empty: bool| {
+        let mut builder = Builder::new(&mut unmetered());
+        let a = package(&mut builder, "a");
+        let group = builder.group().unwrap();
+        builder
+            .define(DIRECT, &[Term::Node(group), Term::Node(a)])
+            .unwrap();
+        let at = builder
+            .declare(
+                "test.at",
+                &[Sort::Workspace, Sort::Word, Sort::Dependency],
+                None,
+                &[],
+            )
+            .unwrap();
+        let key = builder.word("k").unwrap();
+        let mut graph = builder.graph();
+        let named = graph.workspace();
+        graph
+            .state(
+                GROUP,
+                &[Term::Workspace(named), Term::Word(key), Term::Node(group)],
+            )
+            .unwrap();
+        graph
+            .state(at, &[Term::Workspace(named), Term::Every, Term::Node(a)])
+            .unwrap();
+        if empty {
+            let other = graph.workspace();
+            graph
+                .state(at, &[Term::Workspace(other), Term::Every, Term::Node(a)])
+                .unwrap();
+        }
+        let mut text = Vec::new();
+        builder
+            .finish(&mut unmetered())
+            .unwrap()
+            .write(&mut text, &mut unmetered())
+            .unwrap();
+        text
+    };
+    assert_eq!(build(true), build(false));
 }

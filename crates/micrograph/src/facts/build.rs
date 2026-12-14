@@ -13,6 +13,7 @@ use crate::facts::value::Values;
 use crate::memory::Share;
 use crate::overlay::ordered::Json;
 use crate::overlay::types::{Type, TypeError, ValueType, fail, same_type, value_type};
+use crate::util::i_json::first_noncharacter;
 use crate::util::js::compare_code_units;
 use crate::util::refine::{Rankable, rank_by_first};
 use crate::util::seeded::HashMap;
@@ -192,6 +193,9 @@ impl Builder {
         place: &str,
         uses: &[TypeId],
     ) -> Done<Type> {
+        if let Some(point) = first_noncharacter(&value_type.to_string()) {
+            return error(format!("{place}: has noncharacter U+{point:04X}"));
+        }
         let json: Json = serde_json::from_value(value_type.clone())
             .map_err(|problem| crate::work::Fail::Error(problem.to_string()))?;
         let mut used = Vec::with_capacity(uses.len());
@@ -286,6 +290,9 @@ impl Builder {
     pub fn word(&mut self, text: &str) -> Done<BWord> {
         if let Some(&word) = self.word_at.get(text) {
             return Ok(BWord(word));
+        }
+        if let Some(point) = first_noncharacter(text) {
+            return error(format!("Word {text:?}: has noncharacter U+{point:04X}"));
         }
         let word = self.words.len() as u32;
         self.words.push(text.into());
@@ -580,6 +587,9 @@ impl Builder {
         );
         let (words, word_order) = sorted_words(words, &used.words);
         let (values, value_order) = values.into_canonical(&used.values);
+        if let Some(point) = values.first_noncharacter() {
+            return error(format!("A value has noncharacter U+{point:04X}"));
+        }
         let (dependency_rank, dependency_count) = kept(
             rank_dependencies(dependencies, &define, &word_order),
             &used.dependencies,
@@ -1044,18 +1054,27 @@ impl Numbers<'_> {
             .iter()
             .filter(|(predicate, _)| ordering(*predicate))
             .collect();
-        let expanded = if !ordered.is_empty() && (staged.workspaces > 1 || !names_one()) {
-            expanded(predicates, &facts, &ordered, contexts)
-        } else {
-            Vec::new()
+        let named = named_workspaces(predicates, &facts, &ordered);
+        let (order, count) = match named {
+            Some(workspace) if names_one() => {
+                let mut order = vec![None; staged.workspaces as usize];
+                order[workspace as usize] = Some(0);
+                (order, 1)
+            }
+            _ => {
+                let expanded = if ordered.is_empty() {
+                    Vec::new()
+                } else {
+                    expanded(predicates, &facts, &ordered, contexts)
+                };
+                workspace_order(
+                    staged.workspaces,
+                    predicates,
+                    ranks,
+                    facts.iter().chain(&expanded),
+                )
+            }
         };
-        let (order, count) = workspace_order(
-            staged.workspaces,
-            predicates,
-            ranks,
-            facts.iter().chain(&expanded),
-        );
-        drop(expanded);
         let mut covered: HashMap<PredicateId, Stored> = covered
             .into_iter()
             .map(|(predicate, mut rows)| {
@@ -1124,6 +1143,11 @@ fn keyable(kind: &str, name: &str) -> Done<()> {
     if name.is_empty() || name.contains(['/', '#']) {
         return error(format!("{kind} name {name:?} is empty or has / or #"));
     }
+    if let Some(point) = first_noncharacter(name) {
+        return error(format!(
+            "{kind} name {name:?}: has noncharacter U+{point:04X}"
+        ));
+    }
     Ok(())
 }
 
@@ -1164,6 +1188,39 @@ fn workspace_of(sort: &Sort, number: u32) -> Option<u32> {
         (Sort::Workspace, number) => Some(number),
         _ => None,
     }
+}
+
+/// The workspace, if it is the only one the graph's stated or covered rows name.
+fn named_workspaces(
+    predicates: &[Predicate],
+    facts: &[(PredicateId, Vec<u32>)],
+    covered: &[&(PredicateId, Vec<u32>)],
+) -> Option<u32> {
+    let mut named = None;
+    let stated = facts
+        .iter()
+        .map(|(predicate, rows)| (predicates[*predicate as usize].columns.to_vec(), rows));
+    let covered = covered
+        .iter()
+        .map(|(predicate, rows)| (kept_columns(&predicates[*predicate as usize].columns), rows));
+    for (columns, rows) in stated.chain(covered) {
+        if !columns.iter().any(|sort| sort.holds(&Sort::Workspace)) {
+            continue;
+        }
+        for row in rows.chunks_exact(columns.len()) {
+            for workspace in columns
+                .iter()
+                .zip(row)
+                .filter_map(|(sort, &number)| workspace_of(sort, number))
+            {
+                match named {
+                    Some(known) if known != workspace => return None,
+                    _ => named = Some(workspace),
+                }
+            }
+        }
+    }
+    named
 }
 
 /// §6: workspaces by the facts that name them, predicate by predicate; one no fact names takes no number.
