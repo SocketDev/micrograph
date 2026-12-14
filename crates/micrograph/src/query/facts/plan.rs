@@ -396,6 +396,7 @@ pub enum AnswerPlan {
     Explain {
         packages: RowsPlan,
         sources: RowsPlan,
+        slot: usize,
         attach: Vec<Attached>,
     },
     Let {
@@ -1026,6 +1027,8 @@ impl Compiler<'_> {
             } => {
                 let packages = self.words(packages, "explain", next)?;
                 let sources = self.default_sources(sources.as_deref(), "explain", next)?;
+                let slot = self.slots;
+                self.slots += 1;
                 let mut attached: Vec<Attached> = Vec::new();
                 for Attach {
                     name,
@@ -1052,7 +1055,11 @@ impl Compiler<'_> {
                         select.push("?dependency".into());
                     }
                     select.push(value.clone());
-                    let plan = self.matched(patterns, &[], &select, &bound, next)?;
+                    let mut plan = self.matched(patterns, &[], &select, &bound, next)?;
+                    plan.atoms.push(Atom::Rows {
+                        rows: Box::new(input_ref(&sources, slot)),
+                        slots: (0..sources.names.len()).map(Some).collect(),
+                    });
                     attached.push(Attached {
                         name: name.clone(),
                         plan,
@@ -1062,6 +1069,7 @@ impl Compiler<'_> {
                 Ok(AnswerPlan::Explain {
                     packages,
                     sources,
+                    slot,
                     attach: attached,
                 })
             }

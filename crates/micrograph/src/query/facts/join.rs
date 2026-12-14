@@ -163,7 +163,7 @@ pub fn matched(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Rows> {
             width,
             data,
             tails: Some(tails),
-            held,
+            _held: held,
         });
     }
     sort_rows(width, &mut out, &mut held, work)?;
@@ -171,7 +171,7 @@ pub fn matched(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Rows> {
         width,
         data: out,
         tails: None,
-        held,
+        _held: held,
     })
 }
 
@@ -421,7 +421,7 @@ fn project(rows: &Rows, columns: &[u32], equal: &[(u32, u32)], work: &mut Work) 
         width: columns.len(),
         data,
         tails: None,
-        held,
+        _held: held,
     })
 }
 
@@ -918,7 +918,7 @@ fn equal(value: &Value<'_>, json: &serde_json::Value) -> bool {
     match (value, json) {
         (Value::Null, Json::Null) => true,
         (Value::Bool(x), Json::Bool(y)) => x == y,
-        (Value::Number(x), Json::Number(y)) => y.as_f64() == Some(*x),
+        (Value::Number(x), Json::Number(y)) => y.as_f64() == x.parse().ok(),
         (Value::Text(x), Json::String(y)) => x == y,
         (Value::List(list), Json::Array(items)) => {
             list.len() == items.len() && list.iter().zip(items).all(|(x, y)| equal(&x, y))
@@ -942,7 +942,7 @@ fn holds(test: &Resolved, value: Option<Value<'_>>, work: &mut Work) -> Done<boo
         Resolved::Eq(wanted) => equal(&value, wanted),
         Resolved::In(wanted) => wanted.iter().any(|wanted| equal(&value, wanted)),
         Resolved::Cmp(op, bound) => {
-            matches!(value, Value::Number(number) if order_holds(*op, number, *bound))
+            matches!(value, Value::Number(text) if text.parse().is_ok_and(|number| order_holds(*op, number, *bound)))
         }
         Resolved::Glob(globs) => match value {
             Value::Text(text) => {

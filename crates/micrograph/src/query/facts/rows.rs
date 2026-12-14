@@ -12,30 +12,10 @@ pub struct Rows {
     /// Every row's numbers in turn; with `tails`, every prefix's (all but the last column).
     pub data: Vec<u32>,
     pub tails: Option<Vec<HybridSet>>,
-    pub held: Ticket,
+    pub _held: Ticket,
 }
 
 impl Rows {
-    pub fn empty(width: usize, work: &Work) -> Rows {
-        Rows {
-            width,
-            data: Vec::new(),
-            tails: None,
-            held: work.ticket(),
-        }
-    }
-
-    pub fn prefixes(&self) -> usize {
-        let width = match self.tails {
-            Some(_) => self.width - 1,
-            None => self.width,
-        };
-        match width {
-            0 => usize::from(self.tails.as_ref().is_some_and(|tails| !tails.is_empty())),
-            _ => self.data.len() / width,
-        }
-    }
-
     pub fn len(&self) -> usize {
         match &self.tails {
             Some(tails) => tails.iter().map(|tail| tail.len() as usize).sum(),
@@ -88,7 +68,7 @@ impl Rows {
                 width: self.width,
                 data: self.data.clone(),
                 tails: None,
-                held,
+                _held: held,
             });
         }
         let mut held = work.ticket();
@@ -103,7 +83,7 @@ impl Rows {
             width: self.width,
             data,
             tails: None,
-            held,
+            _held: held,
         })
     }
 
@@ -243,7 +223,7 @@ pub fn set_operation(
             width,
             data,
             tails: None,
-            held,
+            _held: held,
         });
     }
     let (mut x, mut y) = (
@@ -287,7 +267,7 @@ pub fn set_operation(
         width,
         data,
         tails: None,
-        held,
+        _held: held,
     })
 }
 
@@ -342,6 +322,6 @@ fn tails_operation(
         width: left.width,
         data,
         tails: Some(tails),
-        held,
+        _held: held,
     })
 }

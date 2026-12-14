@@ -1,5 +1,5 @@
 use crate::facts::{Document, Relation};
-use crate::query::facts::plan::{Known, VSort};
+use crate::query::facts::plan::Known;
 use crate::query::facts::rows::sort_rows;
 use crate::query::facts::space::Space;
 use crate::util::bytes::HeapBytes;
@@ -146,15 +146,4 @@ pub fn build(
     data.shrink_to_fit();
     held.add(data.heap_bytes())?;
     Ok(Index { width, data })
-}
-
-/// The column sorts of a layout.
-pub fn sorts(known: &Known, layout: &[u32]) -> Vec<VSort> {
-    layout
-        .iter()
-        .map(|&column| match column {
-            GRAPH => VSort::Graph,
-            _ => known.columns[column as usize].clone(),
-        })
-        .collect()
 }

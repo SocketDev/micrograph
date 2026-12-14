@@ -4,10 +4,11 @@ use rustc_hash::FxHashMap;
 use serde_json::{Value as Json, json};
 
 use crate::query::counts::Count;
-use crate::query::facts::answer::{row_json, term_json};
-use crate::query::facts::eval::{PathsValue, Run};
+use crate::query::facts::answer::{answer_plan, count_by, row_json, term_json};
+use crate::query::facts::eval::{PathsValue, Run, Slot};
+use crate::query::facts::join::matched;
 use crate::query::facts::index::Table;
-use crate::query::facts::plan::{AnswerPlan, RowsPlan, Selector, VSort};
+use crate::query::facts::plan::{AnswerPlan, Attached, RowsPlan, Selector, VSort};
 use crate::query::facts::rows::{Rows, sort_rows};
 use crate::query::facts::walk::WalkLists;
 use crate::query::model::Model;
@@ -84,6 +85,21 @@ impl Walked {
             partitions,
             sources: positions,
         })
+    }
+
+    /// The owner position of a partition's terms.
+    fn owner(&self, terms: &[u32]) -> Option<i32> {
+        let width = self.partition.len();
+        let row = |at: usize| &self.partitions[at * width..(at + 1) * width];
+        let (mut low, mut high) = (0, self.partitions.len() / width);
+        while low < high {
+            let middle = (low + high) / 2;
+            match row(middle) < terms {
+                true => low = middle + 1,
+                false => high = middle,
+            }
+        }
+        (low < self.sources.len() && row(low) == terms).then(|| self.sources[low])
     }
 
     fn is_owner(&self, position: i32) -> bool {
@@ -261,7 +277,7 @@ pub fn sources(run: &Run, paths: &PathsValue, work: &mut Work) -> Done<Rows> {
         width,
         data,
         tails: None,
-        held,
+        _held: held,
     })
 }
 
@@ -312,7 +328,7 @@ pub fn reach(
         width: 1,
         data,
         tails: None,
-        held,
+        _held: held,
     })
 }
 
@@ -325,7 +341,7 @@ fn every_source(lists: &WalkLists, work: &mut Work) -> Done<Rows> {
         width: 1,
         data: (first..first + lists.sources).collect(),
         tails: None,
-        held,
+        _held: held,
     })
 }
 
@@ -372,7 +388,7 @@ pub fn introduced(run: &Run, packages: &Rows, work: &mut Work) -> Done<Rows> {
         width: terms + 1,
         data,
         tails: None,
-        held,
+        _held: held,
     })
 }
 
@@ -397,9 +413,20 @@ pub fn answer(run: &Run, plan: &AnswerPlan, work: &mut Work) -> Done<Json> {
         } => dropped(run, packages, sources, *by_source, work),
         AnswerPlan::Variants { workspaces } => variants(run, workspaces.as_ref(), work),
         AnswerPlan::IntroducedByPackage { packages } => introduced_by_package(run, packages, work),
-        AnswerPlan::CountBy { .. } | AnswerPlan::Explain { .. } | AnswerPlan::Let { .. } => {
-            crate::query::facts::answer::by_value(run, plan, work)
-        }
+        AnswerPlan::CountBy {
+            input,
+            slot,
+            plan,
+            by,
+            subjects,
+        } => count_by(run, (input, *slot, plan), by, *subjects, work),
+        AnswerPlan::Explain {
+            packages,
+            sources,
+            slot,
+            attach,
+        } => explain(run, (packages, sources, *slot), attach, work),
+        AnswerPlan::Let { .. } => answer_plan(run, plan, work),
     }
 }
 
@@ -724,7 +751,7 @@ fn introduced_by_package(run: &Run, packages: &RowsPlan, work: &mut Work) -> Don
             width: 1,
             data: vec![word],
             tails: None,
-            held,
+            _held: held,
         };
         let uses = introduced(run, &one, work)?;
         if uses.is_empty() {
@@ -736,6 +763,110 @@ fn introduced_by_package(run: &Run, packages: &RowsPlan, work: &mut Work) -> Don
             Ok(())
         })?;
         out.push(json!({"package": word, "uses": listed}));
+    }
+    Ok(Json::Array(out))
+}
+
+/// One attach's matches: read, owner (or -1), node (or -1 at root states), value term.
+type Matches = Vec<(i32, i32, i32, u32)>;
+
+fn explain(
+    run: &Run,
+    (packages, sources, slot): (&RowsPlan, &RowsPlan, usize),
+    attach: &[Attached],
+    work: &mut Work,
+) -> Done<Json> {
+    let engine = run.engine;
+    let domain = engine.catalog.spec.domain.as_ref().expect("compiled with a domain");
+    let partition = sources.sorts[..sources.sorts.len() - 1].to_vec();
+    let packages = run.rows(packages, work)?;
+    let sources = run.rows(sources, work)?;
+    run.keep(slot, Slot::Rows(sources.clone()));
+    let walked = Walked::new(run, domain.walk, &sources, &partition, work)?;
+    let (listers, named, targets) = listers(run, &packages, work)?;
+    let (relation, _holding) = walked.relation(run, &targets, None, work)?;
+    let mut held = work.ticket();
+    let mut matches: Vec<Matches> = Vec::new();
+    for attached in attach {
+        let rows = matched(run, &attached.plan, work)?;
+        let width = partition.len();
+        let mut found: Matches = Vec::new();
+        rows.each(work, &mut |row| {
+            let Some(read) = walked.lists.source_position(row[width]) else {
+                return Ok(());
+            };
+            let owner = match width {
+                0 => -1,
+                _ => walked.owner(&row[..width]).unwrap_or(-1),
+            };
+            let node = match attached.at_node {
+                true => row[width + 1] as i32,
+                false => -1,
+            };
+            held.room(&mut found, 1)?;
+            found.push((read, owner, node, *row.last().expect("a value")));
+            Ok(())
+        })?;
+        work.steps(found.len())?;
+        found.sort_unstable();
+        matches.push(found);
+    }
+    let value_sorts: Vec<&VSort> = attach
+        .iter()
+        .map(|attached| &attached.plan.vars[*attached.plan.select.last().expect("a value")].sort)
+        .collect();
+    let mut out = Vec::new();
+    for &package in &named {
+        let targets = listers.get(&package).map_or(&[][..], Vec::as_slice);
+        let (explained, _explaining) = relation.explained(targets, work)?;
+        if explained.states.is_empty() {
+            continue;
+        }
+        let mut routes = explained.routes.clone();
+        routes.sort_unstable();
+        let admitted = |read: i32, owner: i32| owner < 0 || routes.binary_search(&(read, owner)).is_ok();
+        let mut states = Vec::new();
+        let mut attributions = Vec::new();
+        for (state, &(read, node)) in explained.states.iter().enumerate() {
+            work.one()?;
+            let mut written = Vec::new();
+            walked.read(run, read, &mut written);
+            written.push(json!(node));
+            states.push(Json::Array(written));
+            let root = walked.lists.roots(read).binary_search(&node).is_ok();
+            for (at, found) in matches.iter().enumerate() {
+                let anchor = match attach[at].at_node {
+                    true => node,
+                    false if root => -1,
+                    false => continue,
+                };
+                let low = found.partition_point(|entry| entry.0 < read);
+                let high = found.partition_point(|entry| entry.0 <= read);
+                work.steps(high - low + 1)?;
+                let mut values: Vec<u32> = found[low..high]
+                    .iter()
+                    .filter(|entry| entry.2 == anchor && admitted(read, entry.1))
+                    .map(|entry| entry.3)
+                    .collect();
+                values.sort_unstable();
+                values.dedup();
+                for value in values {
+                    let mut written = Vec::new();
+                    term_json(run, value_sorts[at], value, &mut written);
+                    attributions.push(json!({
+                        "state": state,
+                        "name": attach[at].name,
+                        "value": unwrap_one(written),
+                    }));
+                }
+            }
+        }
+        out.push(json!({
+            "package": package,
+            "states": states,
+            "edges": explained.edges.iter().map(|&(from, to)| json!([from, to])).collect::<Vec<Json>>(),
+            "attributions": attributions,
+        }));
     }
     Ok(Json::Array(out))
 }

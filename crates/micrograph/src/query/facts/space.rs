@@ -2,11 +2,12 @@ use serde_json::{Map, Value as Json};
 
 use crate::facts::{Document, Value};
 use crate::query::facts::plan::VSort;
-use crate::util::js::{canonical_json, compare_code_units};
+use crate::util::js::compare_code_units;
 use crate::work::{Done, Work, error};
 
 /// How the engine numbers terms: words, dependencies and groups by the document's
 /// numbers, workspaces across graphs in graph order, values by their canonical JSON.
+/// Values the document already holds in that order keep their ids, with no maps.
 pub struct Space {
     pub dependencies: u32,
     pub groups: u32,
@@ -21,9 +22,7 @@ pub fn json_of(value: Value<'_>) -> Json {
     match value {
         Value::Null => Json::Null,
         Value::Bool(flag) => Json::Bool(flag),
-        Value::Number(number) => {
-            serde_json::Number::from_f64(number).map_or(Json::Null, Json::Number)
-        }
+        Value::Number(text) => text.parse().map_or(Json::Null, Json::Number),
         Value::Text(text) => Json::String(text.to_string()),
         Value::List(list) => Json::Array(list.iter().map(json_of).collect()),
         Value::Object(object) => {
@@ -51,16 +50,22 @@ impl Space {
         }
         let values = document.values();
         work.steps(values.len())?;
-        let mut texts: Vec<(String, u32)> = (0..values.len() as u32)
-            .map(|at| (canonical_json(&json_of(values.get(at))), at))
+        let texts: Vec<String> = (0..values.len() as u32)
+            .map(|at| values.canonical(at))
             .collect();
-        texts.sort_by(|(x, _), (y, _)| compare_code_units(x, y));
-        let rank_value: Vec<u32> = texts.iter().map(|&(_, at)| at).collect();
-        drop(texts);
-        let mut value_rank = vec![0; rank_value.len()];
-        for (rank, &value) in rank_value.iter().enumerate() {
-            value_rank[value as usize] = rank as u32;
+        let ordered = texts
+            .windows(2)
+            .all(|pair| compare_code_units(&pair[0], &pair[1]).is_lt());
+        let (mut value_rank, mut rank_value) = (Vec::new(), Vec::new());
+        if !ordered {
+            rank_value = (0..values.len() as u32).collect();
+            rank_value.sort_by(|&x, &y| compare_code_units(&texts[x as usize], &texts[y as usize]));
+            value_rank = vec![0; rank_value.len()];
+            for (rank, &value) in rank_value.iter().enumerate() {
+                value_rank[value as usize] = rank as u32;
+            }
         }
+        drop(texts);
         Ok(Space {
             dependencies: document.dependencies(),
             groups: document.groups(),
@@ -75,13 +80,13 @@ impl Space {
     pub fn term(&self, sort: &VSort, graph: usize, raw: u32) -> u32 {
         match sort {
             VSort::Workspace => self.workspace_starts[graph] + raw,
-            VSort::Value(_) => self.value_rank[raw as usize],
+            VSort::Value(_) => self.value_rank.get(raw as usize).copied().unwrap_or(raw),
             _ => raw,
         }
     }
 
     pub fn value(&self, term: u32) -> u32 {
-        self.rank_value[term as usize]
+        self.rank_value.get(term as usize).copied().unwrap_or(term)
     }
 
     /// Every term of a sort is below this.

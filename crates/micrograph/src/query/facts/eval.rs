@@ -124,7 +124,7 @@ impl<'e> Run<'e> {
                     width: 1,
                     data: Vec::new(),
                     tails: Some(vec![set]),
-                    held,
+                    _held: held,
                 }
             }
             RowsNode::Graphs => {
@@ -136,7 +136,7 @@ impl<'e> Run<'e> {
                     width: 1,
                     data: (0..graphs).collect(),
                     tails: None,
-                    held,
+                    _held: held,
                 }
             }
             RowsNode::Sources(input) => {
