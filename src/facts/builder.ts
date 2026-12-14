@@ -282,23 +282,28 @@ export class MicroSBOMWorkspace extends MicroSBOMSubject {
     const input = inputOf(this)
     this.#input = undefined
     const { writer, settle, opened } = settledOf(builderOf(this))
-    const committed = writer.commit(
-      this.#graph,
-      input.words,
-      input.entries.view(0, input.entries.length),
-      unsigned(input.entryFlags),
-      unsigned(input.dependsOn),
-      unsigned(input.members),
-      unsigned(input.roots),
-      unsigned(input.memberPackages),
-      unsigned(input.groups),
-      unsigned(input.groupFlags),
-      unsigned(input.direct),
-      unsigned(input.statements.rows),
-      unsigned(input.statements.terms),
-      input.statements.texts,
-      unsigned(input.statements.ends),
-    )
+    let committed: Promise<string[]>
+    try {
+      committed = writer.commit(
+        this.#graph,
+        input.words,
+        input.entries.view(0, input.entries.length),
+        unsigned(input.entryFlags),
+        unsigned(input.dependsOn),
+        unsigned(input.members),
+        unsigned(input.roots),
+        unsigned(input.memberPackages),
+        unsigned(input.groups),
+        unsigned(input.groupFlags),
+        unsigned(input.direct),
+        unsigned(input.statements.rows),
+        unsigned(input.statements.terms),
+        input.statements.texts,
+        unsigned(input.statements.ends),
+      )
+    } catch (error: unknown) {
+      committed = Promise.reject(error)
+    }
     settle(committed)
     opened(-1)
     const unnamed = await committed
