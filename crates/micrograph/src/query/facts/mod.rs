@@ -10,6 +10,7 @@ pub mod plan;
 pub mod rows;
 pub mod space;
 pub mod spec;
+pub mod stored;
 #[cfg(test)]
 mod tests;
 pub mod walk;

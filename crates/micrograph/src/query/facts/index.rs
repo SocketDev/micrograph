@@ -1,9 +1,10 @@
 use std::ops::Range;
 
-use crate::facts::{Document, Relation};
+use crate::facts::Document;
 use crate::query::facts::plan::{Known, VSort};
 use crate::query::facts::rows::sort_rows;
 use crate::query::facts::space::Space;
+use crate::query::facts::stored::{Column, Facts};
 use crate::util::bytes::HeapBytes;
 use crate::work::{Done, Ticket, Work};
 
@@ -96,16 +97,16 @@ pub fn is_identity(layout: &[u32], width: usize) -> bool {
             .all(|(at, &column)| column == at as u32)
 }
 
-fn relations<'d>(document: &'d Document, known: &Known) -> Vec<(usize, Relation<'d>)> {
+fn relations<'d>(document: &'d Document, known: &Known) -> Vec<(usize, Facts<'d>)> {
     let Some(id) = known.id else {
         return Vec::new();
     };
     match known.define {
-        true => vec![(0, document.define(id))],
+        true => vec![(0, Facts::define(document, id))],
         false => document
             .graphs()
             .enumerate()
-            .filter_map(|(graph, facts)| facts.relation(id).map(|relation| (graph, relation)))
+            .filter_map(|(graph, stated)| Facts::stated(stated, id).map(|facts| (graph, facts)))
             .collect(),
     }
 }
@@ -113,7 +114,7 @@ fn relations<'d>(document: &'d Document, known: &Known) -> Vec<(usize, Relation<
 pub fn facts(document: &Document, known: &Known) -> usize {
     relations(document, known)
         .iter()
-        .map(|(_, relation)| relation.len())
+        .map(|(_, facts)| facts.len())
         .sum()
 }
 
@@ -130,22 +131,20 @@ pub fn build(
 ) -> Done<Index> {
     let width = layout.len();
     let relations = relations(document, known);
-    let total: usize = relations.iter().map(|(_, relation)| relation.len()).sum();
+    let total: usize = relations.iter().map(|(_, facts)| facts.len()).sum();
     work.steps(total)?;
     let mut scratch = work.ticket();
     scratch.add(total * width * size_of::<u32>())?;
     let mut data = Vec::with_capacity(total * width);
-    let mut expander = document.expander();
-    let mut failed = Ok(());
-    for (graph, relation) in &relations {
-        expander.each_fact(*relation, |tuple| {
-            if failed.is_err() {
-                return;
-            }
-            failed = work.tick();
+    for (graph, facts) in &relations {
+        let columns: Vec<Column> = (0..known.columns.len())
+            .map(|at| facts.column(at))
+            .collect();
+        for row in 0..facts.len() {
+            work.tick()?;
             if equal
                 .iter()
-                .any(|&(x, y)| tuple[x as usize] != tuple[y as usize])
+                .any(|&(x, y)| columns[x as usize].get(row) != columns[y as usize].get(row))
             {
                 return;
             }
@@ -155,7 +154,7 @@ pub fn build(
                     _ => space.term(
                         &known.columns[column as usize],
                         *graph,
-                        tuple[column as usize],
+                        columns[column as usize].get(row),
                     ),
                 });
             }

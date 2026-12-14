@@ -8,6 +8,7 @@ use crate::query::facts::holds;
 use crate::query::facts::index::{GRAPH, Index, Table, facts, is_identity, natural};
 use crate::query::facts::plan::{Atom, MatchPlan, TestPlan, VSort};
 use crate::query::facts::rows::{Rows, sort_rows, sort_tails};
+use crate::query::facts::stored::Facts;
 use crate::query::facts::walk::WalkLists;
 use crate::query::predicate::Resolved;
 use crate::util::hybrid::HybridSet;
@@ -250,11 +251,11 @@ impl Spec {
                 let known = &run.engine.catalog.predicates[predicate];
                 match known.id {
                     Some(id) => {
-                        let tuples = run.engine.document.define(id).stated();
+                        let facts = Facts::define(&run.engine.document, id);
                         let columns = (0..known.columns.len())
-                            .map(|at| tuples.column(at))
+                            .map(|at| facts.column(at))
                             .collect();
-                        Table::Columns(columns, tuples.len())
+                        Table::Columns(columns, facts.len())
                     }
                     None => Table::Rows(&[], known.columns.len()),
                 }

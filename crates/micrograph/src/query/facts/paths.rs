@@ -11,6 +11,7 @@ use crate::query::facts::join::matched;
 use crate::query::facts::plan::{AnswerPlan, Attached, RowsPlan, Selector, VSort};
 use crate::query::facts::rows::{Rows, sort_rows};
 use crate::query::facts::spec::SpecDomain;
+use crate::query::facts::stored::Facts;
 use crate::query::facts::walk::{FROM, WalkLists};
 use crate::query::model::Model;
 use crate::query::relation::{
@@ -253,15 +254,10 @@ fn named_by(run: &Run, node: i32, work: &mut Work) -> Done<Vec<i32>> {
     let Some(id) = known.id else {
         return Ok(Vec::new());
     };
-    let tuples = engine.document.define(id).stated();
-    if tuples.is_empty() {
-        return Ok(Vec::new());
-    }
-    let (nodes, words) = (tuples.column(0), tuples.column(1));
-    let low = nodes.partition_point(0..tuples.len(), |at| (at as i32) < node);
-    let high = nodes.partition_point(low..tuples.len(), |at| (at as i32) <= node);
-    work.steps(high - low + 1)?;
-    Ok((low..high).map(|row| words.get(row) as i32).collect())
+    let facts = Facts::define(&engine.document, id);
+    let rows = facts.column(0).equal(node as u32);
+    work.steps(rows.len() + 1)?;
+    Ok(facts.column(1).rows(rows).map(|word| word as i32).collect())
 }
 
 fn split(walked: &Walked, caveat: Vec<i32>) -> (Vec<i32>, Vec<i32>) {
