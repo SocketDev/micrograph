@@ -99,6 +99,30 @@ impl Packed {
         self.bases[block] + (value & ((1u64 << width) - 1)) as u32
     }
 
+    /// Calls `number` with each row and its number, in order.
+    pub fn each(&self, mut number: impl FnMut(usize, u32)) {
+        for (block, &base) in self.bases.iter().enumerate() {
+            let width = self.widths[block] as usize;
+            let rows = (self.len - block * BLOCK).min(BLOCK);
+            let first = block * BLOCK;
+            if width == 0 {
+                (0..rows).for_each(|row| number(first + row, base));
+                continue;
+            }
+            let bits = &self.bits[self.starts[block] as usize..];
+            let mask = (1u64 << width) - 1;
+            for row in 0..rows {
+                let bit = row * width;
+                let (word, shift) = (bit / 64, bit % 64);
+                let mut value = bits[word] >> shift;
+                if shift + width > 64 {
+                    value |= bits[word + 1] << (64 - shift);
+                }
+                number(first + row, base + (value & mask) as u32);
+            }
+        }
+    }
+
     pub fn part(&self, rows: Range<usize>) -> Column<'_> {
         debug_assert!(rows.end <= self.len);
         Column {
@@ -190,6 +214,12 @@ mod tests {
                     .collect();
                 let packed = Packed::pack(&numbers);
                 assert_eq!(packed.to_vec(), numbers, "{len} {spread}");
+                let mut each = Vec::new();
+                packed.each(|row, number| {
+                    assert_eq!(row, each.len());
+                    each.push(number);
+                });
+                assert_eq!(each, numbers);
                 if len > 10 {
                     assert_eq!(packed.part(3..10).to_vec(), numbers[3..10]);
                 }

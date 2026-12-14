@@ -60,7 +60,48 @@ pub struct Builder {
 
 struct Staged {
     workspaces: u32,
-    facts: HashMap<PredicateId, Vec<u32>>,
+    facts: HashMap<PredicateId, Staging>,
+}
+
+/// A graph's rows of one predicate as stated, packed column by column.
+#[derive(Default)]
+struct Staging {
+    len: usize,
+    columns: Vec<Packer>,
+}
+
+impl Staging {
+    fn push(&mut self, row: &[u32]) {
+        if self.columns.is_empty() {
+            self.columns = row.iter().map(|_| Packer::default()).collect();
+        }
+        for (packer, &number) in self.columns.iter_mut().zip(row) {
+            packer.push(number);
+        }
+        self.len += 1;
+    }
+
+    fn finish(self) -> Table {
+        Table {
+            len: self.len,
+            columns: self.columns.into_iter().map(Packer::finish).collect(),
+        }
+    }
+}
+
+/// `table`'s rows, one after another.
+fn flat(table: &Table) -> Vec<u32> {
+    let width = table.columns.len();
+    let mut rows = vec![0; table.len * width];
+    for (column, numbers) in table.columns.iter().enumerate() {
+        numbers.each(|row, number| rows[row * width + column] = number);
+    }
+    rows
+}
+
+struct Finished {
+    workspaces: u32,
+    facts: Vec<(PredicateId, Table)>,
 }
 
 pub struct GraphBuilder<'b> {
@@ -374,7 +415,7 @@ impl Builder {
                 .facts
                 .entry(predicate)
                 .or_default()
-                .extend_from_slice(row),
+                .push(row),
         }
         Ok(())
     }
@@ -410,6 +451,21 @@ impl Builder {
             graphs,
             ..
         } = self;
+        let graphs: Vec<Finished> = graphs
+            .into_iter()
+            .map(|staged| {
+                let mut facts: Vec<(PredicateId, Table)> = staged
+                    .facts
+                    .into_iter()
+                    .map(|(predicate, staging)| (predicate, staging.finish()))
+                    .collect();
+                facts.sort_unstable_by_key(|(predicate, _)| *predicate);
+                Finished {
+                    workspaces: staged.workspaces,
+                    facts,
+                }
+            })
+            .collect();
         let used = Used::of(
             &predicates,
             &define,
@@ -527,7 +583,7 @@ impl Used {
     fn of(
         predicates: &[Predicate],
         define: &[Vec<u32>],
-        graphs: &[Staged],
+        graphs: &[Finished],
         sizes: [usize; 4],
     ) -> Used {
         let mut used = Used {
@@ -536,33 +592,30 @@ impl Used {
             groups: vec![false; sizes[2]],
             values: vec![false; sizes[3]],
         };
-        let relations = define
-            .iter()
-            .enumerate()
-            .map(|(predicate, rows)| (predicate as PredicateId, rows))
-            .chain(graphs.iter().flat_map(|staged| {
-                staged
-                    .facts
-                    .iter()
-                    .map(|(predicate, rows)| (*predicate, rows))
-            }));
-        for (predicate, rows) in relations {
-            let columns = &predicates[predicate as usize].columns;
+        let mut mark = |sort: &Sort, number: u32| {
+            let number = number as usize;
+            match sort {
+                Sort::Word => used.words[number] = true,
+                Sort::Dependency => used.dependencies[number] = true,
+                Sort::Group => used.groups[number] = true,
+                Sort::Node if number.is_multiple_of(2) => used.dependencies[number / 2] = true,
+                Sort::Node => used.groups[number / 2] = true,
+                Sort::Workspace => {}
+                Sort::Value(_) => used.values[number] = true,
+            }
+        };
+        for (predicate, rows) in define.iter().enumerate() {
+            let columns = &predicates[predicate].columns;
             for row in rows.chunks_exact(columns.len()) {
                 for (&number, sort) in row.iter().zip(columns.iter()) {
-                    let number = number as usize;
-                    match sort {
-                        Sort::Word => used.words[number] = true,
-                        Sort::Dependency => used.dependencies[number] = true,
-                        Sort::Group => used.groups[number] = true,
-                        Sort::Node if number.is_multiple_of(2) => {
-                            used.dependencies[number / 2] = true
-                        }
-                        Sort::Node => used.groups[number / 2] = true,
-                        Sort::Workspace => {}
-                        Sort::Value(_) => used.values[number] = true,
-                    }
+                    mark(sort, number);
                 }
+            }
+        }
+        for (predicate, table) in graphs.iter().flat_map(|graph| &graph.facts) {
+            let columns = &predicates[*predicate as usize].columns;
+            for (numbers, sort) in table.columns.iter().zip(columns.iter()) {
+                numbers.each(|_, number| mark(sort, number));
             }
         }
         used
@@ -761,11 +814,14 @@ impl Numbers<'_> {
         &self,
         predicates: &[Predicate],
         ranks: &[u32],
-        staged: Staged,
+        staged: Finished,
         contexts: &mut Contexts,
     ) -> (Vec<(PredicateId, Part)>, Vec<u32>) {
-        let mut facts: Vec<(PredicateId, Vec<u32>)> = staged.facts.into_iter().collect();
-        facts.sort_unstable_by_key(|(predicate, _)| *predicate);
+        let mut facts: Vec<(PredicateId, Vec<u32>)> = staged
+            .facts
+            .into_iter()
+            .map(|(predicate, table)| (predicate, flat(&table)))
+            .collect();
         for (predicate, rows) in &mut facts {
             self.renumber(&predicates[*predicate as usize].columns, rows, None);
         }
@@ -907,7 +963,7 @@ impl GraphBuilder<'_> {
             .facts
             .entry(predicate)
             .or_default()
-            .extend_from_slice(&row);
+            .push(&row);
         Ok(())
     }
 }
