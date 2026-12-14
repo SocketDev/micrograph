@@ -6,9 +6,10 @@ use serde_json::json;
 
 use crate::facts::predicates::{
     DECLARED_AT, DEPENDS_ON, DIRECT, GROUP, INCOMPLETE, MEMBER, MEMBER_PACKAGE, MODULE, NAME,
-    PACKAGE, REPLACED, ROOT, UNREACHED, UNRESOLVED,
+    PACKAGE, REPLACED, ROOT, TOOL, UNREACHED, UNRESOLVED,
 };
 use crate::facts::{Document, PredicateId, Values};
+use crate::work::{Done, Fail};
 use crate::writer::{Shape, Statements, Tag, WorkspaceInput, Writer};
 
 /// A workspace input built by name.
@@ -118,8 +119,16 @@ fn of_group(group: u32, entry: u32) -> [u32; 3] {
     [Tag::GroupDependency as u32, group, entry]
 }
 
+fn declare(declarations: serde_json::Value) -> Done<(Writer, Vec<PredicateId>)> {
+    Writer::new(&declarations.to_string())
+}
+
+fn xy() -> [String; 2] {
+    ["x".into(), "y".into()]
+}
+
 fn declared() -> (Writer, Vec<PredicateId>) {
-    Writer::new(&json!([
+    declare(json!([
         ["test.scope", {"context": ["workspace", "word", "group", "dependency"], "value": {"type": "string"}}],
         ["test.at", {"context": ["workspace", "word", "dependency"], "value": {"type": "string"}}],
         ["test.registry", {"context": ["word"], "value": {"type": "string"}}],
@@ -293,10 +302,11 @@ fn a_statement_at_a_group_covers_its_dependencies() {
     );
     writer.commit(producer, input.0).unwrap();
     let mut packages = Statements::default();
-    packages.words.push("alpha@1.0.0".into());
     packages.value("\"npm\"");
     packages.rows.extend([ids[2], Shape::One as u32, 0, 0, 1]);
-    writer.state(producer, &packages).unwrap();
+    writer
+        .state(producer, &["alpha@1.0.0".into()], &packages)
+        .unwrap();
     let document = writer.finish().unwrap().document;
     let relation = document.graph(0).relation(ids[0]).unwrap();
     assert!(relation.covered().is_some());
@@ -375,7 +385,7 @@ fn producers_commit_at_once_as_they_would_in_turn() {
 }
 
 fn hidden(stated: bool) -> crate::writer::Built {
-    let (writer, ids) = Writer::new(&json!([
+    let (writer, ids) = declare(json!([
         ["test.hidden", {"context": ["word"], "value": {"type": "string"}, "written": false}],
     ]))
     .unwrap();
@@ -387,10 +397,11 @@ fn hidden(stated: bool) -> crate::writer::Built {
     writer.commit(producer, input.0).unwrap();
     if stated {
         let mut packages = Statements::default();
-        packages.words.push("only-hidden@1.0.0".into());
         packages.value("\"kept\"");
         packages.rows.extend([ids[0], Shape::One as u32, 0, 0, 1]);
-        writer.state(producer, &packages).unwrap();
+        writer
+            .state(producer, &["only-hidden@1.0.0".into()], &packages)
+            .unwrap();
     }
     writer.finish().unwrap()
 }
@@ -455,12 +466,12 @@ fn a_refused_commit_states_nothing() {
 fn a_value_text_reads_as_its_parsed_value() {
     for text in [
         r#"{"file":"a","start":1,"end":2}"#,
-        r#"{"b":1,"a":[true,false,null],"b":"last"}"#,
-        r#"[1.0,-0,0.5,-3,0,-9223372036854775808,18446744073709551615,18446744073709551616,1e3]"#,
+        r#"{"b":1,"a":[true,false,null]}"#,
+        r#"[1.0,-0,0.5,-3,0,-9223372036854775808,18446744073709551615,1e3,1E20,2.5e-7]"#,
         r#""é😀\n""#,
         r#""\u00e9\ud83d\ude00\n""#,
         r#"{"a":{"":[]},"a ":{}}"#,
-        r#"{"\u0061":{"":[]},"a":1,"a\n":{}}"#,
+        r#"{"\u0061":{"":[]},"b":1,"a\n":{}}"#,
         " 7 ",
     ] {
         let mut read = Values::default();
@@ -468,6 +479,29 @@ fn a_value_text_reads_as_its_parsed_value() {
         let mut parsed = Values::default();
         let expected = parsed.json(&serde_json::from_str(text).unwrap());
         assert_eq!(read.canonical(id), parsed.canonical(expected), "{text}");
+    }
+    for (text, exact) in [
+        ("18446744073709551616", "18446744073709551616"),
+        ("-9223372036854775809", "-9223372036854775809"),
+        (
+            r#"{"a\"1":[1.5,"2",123456789012345678901234567890]}"#,
+            r#"{"a\"1":[1.5,"2",123456789012345678901234567890]}"#,
+        ),
+        ("100000000000000000000.0", "100000000000000000000"),
+    ] {
+        let mut read = Values::default();
+        let id = super::json::read(&mut super::json::Reading::new(&mut read), text).unwrap();
+        assert_eq!(read.canonical(id), exact, "{text}");
+    }
+    for text in [
+        r#"{"b":1,"a":2,"b":"last"}"#,
+        r#"[{"a":1},{"a":1,"a":1}]"#,
+        r#"{"\u0061":{"":[]},"a":1}"#,
+    ] {
+        assert!(serde_json::from_str::<serde_json::Value>(text).is_ok());
+        let mut values = Values::default();
+        let mut reading = super::json::Reading::new(&mut values);
+        assert!(super::json::read(&mut reading, text).is_err(), "{text}");
     }
     for text in ["", "{", "[1,]", "1 2", r#""\ud800""#, "1e400", "nul"] {
         assert!(
@@ -510,7 +544,7 @@ fn a_value_out_of_its_texts_is_refused() {
 }
 
 fn generic() -> (Writer, Vec<PredicateId>) {
-    Writer::new(&json!([
+    declare(json!([
         ["test.pair", {"context": ["word", "word"], "values": [{"type": "string"}, {"type": "natural"}]}],
         ["test.node", {"context": ["workspace", ["dependency", "group"]]}],
         ["test.uses", {"context": ["dependency", "dependency"], "value": {"type": "string"}}],
@@ -524,14 +558,13 @@ fn terms_name_any_signature_and_values_fill_each_value_column() {
     let (writer, ids) = generic();
     let producer = writer.producer(&["example-tool".into()], &[], &[]).unwrap();
     let mut statements = Statements::default();
-    statements.words.extend(["x".into(), "y".into()]);
     stated(
         &mut statements,
         ids[0],
         &[word(0), word(1)],
         &[json!("a"), json!(3)],
     );
-    writer.state(producer, &statements).unwrap();
+    writer.state(producer, &xy(), &statements).unwrap();
     let mut input = Input::default();
     let [alpha, beta] = ["alpha@1.0.0", "beta@2.0.0"].map(|id| input.dependency(id));
     input.depends_on(alpha, &[beta]);
@@ -590,16 +623,14 @@ fn terms_and_values_out_of_their_signature_are_refused() {
     let producer = writer.producer(&["example-tool".into()], &[], &[]).unwrap();
     let refused = |terms: &[[u32; 3]], values: &[serde_json::Value]| {
         let mut statements = Statements::default();
-        statements.words.extend(["x".into(), "y".into()]);
         stated(&mut statements, ids[0], terms, values);
-        writer.state(producer, &statements).is_err()
+        writer.state(producer, &xy(), &statements).is_err()
     };
     let words = [word(0), word(1)];
     let mut shifted = Statements::default();
-    shifted.words.extend(["x".into(), "y".into()]);
     stated(&mut shifted, ids[0], &words, &[json!("b"), json!(5)]);
     stated(&mut shifted, ids[0], &words, &[json!(3)]);
-    assert!(writer.state(producer, &shifted).is_err());
+    assert!(writer.state(producer, &xy(), &shifted).is_err());
     assert!(refused(&words, &[json!("a")]));
     assert!(refused(&words, &[json!("a"), json!(3), json!(4)]));
     assert!(refused(&words, &[json!(3), json!("a")]));
@@ -622,10 +653,8 @@ fn terms_and_values_out_of_their_signature_are_refused() {
     let document = writer.finish().unwrap().document;
     assert_eq!(facts(&document, Some(0), ids[0]), set(&["x y \"a\" 3"]));
     assert!(
-        Writer::new(
-            &json!([["test.both", {"context": [], "value": {"type": "string"}, "values": []}]])
-        )
-        .is_err()
+        declare(json!([["test.both", {"context": [], "value": {"type": "string"}, "values": []}]]))
+            .is_err()
     );
 }
 
@@ -719,7 +748,7 @@ fn flags_and_member_packages_reach_the_facts() {
 
 #[test]
 fn declarations_refuse_unknown_keys_and_a_type_defined_apart() {
-    let refused = |declarations: serde_json::Value| Writer::new(&declarations).err().unwrap();
+    let refused = |declarations: serde_json::Value| declare(declarations).err().unwrap();
     let text = json!({"type": "string"});
     let number = json!({"type": "number"});
     for declarations in [
@@ -738,7 +767,7 @@ fn declarations_refuse_unknown_keys_and_a_type_defined_apart() {
         refused(declarations);
     }
     assert!(
-        Writer::new(&json!([
+        declare(json!([
             ["t", {"value": text}],
             ["x", {"context": ["word"], "value": {"type": "ref", "name": "t", "value": text}}]
         ]))
@@ -752,12 +781,17 @@ fn words_with_a_noncharacter_are_refused() {
     assert!(writer.producer(&["tool\u{FDD0}".into()], &[], &[]).is_err());
     let producer = writer.producer(&["example-tool".into()], &[], &[]).unwrap();
     let mut statements = Statements::default();
-    let word = statements.words.len() as u32;
-    statements.words.push("alpha\u{FFFE}".into());
-    stated(&mut statements, ids[2], &[[0, word, 0]], &[json!("a")]);
-    assert!(writer.state(producer, &statements).is_err());
-    statements.words[0] = "alpha".into();
-    assert!(writer.state(producer, &statements).is_ok());
+    stated(&mut statements, ids[2], &[word(0)], &[json!("a")]);
+    assert!(
+        writer
+            .state(producer, &["alpha\u{FFFE}".into()], &statements)
+            .is_err()
+    );
+    assert!(
+        writer
+            .state(producer, &["alpha".into()], &statements)
+            .is_ok()
+    );
     let mut input = Input::default();
     input.member("app\u{FFFF}");
     assert!(writer.commit(producer, input.0).is_err());
@@ -766,13 +800,195 @@ fn words_with_a_noncharacter_are_refused() {
 
 #[test]
 fn a_column_takes_any_union_of_two_or_more_sorts() {
-    assert!(Writer::new(&json!([["x", {"context": [["workspace", "word"]]}]])).is_ok());
-    assert!(Writer::new(&json!([["x", {"context": [["word", "dependency", "group"]]}]])).is_ok());
+    assert!(declare(json!([["x", {"context": [["workspace", "word"]]}]])).is_ok());
+    assert!(declare(json!([["x", {"context": [["word", "dependency", "group"]]}]])).is_ok());
     for union in [
         json!(["word"]),
         json!(["word", "word"]),
         json!(["word", "node"]),
     ] {
-        assert!(Writer::new(&json!([["x", {"context": [union]}]])).is_err());
+        assert!(declare(json!([["x", {"context": [union]}]])).is_err());
     }
+}
+
+#[test]
+fn a_built_in_redeclared_unwritten_or_apart_is_refused() {
+    for declarations in [
+        json!([["member", {"context": ["workspace", "word"], "written": false}]]),
+        json!([["group", {"context": ["workspace", "word", "group"], "written": false}]]),
+        json!([["x", {"context": ["word"]}], ["x", {"context": ["word"], "written": false}]]),
+        json!([["x", {"context": ["word"], "written": false}], ["x", {"context": ["word"]}]]),
+        json!([["member", {"context": ["workspace", "word", "word"]}]]),
+        json!([["package", {"context": ["word"]}]]),
+    ] {
+        assert!(declare(declarations.clone()).is_err(), "{declarations}");
+    }
+    let (writer, ids) = declare(json!([
+        ["x", {"context": ["word"], "written": false}],
+        ["x", {"context": ["word"], "written": false}],
+        ["member", {"context": ["workspace", "word"]}],
+    ]))
+    .unwrap();
+    assert_eq!(ids[0], ids[1]);
+    assert_eq!(ids[2], MEMBER);
+    let producer = writer.producer(&["example-tool".into()], &[], &[]).unwrap();
+    let mut input = Input::default();
+    input.member("app");
+    writer.commit(producer, input.0).unwrap();
+    let built = writer.finish().unwrap();
+    let mut text = Vec::new();
+    built.write(&mut text).unwrap();
+    let read = Document::read(&text, &mut crate::work::unmetered()).unwrap();
+    assert_eq!(facts(&read, Some(0), MEMBER), set(&["0 app"]));
+}
+
+#[test]
+fn declarations_that_are_no_i_json_are_refused() {
+    for text in [
+        r#"[["x﷐",{"context":["word"]}]]"#,
+        r#"[["t﷐",{"value":{"type":"string"}}],["x",{"context":["word"],"value":{"type":"ref","name":"t﷐"}}]]"#,
+        r#"[["x",{"context":["word"],"value":{"type":"enum","values":["a﷐"]}}]]"#,
+        r#"[["x",{"context":["word"],"value":{"type":"object","properties":{"a﷐":{"type":"string"}}}}]]"#,
+        "[[\"x\u{FDD0}\",{\"context\":[\"word\"]}]]",
+        r#"[["x",{"context":["word"],"context":["word","word"]}]]"#,
+    ] {
+        let Err(Fail::Text(_)) = Writer::new(text) else {
+            panic!("{text}");
+        };
+    }
+    assert!(Writer::new(r#"[["x",{"context":["word"]}]]"#).is_ok());
+}
+
+fn round_trip(value: &str) -> Done<String> {
+    let (writer, ids) = declare(json!([
+        ["test.value", {"context": ["word"], "value": {"type": "json"}}],
+    ]))?;
+    let producer = writer.producer(&["example-tool".into()], &[], &[])?;
+    let mut statements = Statements::default();
+    statements.value(value);
+    statements.rows.extend([ids[0], Shape::One as u32, 0, 0, 1]);
+    writer.state(producer, &["alpha@1.0.0".into()], &statements)?;
+    let mut text = Vec::new();
+    writer.finish()?.write(&mut text)?;
+    let read = Document::read(&text, &mut crate::work::unmetered())?;
+    let id = read.predicate("test.value").unwrap();
+    Ok(facts(&read, Some(0), id).into_iter().next().unwrap())
+}
+
+#[test]
+fn an_integer_past_64_bits_is_written_as_stated() {
+    for integer in [
+        "18446744073709551616",
+        "-9223372036854775809",
+        "123456789012345678901234567890",
+    ] {
+        let value = format!(r#"{{"n":[{integer}]}}"#);
+        assert_eq!(round_trip(&value).unwrap(), format!("alpha@1.0.0 {value}"));
+    }
+    let (writer, ids) = declare(json!([
+        ["test.count", {"context": ["word"], "value": {"type": "natural"}}],
+    ]))
+    .unwrap();
+    let producer = writer.producer(&[], &[], &[]).unwrap();
+    let mut statements = Statements::default();
+    statements.value("18446744073709551616");
+    statements.rows.extend([ids[0], Shape::One as u32, 0, 0, 1]);
+    writer
+        .state(producer, &["alpha@1.0.0".into()], &statements)
+        .unwrap();
+    let document = writer.finish().unwrap().document;
+    assert_eq!(
+        facts(&document, Some(0), ids[0]),
+        set(&["alpha@1.0.0 18446744073709551616"])
+    );
+}
+
+#[test]
+fn a_value_too_deep_to_write_is_refused_at_write() {
+    let nested = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+    let mut deepest = 0;
+    for depth in 1..64 {
+        match round_trip(&nested(depth)) {
+            Ok(fact) => {
+                assert_eq!(fact, format!("alpha@1.0.0 {}", nested(depth)));
+                deepest = depth;
+            }
+            Err(fail) => {
+                assert!(format!("{fail:?}").contains("deeper than 64"), "{fail:?}");
+                break;
+            }
+        }
+    }
+    assert!((1..63).contains(&deepest), "{deepest}");
+}
+
+#[test]
+fn a_refusal_names_the_statement_and_its_producer() {
+    let (writer, ids) = declared();
+    let producer = writer.producer(&["example-tool".into()], &[], &[]).unwrap();
+    let mut statements = Statements::default();
+    statements.value("1");
+    statements.rows.extend([ids[2], Shape::One as u32, 0, 0, 1]);
+    let refused = writer
+        .state(producer, &["alpha@1.0.0".into()], &statements)
+        .unwrap_err();
+    assert_eq!(
+        format!("{refused:?}"),
+        format!(
+            "{:?}",
+            Fail::Error(
+                "Producer 0 (example-tool): Package \"alpha@1.0.0\": test.registry does not take 1"
+                    .into()
+            )
+        )
+    );
+    let mut input = Input::default();
+    let alpha = input.dependency("alpha@1.0.0");
+    let app = input.member("app");
+    let main = input.group(app, "main", &[alpha]);
+    input.state(ids[0], Shape::GroupDependency, main, alpha, Some(json!(2)));
+    let refused = writer.commit(producer, input.0).unwrap_err();
+    assert!(
+        format!("{refused:?}").contains(
+            "Group \\\"main\\\" of member \\\"app\\\", entry 0 (\\\"alpha@1.0.0\\\"): test.scope does not take 2"
+        ),
+        "{refused:?}"
+    );
+    let mut input = Input::default();
+    input.member("app");
+    input.state(ids[1], Shape::MemberDependency, 3, 0, Some(json!("a")));
+    let refused = writer.commit(producer, input.0).unwrap_err();
+    assert!(
+        format!("{refused:?}").contains("No member 3"),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_producer_is_numbered_while_a_write_holds_the_builder() {
+    let (writer, ids) = declared();
+    let first = writer.producer(&["first".into()], &[], &[]).unwrap();
+    let held = writer.held.lock().unwrap();
+    let second = writer.producer(&["second".into()], &[], &[]).unwrap();
+    drop(held);
+    assert_eq!((first, second), (0, 1));
+    let mut statements = Statements::default();
+    statements.value("\"npm\"");
+    statements.rows.extend([ids[2], Shape::One as u32, 0, 0, 1]);
+    writer
+        .state(second, &["alpha@1.0.0".into()], &statements)
+        .unwrap();
+    assert!(
+        writer
+            .state(2, &["alpha@1.0.0".into()], &statements)
+            .is_err()
+    );
+    let document = writer.finish().unwrap().document;
+    assert_eq!(document.graphs().len(), 2);
+    assert_eq!(facts(&document, Some(0), TOOL), set(&["first"]));
+    assert_eq!(facts(&document, Some(1), TOOL), set(&["second"]));
+    assert_eq!(
+        facts(&document, Some(1), ids[2]),
+        set(&["alpha@1.0.0 \"npm\""])
+    );
 }
