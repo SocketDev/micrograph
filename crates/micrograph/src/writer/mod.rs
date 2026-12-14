@@ -221,7 +221,7 @@ fn drawing(operator: &str, memory: &Arc<Memory>) -> Work {
 
 impl Writer {
     /// Declares the JSON text `declarations` (see `declare`); gives each
-    /// predicate's id in their order. What the builder holds is drawn from `memory`.
+    /// predicate's id in their order.
     pub fn new(declarations: &str, memory: Arc<Memory>) -> Done<(Writer, Vec<PredicateId>)> {
         let text = i_json_text(declarations.as_bytes())
             .map_err(|problem| Fail::Text(format!("Declarations text: {problem}")))?;
@@ -266,9 +266,11 @@ impl Writer {
         }
         if let Err(fail) = self.made(&mut held) {
             self.interrupted.store(true, Ordering::Relaxed);
+            held.settle(None);
             return Err(fail);
         }
         if let Some(graph) = graph.filter(|&graph| graph >= held.graphs) {
+            held.settle(None);
             return error(format!("No producer {graph}"));
         }
         let written = write(&mut held);
@@ -604,15 +606,14 @@ fn same_predicate(x: &Predicate, y: &Predicate) -> bool {
         && x.columns.iter().zip(&y.columns).all(|(x, y)| x.same(y))
 }
 
-/// Reads a micrograph's bytes, drawing from `memory`.
+/// Reads a micrograph's bytes.
 pub fn read_document(bytes: &[u8], memory: Arc<Memory>) -> Done<Built> {
     const READING: &str = "A fact read";
     let document = Document::read(bytes, &mut drawing(READING, &memory))?;
     Built::of(document, Vec::new(), memory, READING)
 }
 
-/// The union of `documents`, leaving out what any of them leaves out,
-/// drawing from `memory`.
+/// The union of `documents`, leaving out what any of them leaves out.
 pub fn compose_documents(documents: &[&Built], memory: Arc<Memory>) -> Done<Built> {
     const COMPOSING: &str = "A fact composition";
     let parts: Vec<&Document> = documents.iter().map(|built| &*built.document).collect();
