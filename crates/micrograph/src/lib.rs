@@ -1,5 +1,6 @@
 mod build;
 mod cache;
+pub mod facts;
 mod graph;
 mod lockfile;
 mod macrograph;
