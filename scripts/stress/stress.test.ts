@@ -3,13 +3,14 @@ import { createHash } from 'node:crypto'
 import { beforeAll, describe, expect, it } from 'vitest'
 
 import { isObject } from '@socketsecurity/micrograph/document'
+import { exportMicroSBOM } from '@socketsecurity/micrograph/fact-document'
 import { GRAPH_QUERY_BUDGET } from '@socketsecurity/micrograph/graph-query'
 import { microSBOMQueryEngine } from '@socketsecurity/micrograph/micro-sbom-query'
 import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
 import { SOCKET_UNRESOLVED_OVERLAYS } from '@socketsecurity/micrograph/socket-overlays'
 import { validateMicroSBOM } from '@socketsecurity/micrograph/validate'
 
-import { STRESS_REGISTRY, buildStressGraph, stressShape, stressTargets } from './stress-graph.js'
+import { STRESS_REGISTRY, buildStressFacts, buildStressGraph, stressShape, stressTargets } from './stress-graph.js'
 import {
   STRESS_EXPLAINED,
   STRESS_MEMORY_LIMIT,
@@ -81,6 +82,13 @@ beforeAll(async () => {
 describe('the stress generator', () => {
   it('writes the same document for the same seed', () => {
     expect(createHash('sha256').update(text).digest('hex')).toBe('d6297a2121845b4bdf9e9a42fc76190993f4d221884ea818425aebd181d40596')
+  })
+
+  it('writes the same facts for the same seed', async () => {
+    for (const values of ['all', 'members'] as const) {
+      const facts = async () => exportMicroSBOM((await buildStressFacts(stressShape(200_000, 1, values))).document)
+      expect(await facts()).toBe(await facts())
+    }
   })
 
   it('writes a document the spec accepts, lockfile form included', async () => {
