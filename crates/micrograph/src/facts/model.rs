@@ -9,10 +9,12 @@ use crate::facts::predicates::GROUP;
 use crate::facts::value::Values;
 use crate::overlay::types::{ValueType, same_type};
 use crate::util::js::compare_code_units;
+use crate::util::seeded::HashMap;
 use crate::work::{Done, Work};
 
 pub type WordId = u32;
-/// Dependencies are `0..D`, groups `D..D + G`, in every node, dependency and group column.
+/// Dependencies are `0..D`, groups `D..D + G`, in every dependency and group column; a
+/// union column numbers a group in its own sort, `0..G`.
 pub type NodeId = u32;
 pub type WorkspaceId = u32;
 pub type ValueId = u32;
@@ -37,6 +39,32 @@ impl Sort {
             (Sort::Union(x), Sort::Union(y)) => x == y,
             (Sort::Value(_), _) | (_, Sort::Value(_)) => false,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
+        }
+    }
+
+    /// A term's own sort and its number there.
+    pub fn split(&self, number: u32) -> (&Sort, u32) {
+        match self {
+            Sort::Union(union) => {
+                let (sort, number) = union.split(u128::from(number));
+                (sort, number as u32)
+            }
+            sort => (sort, number),
+        }
+    }
+
+    /// The number in this column of term `number` of `sort`, if it takes that sort.
+    pub fn join(&self, sort: &Sort, number: u32) -> Option<u32> {
+        match self {
+            Sort::Union(union) => u32::try_from(union.join(sort, u128::from(number))?).ok(),
+            _ => self.same(sort).then_some(number),
+        }
+    }
+
+    pub fn holds(&self, sort: &Sort) -> bool {
+        match self {
+            Sort::Union(union) => union.sorts().any(|known| known.same(sort)),
+            _ => self.same(sort),
         }
     }
 }
@@ -703,14 +731,25 @@ impl Document {
         let count = self.graphs().len();
         let mut kept: Vec<usize> = Vec::with_capacity(count);
         let mut merged = Vec::with_capacity(count);
+        let mut alike: HashMap<Vec<(PredicateId, usize)>, Vec<u32>> = HashMap::default();
         for at in 0..count {
-            match kept
+            let graph = self.graph(at);
+            let mut shape = vec![(PredicateId::MAX, graph.workspaces() as usize)];
+            shape.extend(
+                graph
+                    .relations()
+                    .map(|(predicate, relation)| (predicate, relation.len())),
+            );
+            let places = alike.entry(shape).or_default();
+            match places
                 .iter()
-                .position(|&earlier| same_graph(self.graph(earlier), self.graph(at)))
+                .find(|&&place| same_graph(self.graph(kept[place as usize]), graph))
             {
-                Some(place) => merged.push(place as u32),
+                Some(&place) => merged.push(place),
                 None => {
-                    merged.push(kept.len() as u32);
+                    let place = kept.len() as u32;
+                    places.push(place);
+                    merged.push(place);
                     kept.push(at);
                 }
             }

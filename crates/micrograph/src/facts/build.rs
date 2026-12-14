@@ -341,18 +341,17 @@ impl Builder {
                     let value = self.values.copy(document.values(), *value);
                     Some(self.typed(value_type, value, predicate, column)?)
                 }
-                (Sort::Union(union), term) => {
-                    let sort = match term {
+                (Sort::Union(_), term) => {
+                    let plain = match term {
                         Term::Word(_) => Some(Sort::Word),
                         Term::Node(BNode::Dependency(_)) => Some(Sort::Dependency),
                         Term::Node(BNode::Group(_)) => Some(Sort::Group),
                         Term::Workspace(_) => Some(Sort::Workspace),
                         _ => None,
                     };
-                    sort.and_then(|sort| {
-                        let number = self.term_number(&sort, term, workspaces)?;
-                        let number = union.join(&sort, u128::from(number))?;
-                        u32::try_from(number).ok()
+                    plain.and_then(|plain| {
+                        let number = self.term_number(&plain, term, workspaces)?;
+                        sort.join(&plain, number)
                     })
                 }
                 (sort, term) => self.term_number(sort, term, workspaces),
@@ -436,13 +435,7 @@ impl Builder {
             return error(format!("{} does not take this fact", declared.name));
         }
         for (sort, &number) in declared.columns.iter().zip(row) {
-            let (sort, number) = match sort {
-                Sort::Union(union) => {
-                    let (sort, number) = union.split(u128::from(number));
-                    (sort, number as u32)
-                }
-                sort => (sort, number),
-            };
+            let (sort, number) = sort.split(number);
             match sort {
                 Sort::Word if number as usize >= self.words.len() => {
                     return error(format!("Word {number} is out of range"));
@@ -665,13 +658,8 @@ impl Used {
             values: vec![false; sizes[3]],
         };
         let mut mark = |sort: &Sort, number: u32| {
-            let (sort, number) = match sort {
-                Sort::Union(union) => {
-                    let (sort, number) = union.split(u128::from(number));
-                    (sort, number as usize)
-                }
-                sort => (sort, number as usize),
-            };
+            let (sort, number) = sort.split(number);
+            let number = number as usize;
             match sort {
                 Sort::Word => used.words[number] = true,
                 Sort::Dependency => used.dependencies[number] = true,
@@ -917,17 +905,14 @@ impl Numbers<'_> {
         for row in rows.chunks_exact_mut(width) {
             for (number, sort) in row.iter_mut().zip(columns) {
                 *number = match sort {
-                    Sort::Group => self.group_base + self.groups[*number as usize],
-                    Sort::Union(union) => {
-                        let (sort, at) = union.split(u128::from(*number));
-                        let at = match sort {
+                    Sort::Union(_) => {
+                        let (plain, at) = sort.split(*number);
+                        let at = match plain {
                             Sort::Group => self.groups[at as usize],
-                            sort => self.plain(sort, at as u32, workspaces),
+                            plain => self.plain(plain, at, workspaces),
                         };
-                        let joined = union
-                            .join(sort, u128::from(at))
-                            .expect("a sort of the union");
-                        u32::try_from(joined).expect("a renumbered term no larger than as stated")
+                        sort.join(plain, at)
+                            .expect("a renumbered term no larger than as stated")
                     }
                     sort => self.plain(sort, *number, workspaces),
                 };
@@ -969,7 +954,9 @@ impl Numbers<'_> {
             .into_iter()
             .map(|(predicate, mut rows)| {
                 let columns = &predicates[predicate as usize].columns;
-                renumber_workspaces(columns, &mut rows, &order);
+                if columns.iter().any(|sort| sort.holds(&Sort::Workspace)) {
+                    renumber_workspaces(columns, &mut rows, &order);
+                }
                 (predicate, Stored::from_rows(columns.len(), rows))
             })
             .collect();
@@ -1035,26 +1022,16 @@ fn renumber_workspaces(columns: &[Sort], rows: &mut [u32], order: &[Option<u32>]
                 continue;
             };
             let renumbered = order[workspace as usize].expect("a workspace a fact names");
-            *number = match sort {
-                Sort::Union(union) => {
-                    let joined = union
-                        .join(&Sort::Workspace, u128::from(renumbered))
-                        .expect("a sort of the union");
-                    u32::try_from(joined).expect("a renumbered term no larger than as stated")
-                }
-                _ => renumbered,
-            };
+            *number = sort
+                .join(&Sort::Workspace, renumbered)
+                .expect("a renumbered term no larger than as stated");
         }
     }
 }
 
 fn workspace_of(sort: &Sort, number: u32) -> Option<u32> {
-    match sort {
-        Sort::Workspace => Some(number),
-        Sort::Union(union) => match union.split(u128::from(number)) {
-            (Sort::Workspace, number) => Some(number as u32),
-            _ => None,
-        },
+    match sort.split(number) {
+        (Sort::Workspace, number) => Some(number),
         _ => None,
     }
 }
@@ -1070,10 +1047,7 @@ fn workspace_order(
     let mut entries: Vec<(u32, u32, u32)> = Vec::new();
     for (predicate, rows) in facts {
         let columns = &predicates[*predicate as usize].columns;
-        if !columns
-            .iter()
-            .any(|sort| matches!(sort, Sort::Workspace | Sort::Union(_)))
-        {
+        if !columns.iter().any(|sort| sort.holds(&Sort::Workspace)) {
             continue;
         }
         for row in rows.chunks_exact(columns.len()) {

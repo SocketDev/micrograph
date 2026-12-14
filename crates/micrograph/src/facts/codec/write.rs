@@ -4,10 +4,10 @@ use std::rc::Rc;
 
 use crate::facts::codec::columns::{Writing, scalar_code};
 use crate::facts::codec::layout::{
-    CONTEXTS, column_json, context, has_value, is_reference, is_table_kind, is_unit, keys,
+    CONTEXTS, column_json, context, is_reference, is_table_kind, is_unit, keys, listed_context,
     named_tables, same_context, table_key, type_name,
 };
-use crate::facts::codec::numbers::{Nat, POSITIONS, Runs, numbers_json, write_tuples};
+use crate::facts::codec::numbers::{Nat, POSITIONS, numbers_json, tuples_json};
 use crate::facts::codec::positions::{Universes, positional};
 use crate::facts::cover::Reach;
 use crate::facts::predicates::{GROUP, PACKAGE, UNREACHED, structural};
@@ -118,7 +118,7 @@ impl Planner<'_> {
             let mut distinct = column_values.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            codings[column] = if inline_shorter(values, value_type, &column_values) {
+            codings[column] = if inline_shorter(values, value_type, &column_values, &distinct) {
                 let mut writing = Writing {
                     values,
                     pool: None,
@@ -396,10 +396,9 @@ pub fn text(document: &Document) -> Done<String> {
         let relations: Vec<Relation<'_>> =
             graph.relations().map(|(_, relation)| relation).collect();
         let stored = |expander: &mut Expander, predicate: PredicateId| -> Stored {
-            planned
-                .iter()
-                .position(|relation| relation.predicate == predicate)
-                .map(|at| expander.whole(relations[at]))
+            graph
+                .relation(predicate)
+                .map(|relation| expander.whole(relation))
                 .unwrap_or_default()
         };
         let groups = stored(&mut expander, GROUP);
@@ -412,10 +411,9 @@ pub fn text(document: &Document) -> Done<String> {
         let mut signatures: Vec<(&[Sort], Vec<usize>)> = Vec::new();
         for &at in &by_key {
             let declared = &document.predicates[planned[at].predicate as usize];
-            let context = context(declared);
-            if !has_value(declared) || context.is_empty() {
+            let Some(context) = listed_context(declared) else {
                 continue;
-            }
+            };
             match signatures
                 .iter_mut()
                 .find(|(known, _)| same_context(known, context))
@@ -644,18 +642,10 @@ fn write_relation(
 ) {
     let declared = &document.predicates[planned.predicate as usize];
     let inline = rows.inline_width > 0;
-    if shared.is_none() && !inline {
-        let universes = universes.filter(|_| !structural(planned.predicate));
-        write_numbers_of(
-            out,
-            rows,
-            context(declared),
-            universes,
-            document.dependencies,
-        );
-        return;
+    let wrapped = shared.is_some() || inline;
+    if wrapped {
+        out.push('[');
     }
-    out.push('[');
     match shared {
         Some((list, contexts)) => {
             out.push_str(&list.to_string());
@@ -675,11 +665,7 @@ fn write_relation(
                 0 => positions[at],
                 _ => rows.row(at)[context_width + column - 1],
             };
-            out.push('"');
-            let mut runs = Runs::new(out);
-            write_tuples(rows.len, width, number, &mut runs);
-            runs.end();
-            out.push('"');
+            tuples_json(None, rows.len, width, number, out);
         }
         None => {
             let universes = universes.filter(|_| !structural(planned.predicate));
@@ -710,7 +696,9 @@ fn write_relation(
             }
         }
     }
-    out.push(']');
+    if wrapped {
+        out.push(']');
+    }
 }
 
 /// `rows` as a `Numbers` string, the positional column of their leading
@@ -724,11 +712,7 @@ fn write_numbers_of(
 ) {
     let start = out.len();
     let number = |at: usize, column: usize| rows.row(at)[column];
-    out.push('"');
-    let mut runs = Runs::new(out);
-    write_tuples(rows.len, rows.width, number, &mut runs);
-    runs.end();
-    out.push('"');
+    tuples_json(None, rows.len, rows.width, number, out);
     let (Some(universes), Some((column, universe))) = (universes, positional(sorts)) else {
         return;
     };
@@ -758,16 +742,12 @@ fn write_numbers_of(
         };
         positions.push(position as Nat);
     }
-    let mut text = String::from('"');
-    text.push(POSITIONS);
     let number = |at: usize, at_column: usize| match at_column == column {
         true => positions[at],
         false => rows.row(at)[at_column],
     };
-    let mut runs = Runs::new(&mut text);
-    write_tuples(rows.len, rows.width, number, &mut runs);
-    runs.end();
-    text.push('"');
+    let mut text = String::new();
+    tuples_json(Some(POSITIONS), rows.len, rows.width, number, &mut text);
     if text.len() < out.len() - start {
         out.truncate(start);
         out.push_str(&text);
@@ -887,10 +867,12 @@ fn nested(
 }
 
 /// Whether a column in place is shorter than the relation's distinct values and their codes, all on this relation alone.
-fn inline_shorter(values: &Values, value_type: &Type, column: &[ValueId]) -> bool {
-    let mut sorted: Vec<ValueId> = column.to_vec();
-    sorted.sort_unstable();
-    sorted.dedup();
+fn inline_shorter(
+    values: &Values,
+    value_type: &Type,
+    column: &[ValueId],
+    sorted: &[ValueId],
+) -> bool {
     let mut found: Vec<(Type, BTreeSet<ValueId>)> = Vec::new();
     let mut pending: Vec<(Type, ValueId)> = sorted
         .iter()
@@ -930,7 +912,7 @@ fn inline_shorter(values: &Values, value_type: &Type, column: &[ValueId]) -> boo
     let mut inline = String::new();
     top_column(&mut writing, value_type, column, &mut inline);
     let mut table = String::new();
-    top_column(&mut writing, value_type, &sorted, &mut table);
+    top_column(&mut writing, value_type, sorted, &mut table);
     let codes: Vec<Nat> = column
         .iter()
         .map(|value| sorted.binary_search(value).expect("a distinct value") as Nat)

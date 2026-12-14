@@ -222,11 +222,10 @@ pub fn context(predicate: &Predicate) -> &[Sort] {
     &predicate.columns[..end]
 }
 
-pub fn has_value(predicate: &Predicate) -> bool {
-    predicate
-        .columns
-        .iter()
-        .any(|sort| matches!(sort, Sort::Value(_)))
+/// The context a relation may take from a contexts list: a value column follows it.
+pub fn listed_context(predicate: &Predicate) -> Option<&[Sort]> {
+    let context = context(predicate);
+    (!context.is_empty() && context.len() < predicate.columns.len()).then_some(context)
 }
 
 pub fn same_context(x: &[Sort], y: &[Sort]) -> bool {

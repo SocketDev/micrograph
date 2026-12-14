@@ -142,7 +142,6 @@ impl<R: Rows> Reach<R> {
         found.len() - first <= most
     }
 
-    /// Clears what a walk saw.
     pub fn forget(&mut self, found: &[NodeId]) {
         for &node in found {
             self.seen[node as usize] = false;

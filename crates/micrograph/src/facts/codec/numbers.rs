@@ -77,14 +77,14 @@ pub fn write_numbers(values: &[Nat], out: &mut String) {
 }
 
 /// Numerals written as pushed, a run of one value as a repeat where shorter.
-pub struct Runs<'o> {
+struct Runs<'o> {
     out: &'o mut String,
     value: Nat,
     run: usize,
 }
 
 impl<'o> Runs<'o> {
-    pub fn new(out: &'o mut String) -> Runs<'o> {
+    fn new(out: &'o mut String) -> Runs<'o> {
         Runs {
             out,
             value: 0,
@@ -247,15 +247,18 @@ fn parse(text: &str, ticket: &mut Ticket) -> Done<Vec<Nat>> {
     Ok(out)
 }
 
-/// `len` sorted tuples of `width` numbers, tuple `at`'s column `c` being
-/// `number(at, c)`, column by column: the first column gap-coded, a later
-/// one delta-coded after a tuple of the same leading columns.
-pub fn write_tuples(
+/// `len` sorted tuples, tuple `at`'s column `c` being `number(at, c)`, as a
+/// `Numbers` string after `marker`.
+pub fn tuples_json(
+    marker: Option<char>,
     len: usize,
     width: usize,
     number: impl Fn(usize, usize) -> Nat,
-    runs: &mut Runs,
+    out: &mut String,
 ) {
+    out.push('"');
+    out.extend(marker);
+    let mut runs = Runs::new(out);
     for column in 0..width {
         for at in 0..len {
             let value = number(at, column);
@@ -268,6 +271,8 @@ pub fn write_tuples(
             });
         }
     }
+    runs.end();
+    out.push('"');
 }
 
 /// Undoes gaps and deltas in place; tuple `at`'s column `c` is then at `c * count + at`.
@@ -343,11 +348,14 @@ mod tests {
                 .collect();
             rows.sort();
             rows.dedup();
-            let mut text = String::from('"');
-            let mut runs = Runs::new(&mut text);
-            write_tuples(rows.len(), width, |at, column| rows[at][column], &mut runs);
-            runs.end();
-            text.push('"');
+            let mut text = String::new();
+            tuples_json(
+                None,
+                rows.len(),
+                width,
+                |at, column| rows[at][column],
+                &mut text,
+            );
             let json: serde_json::Value = serde_json::from_str(&text).unwrap();
             let mut read = read_numbers(&json, &mut crate::work::unmetered().ticket()).unwrap();
             assert_eq!(numbers_to_tuples(&mut read, width).unwrap(), rows.len());

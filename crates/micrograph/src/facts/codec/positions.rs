@@ -29,11 +29,11 @@ pub fn positional(columns: &[Sort]) -> Option<(usize, Universe)> {
     matches!(columns.first(), Some(Sort::Word)).then_some((0, Universe::Packages))
 }
 
+type Member = (NodeId, u32);
+
 /// A graph's universes, each found when first asked for. Terms are as
 /// `define` numbers them; `ranks` holds a dependency's rank by its number in
 /// the file where they differ, and a universe is sorted by those numbers.
-type Member = (NodeId, u32);
-
 pub struct Universes<R> {
     reach: Reach<R>,
     package: R,
