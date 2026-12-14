@@ -13,6 +13,7 @@ use crate::facts::value::Values;
 use crate::memory::Share;
 use crate::overlay::ordered::Json;
 use crate::overlay::types::{Type, TypeError, ValueType, fail, same_type, value_type};
+use crate::util::bytes::{HeapBytes, shared_bytes, table_bytes};
 use crate::util::js::compare_code_units;
 use crate::util::refine::{Rankable, rank_by_first};
 use crate::util::seeded::HashMap;
@@ -59,6 +60,7 @@ pub struct Builder {
     types: Vec<Type>,
     words: Vec<Box<str>>,
     word_at: HashMap<Box<str>, u32>,
+    word_bytes: usize,
     dependencies: u32,
     groups: u32,
     values: Values,
@@ -106,6 +108,12 @@ impl Staging {
             columns: self.columns.into_iter().map(Packer::finish).collect(),
             tail: self.tail.into(),
         }
+    }
+}
+
+impl HeapBytes for Staging {
+    fn heap_bytes(&self) -> usize {
+        self.columns.heap_bytes() + self.tail.heap_bytes()
     }
 }
 
@@ -158,6 +166,7 @@ impl Builder {
             types: Vec::new(),
             words: Vec::new(),
             word_at: HashMap::default(),
+            word_bytes: 0,
             dependencies: 0,
             groups: 0,
             values: Values::default(),
@@ -290,7 +299,28 @@ impl Builder {
         let word = self.words.len() as u32;
         self.words.push(text.into());
         self.word_at.insert(text.into(), word);
+        self.word_bytes += text.len();
         Ok(BWord(word))
+    }
+
+    /// What the builder holds on the heap but for its graphs' facts.
+    pub(crate) fn shared_heap_bytes(&self) -> usize {
+        self.predicates.heap_bytes()
+            + self.types.capacity() * size_of::<Type>()
+            + self.types.iter().map(shared_bytes).sum::<usize>()
+            + self.words.capacity() * size_of::<Box<str>>()
+            + table_bytes::<(Box<str>, u32)>(self.word_at.capacity())
+            + 2 * self.word_bytes
+            + self.values.heap_bytes()
+            + self.define.heap_bytes()
+            + self.graphs.capacity() * size_of::<Staged>()
+            + self.row.heap_bytes()
+    }
+
+    /// What graph `at`'s facts hold on the heap.
+    pub(crate) fn graph_heap_bytes(&self, at: u32) -> usize {
+        let staged = &self.graphs[at as usize];
+        staged.facts.heap_bytes() + staged.covered.heap_bytes()
     }
 
     /// Provisional; identity is settled by §5 at `finish`.

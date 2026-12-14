@@ -140,6 +140,16 @@ impl Packed {
     }
 }
 
+impl HeapBytes for Packer {
+    fn heap_bytes(&self) -> usize {
+        self.block.heap_bytes()
+            + self.bases.heap_bytes()
+            + self.widths.heap_bytes()
+            + self.starts.heap_bytes()
+            + self.bits.heap_bytes()
+    }
+}
+
 impl HeapBytes for Packed {
     fn heap_bytes(&self) -> usize {
         self.bases.len() * 4 + self.widths.len() + self.starts.len() * 4 + self.bits.len() * 8
