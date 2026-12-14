@@ -1041,8 +1041,8 @@ fn read_open_lists(
         }
         _ => false,
     };
-    // Sorted lists of the terms each other fact or rows pattern allows `var`; none where
-    // nothing else binds it.
+    // Sorted lists of the terms each other fact or rows pattern allows `var`, apart from those
+    // reading its lists; none where nothing else binds it.
     let allowed = |var: usize, at: usize, work: &mut Work| -> Done<Vec<Allowed>> {
         let mut lists = Vec::new();
         for (other, atom) in plan.atoms.iter().enumerate() {
