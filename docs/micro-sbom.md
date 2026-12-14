@@ -119,6 +119,7 @@ Predicate   ::= String    -- a spec predicate's key, or a declared predicate's n
 - **A graph in order:** §1's relations first, since other relations' universes (Positions) depend on them, in §1's order; then `contexts`; then §8's relations, by key in code-unit order.
 - **Words** are the document's word terms, distinct, in code-unit order. A word column holds indices into `words`.
 - **Strings** are the strings value columns hold (§8 Columns) that occur at least twice where written, distinct, in code-unit order. Every other value string is written in place.
+- **Text.** Its text is I-JSON (RFC 7493): UTF-8 with no lone surrogate or noncharacter in a string or member name (RFC 7493, section 2.1), no number's magnitude past binary64's range (section 2.2's SHOULD NOT, required here; precision is not checked), and no object repeating a member name (section 2.3). Its arrays and objects nest at most `GRAPH_MAX_DEPTH` (64) deep: each one level deeper than the array or object holding it, the outermost at 1. Readers refuse other text before reading any fact.
 
 ### Numbers
 
@@ -147,7 +148,7 @@ A column may hold a term's position in a universe instead of its number: its ind
 
 ## 3a. Macrograph
 
-> This section predates the fact model (§1) and is rewritten in a following change.
+> This section predates the fact model (§1).
 
 A macrograph is a view of a document for people to read: examples, test expectations, debugging. It is much larger than the micrograph, and reads back to it.
 
@@ -258,7 +259,7 @@ So composition is associative, commutative and idempotent.
 
 ## 7. Projections
 
-> This section predates the fact model (§1) and is rewritten in a following change.
+> This section predates the fact model (§1).
 
 An assembler reads the graph from its producers and owns its format's joins and calculations. `projectSBOMs` (`src/projection/sbom-projection.ts`) projects each workspace by these rules, and the package's exporters (§8) write its projection.
 
@@ -318,7 +319,7 @@ The spec declares the predicates of §1 and the built-ins below; a host declares
 
 ### Socket overlays
 
-> This section predates the fact model (§1) and is rewritten in a following change.
+> This section predates the fact model (§1).
 
 The overlays Socket's tools exchange, in their own registry (`SOCKET_OVERLAYS`, `src/socket/socket-overlays.ts`). A host registers them beside MicroSBOM's own, and documents declare them (Registry). MicroSBOM's core does not depend on them.
 
@@ -333,7 +334,7 @@ The overlays Socket's tools exchange, in their own registry (`SOCKET_OVERLAYS`, 
 
 ### CycloneDX overlays
 
-> This section predates the fact model (§1) and is rewritten in a following change.
+> This section predates the fact model (§1).
 
 What a CycloneDX JSON BOM states beyond the core, in a registry of its own (`CYCLONEDX_OVERLAYS`, `src/cyclonedx/cyclonedx-overlays.ts`). `addCycloneDX` reads a BOM of CycloneDX 1.5, 1.6 or 1.7 as one producer; `writeCycloneDX` writes that producer back; `exportCycloneDX` writes any producer. MicroSBOM's core does not depend on them.
 
@@ -385,7 +386,7 @@ What a CycloneDX JSON BOM states beyond the core, in a registry of its own (`CYC
 
 ### SPDX overlays
 
-> This section predates the fact model (§1) and is rewritten in a following change.
+> This section predates the fact model (§1).
 
 What an SPDX 2.3 JSON document states beyond the core (`SPDX_OVERLAYS`, `src/spdx/spdx-overlays.ts`). `addSPDX` reads one as a producer; `writeSPDX` writes it back; `exportSPDX` writes any producer.
 
@@ -468,5 +469,5 @@ graph  tool(maven)  source(pom.xml)  generatedBy({name: example-tool, version: 1
        declaredAt(0, org.example:a, 4, {file: a/pom.xml, start: 812, end: 961})
 ```
 
-- Dependencies and groups are numbered apart: group 0 is `b`'s `main`, which replaces guava 4 with guava 3, on failureaccess 1.0.1, for jimfs and module `a` alike.
+- Dependencies and groups are numbered apart: group 0 is `b`'s `main`, which replaces guava 4 with guava 3, on failureaccess 1.0.1, for jimfs and module `a` alike: Maven's dependency management "takes precedence over dependency mediation for transitive dependencies", and test scope "is not transitive", so what only `a`'s `test` group used is not brought in ([Introduction to the Dependency Mechanism](https://maven.apache.org/guides/introduction/introduction-to-dependency-mechanism.html)).
 - `a/pom.xml` occurs twice where written, so it is in `strings`, and `definedAt`'s `file` column names it by index.
