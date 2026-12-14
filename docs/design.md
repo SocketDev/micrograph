@@ -8,6 +8,10 @@ Every spec, format and engine change keeps these. A change to what a document st
 - Each subgraph is kept as stated, never blended: no rule reads one subgraph through another.
 - Ecosystem rules are applied by the producer, which states their result, or by an assembler; never by a reading rule.
 
+## Facts
+
+- Facts stand alone: a fact relates terms and has no identity, order or position.
+
 ## Core and overlays
 
 - The core graph is the resolved graph: identity and structure only.
