@@ -331,6 +331,7 @@ fn tails_operation(
         if !tail.is_empty() {
             held.room(&mut data, prefix)?;
             data.extend_from_slice(row);
+            held.room(&mut tails, 1)?;
             tails.push(tail);
         }
         if order != Ordering::Greater {

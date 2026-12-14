@@ -345,6 +345,16 @@ fn refuses_what_does_not_compile() {
     assert!(nowhere != SPEC && FactSpec::compile(&nowhere).is_err());
     let after = SPEC.replacen(location, &format!("{location}, \"word\""), 1);
     assert!(after != SPEC && FactSpec::compile(&after).is_err());
+    let looped = SPEC
+        .replacen(
+            "\"location\": {",
+            "\"loop\": { \"ref\": \"loop\" }, \"location\": {",
+            1,
+        )
+        .replacen(location, "{ \"ref\": \"loop\" }", 1);
+    assert!(looped != SPEC && FactSpec::compile(&looped).is_err());
+    let second = SPEC.replacen(location, &format!("{location}, {location}"), 1);
+    assert!(second != SPEC && FactSpec::compile(&second).is_err());
     let retyped = SPEC.replacen(location, "{ \"type\": \"string\" }", 1);
     let spec = Arc::new(FactSpec::compile(&retyped).expect("a spec"));
     assert!(matches!(

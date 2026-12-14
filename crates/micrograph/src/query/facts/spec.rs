@@ -212,8 +212,8 @@ impl FactSpec {
         }
         let mut columns = Vec::new();
         for column in &written.columns {
-            if matches!(columns.last(), Some(Column::Value(_))) && !column.is_object() {
-                return refused(format!("Predicate {name} has a term column after a value"));
+            if matches!(columns.last(), Some(Column::Value(_))) {
+                return refused(format!("Predicate {name} has a column after its value"));
             }
             let names: Vec<&str> = match column {
                 Value::String(one) => vec![one],
@@ -229,7 +229,8 @@ impl FactSpec {
                     let typed = Json::deserialize(column)
                         .map_err(|problem| problem.to_string())
                         .and_then(|value| {
-                            let named = |name: &str, place: &str| named_type(types, name, place);
+                            let named =
+                                |name: &str, place: &str| named_type(types, name, place, &[]);
                             value_type(&value, &named, &name, true)
                                 .map_err(|TypeError(problem)| problem)
                         });
@@ -447,11 +448,21 @@ impl FactSpec {
     }
 }
 
-fn named_type(types: &Json, name: &str, place: &str) -> Result<Type, TypeError> {
+fn named_type(
+    types: &Json,
+    name: &str,
+    place: &str,
+    resolving: &[&str],
+) -> Result<Type, TypeError> {
+    if resolving.contains(&name) {
+        return fail(place, &format!("names type {name} within itself"));
+    }
     let Some(found) = types.get(name) else {
         return fail(place, &format!("names no type {name}"));
     };
-    let named = |name: &str, place: &str| named_type(types, name, place);
+    let mut deeper = resolving.to_vec();
+    deeper.push(name);
+    let named = |inner: &str, at: &str| named_type(types, inner, at, &deeper);
     Ok(Arc::new(ValueType::Named {
         name: name.to_string(),
         shared: false,

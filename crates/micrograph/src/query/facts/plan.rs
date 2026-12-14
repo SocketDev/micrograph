@@ -482,8 +482,7 @@ struct Compiler<'a> {
     count: f64,
     slots: usize,
     scopes: Vec<(String, Scoped)>,
-    // Of the match being compiled, each value type a variable is bound at besides its own.
-    also: Vec<(usize, Type)>,
+    other_value_types: Vec<(usize, Type)>,
 }
 
 fn sort_error<T>(message: String) -> Done<T> {
@@ -508,7 +507,7 @@ pub fn compile(engine: u64, catalog: &Catalog, query: &Query, limits: Limits) ->
         count: 0.0,
         slots: 0,
         scopes: Vec::new(),
-        also: Vec::new(),
+        other_value_types: Vec::new(),
     };
     let plan = compiler.any(query, 1)?;
     if let Plan::Paths(_) = plan {
@@ -1146,9 +1145,9 @@ impl Compiler<'_> {
         given: Option<(&RowsPlan, usize)>,
         depth: usize,
     ) -> Done<MatchPlan> {
-        let outer = std::mem::take(&mut self.also);
+        let outer = std::mem::take(&mut self.other_value_types);
         let plan = self.match_plan(patterns, tests, select, given, depth);
-        self.also = outer;
+        self.other_value_types = outer;
         plan
     }
 
@@ -1190,7 +1189,7 @@ impl Compiler<'_> {
             match &plan.vars[at].sort {
                 VSort::Value(type_) => {
                     check(&test.test, type_, &test.var)?;
-                    for (_, type_) in self.also.iter().filter(|(var, _)| *var == at) {
+                    for (_, type_) in self.other_value_types.iter().filter(|(var, _)| *var == at) {
                         check(&test.test, type_, &test.var)?;
                     }
                 }
@@ -1235,7 +1234,7 @@ impl Compiler<'_> {
                             (&plan.vars[at].sort, sort)
                             && !same_type(held, more)
                         {
-                            self.also.push((at, more.clone()));
+                            self.other_value_types.push((at, more.clone()));
                         }
                         plan.vars[at].sort = met;
                         Ok(Some(at))

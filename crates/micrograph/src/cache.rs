@@ -364,7 +364,6 @@ impl Ledger {
     }
 }
 
-/// Locks `held`, taking it over from a holder that panicked.
 /// Settles one cache at a time: a thread that finds another settling leaves it to settle
 /// once more, so neither waits.
 #[derive(Default)]
@@ -397,6 +396,7 @@ impl Settler {
     }
 }
 
+/// Locks `held`, taking it over from a holder that panicked.
 pub(crate) fn locked<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
     held.lock().unwrap_or_else(PoisonError::into_inner)
 }

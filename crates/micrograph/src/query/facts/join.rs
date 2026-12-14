@@ -56,8 +56,7 @@ enum Driver {
         to: usize,
     },
     Set(HybridSet),
-    // The words of the variable's check at this position.
-    Words(usize),
+    WordsOfCheck(usize),
     Every(u32, u32),
 }
 
@@ -79,8 +78,7 @@ struct Join<'a, 'r> {
     sets: FxHashMap<(usize, u32), HybridSet>,
     visited: Vec<u64>,
     kept: Ticket,
-    // The length of `out` when last deduped.
-    deduped: usize,
+    deduped_len: usize,
 }
 
 /// Rows of the variables `plan` selects, for every binding of its variables that its
@@ -174,7 +172,7 @@ pub fn matched(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Rows> {
         sets: FxHashMap::default(),
         visited: Vec::new(),
         kept: work.ticket(),
-        deduped: 0,
+        deduped_len: 0,
         order,
     };
     join.ranges = join
@@ -802,9 +800,9 @@ impl Join<'_, '_> {
                             .extend(join.plan.select.iter().map(|&var| bound[var]));
                         // Rows repeat where a variable bound before is not selected: dedupe as
                         // they double, so they stay near the answer's size.
-                        if join.out.len() >= 2 * join.deduped.max(DEDUPE_FROM) {
+                        if join.out.len() >= 2 * join.deduped_len.max(DEDUPE_FROM) {
                             sort_rows(width, &mut join.out, held, work)?;
-                            join.deduped = join.out.len();
+                            join.deduped_len = join.out.len();
                         }
                         kept = true;
                     }
@@ -853,7 +851,7 @@ impl Join<'_, '_> {
                     }
                 }
             }
-            Driver::Words(check) => {
+            Driver::WordsOfCheck(check) => {
                 let mut at = 0;
                 while let Check::Words(words) = &self.checks[var][check]
                     && let Some(&term) = words.get(at)
@@ -902,7 +900,7 @@ impl Join<'_, '_> {
         }
         for (at, check) in self.checks[var].iter().enumerate() {
             if let Check::Words(words) = check {
-                offer(words.len(), Driver::Words(at), &mut best);
+                offer(words.len(), Driver::WordsOfCheck(at), &mut best);
             }
         }
         match best {
