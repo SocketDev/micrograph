@@ -190,10 +190,6 @@ pub fn sort_tails(
     Ok((data, tails))
 }
 
-fn compare(x: &[u32], y: &[u32]) -> Ordering {
-    x.cmp(y)
-}
-
 /// ∪, ∩ or − of two sets of rows of one shape.
 pub fn set_operation(
     operation: SetOperation,
@@ -237,7 +233,7 @@ pub fn set_operation(
             (None, None) => break,
             (Some(_), None) => (true, false),
             (None, Some(_)) => (false, true),
-            (Some(a), Some(b)) => match compare(a, b) {
+            (Some(a), Some(b)) => match a.cmp(b) {
                 Ordering::Less => (true, false),
                 Ordering::Greater => (false, true),
                 Ordering::Equal => (true, true),
@@ -282,8 +278,10 @@ fn tails_operation(
     work: &mut Work,
 ) -> Done<Rows> {
     let prefix = left.width - 1;
-    let key =
-        |rows: &Rows, at: usize| -> Vec<u32> { rows.data[at * prefix..(at + 1) * prefix].to_vec() };
+    fn key(rows: &Rows, at: usize) -> &[u32] {
+        let prefix = rows.width - 1;
+        &rows.data[at * prefix..(at + 1) * prefix]
+    }
     let (mut i, mut j) = (0, 0);
     let mut data = Vec::new();
     let mut tails = Vec::new();
@@ -294,7 +292,7 @@ fn tails_operation(
         let order = match (i < x.len(), j < y.len()) {
             (true, false) => Ordering::Less,
             (false, true) => Ordering::Greater,
-            _ => key(left, i).cmp(&key(right, j)),
+            _ => key(left, i).cmp(key(right, j)),
         };
         let (row, a, b) = match order {
             Ordering::Less => (key(left, i), &x[i], &empty),
@@ -308,7 +306,7 @@ fn tails_operation(
         };
         if !tail.is_empty() {
             held.room(&mut data, prefix)?;
-            data.extend_from_slice(&row);
+            data.extend_from_slice(row);
             held.add(tail.heap_bytes())?;
             tails.push(tail);
         }

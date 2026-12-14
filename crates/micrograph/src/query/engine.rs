@@ -1205,6 +1205,18 @@ impl Caveat {
     }
 }
 
+/// An argument's values: its literal, or the param's.
+pub(crate) fn arg_values(params: &Params, arg: &Arg) -> Done<Vec<String>> {
+    match arg {
+        Arg::Literal { value } => Ok(vec![value.clone()]),
+        Arg::Param { name } => match params.get(name) {
+            None => query_error(Rule::Param, format!("No value for ${name}")),
+            Some(ParamValue::One(value)) => Ok(vec![value.clone()]),
+            Some(ParamValue::Many(values)) => Ok(values.clone()),
+        },
+    }
+}
+
 impl Evaluation<'_> {
     fn evaluate(&mut self, node: &Node, plan: &Plan, limits: &Limits) -> Done<Value> {
         for name in &plan.params {
@@ -1253,14 +1265,7 @@ impl Evaluation<'_> {
 
 impl Scope<'_> {
     fn values(&self, arg: &Arg) -> Done<Vec<String>> {
-        match arg {
-            Arg::Literal { value } => Ok(vec![value.clone()]),
-            Arg::Param { name } => match self.params.get(name) {
-                None => query_error(Rule::Param, format!("No value for ${name}")),
-                Some(ParamValue::One(value)) => Ok(vec![value.clone()]),
-                Some(ParamValue::Many(values)) => Ok(values.clone()),
-            },
-        }
+        arg_values(self.params, arg)
     }
 
     fn kind_index(engine: &Engine, kind: &str) -> Done<i32> {

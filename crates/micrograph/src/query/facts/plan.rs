@@ -89,6 +89,16 @@ pub struct Known {
     pub define: bool,
 }
 
+impl Known {
+    /// How many columns hold terms, before a value column.
+    pub fn terms(&self) -> usize {
+        self.columns
+            .iter()
+            .take_while(|sort| !matches!(sort, VSort::Value(_)))
+            .count()
+    }
+}
+
 pub struct KnownWalk {
     pub name: String,
     pub from: VSort,
@@ -469,6 +479,7 @@ pub struct Compiled {
     pub plan: Plan,
     pub params: Vec<String>,
     pub slots: usize,
+    pub max_param_values: f64,
 }
 
 #[derive(Clone)]
@@ -514,6 +525,7 @@ pub fn compile(catalog: &Catalog, query: &Query, limits: Limits) -> Done<Compile
         plan,
         params: compiler.params,
         slots: compiler.slots,
+        max_param_values: limits.max_param_values,
     })
 }
 
@@ -704,11 +716,7 @@ impl Compiler<'_> {
                 let packages = self.words(packages, "introducedBy", next)?;
                 let sources = &catalog.spec.predicates[domain.sources];
                 let known = self.known(&sources.name);
-                let terms = known
-                    .columns
-                    .iter()
-                    .take_while(|sort| !matches!(sort, VSort::Value(_)))
-                    .count();
+                let terms = known.terms();
                 let mut sorts = known.columns[..terms].to_vec();
                 let mut names: Vec<String> = sources.roles[..terms]
                     .iter()
@@ -901,15 +909,8 @@ impl Compiler<'_> {
         }
         let predicate = &self.catalog.spec.predicates[domain.sources];
         let known = self.known(&predicate.name);
-        let terms = known
-            .columns
-            .iter()
-            .take_while(|sort| !matches!(sort, VSort::Value(_)))
-            .count();
-        let at = self
-            .catalog
-            .predicate(&predicate.name)
-            .expect("a spec predicate");
+        let terms = known.terms();
+        let at = domain.sources;
         let names: Vec<String> = known.roles[..terms]
             .iter()
             .map(|role| format!("?{role}"))
@@ -1153,14 +1154,12 @@ impl Compiler<'_> {
             tests: Vec::new(),
             select: Vec::new(),
         };
-        let mut used: Vec<bool> = Vec::new();
         if let Some((rows, slot)) = given {
             for (name, sort) in rows.names.iter().zip(&rows.sorts) {
                 plan.vars.push(Var {
                     name: name.clone(),
                     sort: sort.clone(),
                 });
-                used.push(true);
             }
             plan.atoms.push(Atom::Rows {
                 rows: Box::new(input_ref(rows, slot)),
@@ -1169,16 +1168,13 @@ impl Compiler<'_> {
         }
         for pattern in patterns {
             self.enter(depth)?;
-            self.pattern(pattern, &mut plan, &mut used, depth + 1)?;
+            self.pattern(pattern, &mut plan, depth + 1)?;
         }
         for test in tests {
             self.enter(depth)?;
             let Some(at) = plan.vars.iter().position(|var| var.name == test.var) else {
                 return sort_error(format!("No pattern binds {}", test.var));
             };
-            if !used[at] {
-                return sort_error(format!("No pattern binds {}", test.var));
-            }
             match &plan.vars[at].sort {
                 VSort::Value(type_) => check(&test.test, type_, &test.var)?,
                 VSort::Word => check(&test.test, &ValueType::String, &test.var)?,
@@ -1198,20 +1194,14 @@ impl Compiler<'_> {
         }
         for name in select {
             match plan.vars.iter().position(|var| &var.name == name) {
-                Some(at) if used[at] => plan.select.push(at),
+                Some(at) => plan.select.push(at),
                 _ => return sort_error(format!("No pattern binds {name}")),
             }
         }
         Ok(plan)
     }
 
-    fn var(
-        &mut self,
-        slot: &Slot,
-        sort: &VSort,
-        plan: &mut MatchPlan,
-        used: &mut Vec<bool>,
-    ) -> Done<Option<usize>> {
+    fn var(&mut self, slot: &Slot, sort: &VSort, plan: &mut MatchPlan) -> Done<Option<usize>> {
         match slot {
             Slot::Name(name) if name == "_" => Ok(None),
             Slot::Name(name) if name.starts_with('?') => {
@@ -1225,7 +1215,6 @@ impl Compiler<'_> {
                             ));
                         };
                         plan.vars[at].sort = met;
-                        used[at] = true;
                         Ok(Some(at))
                     }
                     None => {
@@ -1233,7 +1222,6 @@ impl Compiler<'_> {
                             name: name.clone(),
                             sort: sort.clone(),
                         });
-                        used.push(true);
                         Ok(Some(plan.vars.len() - 1))
                     }
                 }
@@ -1248,7 +1236,6 @@ impl Compiler<'_> {
                     name: String::new(),
                     sort: VSort::Word,
                 });
-                used.push(true);
                 let at = plan.vars.len() - 1;
                 plan.tests.push((at, TestPlan::Words(word.word.clone())));
                 Ok(Some(at))
@@ -1257,33 +1244,20 @@ impl Compiler<'_> {
     }
 
     // `_` where a walk, closure or rows pattern needs a term: one no other slot names.
-    fn named_var(
-        &mut self,
-        slot: &Slot,
-        sort: &VSort,
-        plan: &mut MatchPlan,
-        used: &mut Vec<bool>,
-    ) -> Done<usize> {
-        match self.var(slot, sort, plan, used)? {
+    fn named_var(&mut self, slot: &Slot, sort: &VSort, plan: &mut MatchPlan) -> Done<usize> {
+        match self.var(slot, sort, plan)? {
             Some(at) => Ok(at),
             None => {
                 plan.vars.push(Var {
                     name: String::new(),
                     sort: sort.clone(),
                 });
-                used.push(true);
                 Ok(plan.vars.len() - 1)
             }
         }
     }
 
-    fn pattern(
-        &mut self,
-        pattern: &Pattern,
-        plan: &mut MatchPlan,
-        used: &mut Vec<bool>,
-        depth: usize,
-    ) -> Done<()> {
+    fn pattern(&mut self, pattern: &Pattern, plan: &mut MatchPlan, depth: usize) -> Done<()> {
         let catalog = self.catalog;
         match pattern {
             Pattern::Fact(fact) => {
@@ -1304,10 +1278,10 @@ impl Compiler<'_> {
                 }
                 let mut slots = Vec::new();
                 for (slot, sort) in fact.terms.iter().zip(&known.columns) {
-                    slots.push(self.var(slot, sort, plan, used)?);
+                    slots.push(self.var(slot, sort, plan)?);
                 }
                 let graph = match &fact.graph {
-                    Some(name) => self.var(&Slot::Name(name.clone()), &VSort::Graph, plan, used)?,
+                    Some(name) => self.var(&Slot::Name(name.clone()), &VSort::Graph, plan)?,
                     None => None,
                 };
                 plan.atoms.push(Atom::Fact {
@@ -1321,8 +1295,8 @@ impl Compiler<'_> {
                     return query_error(Rule::Spec, format!("No walk {}", walk.walk));
                 };
                 let from = catalog.walks[at].from.clone();
-                let source = self.named_var(&walk.source, &from, plan, used)?;
-                let node = self.named_var(&walk.node, &VSort::Dependency, plan, used)?;
+                let source = self.named_var(&walk.source, &from, plan)?;
+                let node = self.named_var(&walk.node, &VSort::Dependency, plan)?;
                 plan.atoms.push(Atom::Walk {
                     walk: at,
                     source,
@@ -1348,8 +1322,8 @@ impl Compiler<'_> {
                         ));
                     }
                 };
-                let from = self.named_var(&closure.from, &sort, plan, used)?;
-                let to = self.named_var(&closure.to, &sort, plan, used)?;
+                let from = self.named_var(&closure.from, &sort, plan)?;
+                let to = self.named_var(&closure.to, &sort, plan)?;
                 let depth = closure
                     .depth
                     .map(|reach| positive(reach, "depth", "closure"))
@@ -1373,7 +1347,7 @@ impl Compiler<'_> {
                 }
                 let mut slots = Vec::new();
                 for (slot, sort) in rows.terms.iter().zip(&plan_rows.sorts) {
-                    slots.push(self.var(slot, sort, plan, used)?);
+                    slots.push(self.var(slot, sort, plan)?);
                 }
                 plan.atoms.push(Atom::Rows {
                     rows: Box::new(plan_rows),

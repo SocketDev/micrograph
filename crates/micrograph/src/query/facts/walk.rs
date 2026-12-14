@@ -9,7 +9,7 @@ use crate::util::lists::{has_bit, set_bit};
 use crate::work::{Done, Ticket, Work};
 
 const NODE: i32 = 0;
-const FROM: i32 = 1;
+pub const FROM: i32 = 1;
 const OWNER: i32 = 2;
 
 /// Per key, where its targets start in `to`, then where the last key's end.
@@ -271,6 +271,26 @@ impl WalkLists {
 
     pub fn unresolved(&self, at: i32) -> bool {
         usize::try_from(at).is_ok_and(|at| has_bit(&self.flagged, at))
+    }
+
+    /// The flagged nodes, then the flagged sources, each ascending.
+    pub fn flagged(&self, held: &mut Ticket, work: &mut Work) -> Done<(Vec<i32>, Vec<i32>)> {
+        let mut found = (Vec::new(), Vec::new());
+        work.steps(self.flagged.len())?;
+        for (word, &bits) in self.flagged.iter().enumerate() {
+            let mut bits = bits;
+            while bits != 0 {
+                let at = (word * 64) as i32 + bits.trailing_zeros() as i32;
+                bits &= bits - 1;
+                let list = match at < self.nodes as i32 {
+                    true => &mut found.0,
+                    false => &mut found.1,
+                };
+                held.room(list, 1)?;
+                list.push(at);
+            }
+        }
+        Ok(found)
     }
 
     pub fn incomplete(&self, at: i32) -> bool {

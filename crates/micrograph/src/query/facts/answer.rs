@@ -4,7 +4,7 @@ use crate::facts::{Value, ValueId, Values};
 use crate::query::facts::eval::{Run, Slot};
 use crate::query::facts::join::matched;
 use crate::query::facts::paths;
-use crate::query::facts::plan::{AnswerPlan, MatchPlan, Plan, RowsPlan, VSort};
+use crate::query::facts::plan::{MatchPlan, Plan, RowsPlan, VSort};
 use crate::query::facts::rows::Rows;
 use crate::query::facts::space::json_of;
 use crate::work::{Done, Work};
@@ -23,7 +23,7 @@ pub fn answer(run: &Run, plan: &Plan, work: &mut Work) -> Done<Answer> {
             rows_json(run, &plan.sorts, &rows, work)?
         }
         Plan::Paths(_) => json!({"paths": true}),
-        Plan::Answer(plan) => answer_plan(run, plan, work)?,
+        Plan::Answer(plan) => paths::answer(run, plan, work)?,
     };
     let (unresolved, incomplete) = run.caveat();
     Ok(Answer {
@@ -31,16 +31,6 @@ pub fn answer(run: &Run, plan: &Plan, work: &mut Work) -> Done<Answer> {
         unresolved,
         incomplete,
     })
-}
-
-pub fn answer_plan(run: &Run, plan: &AnswerPlan, work: &mut Work) -> Done<Json> {
-    match plan {
-        AnswerPlan::Let { slot, value, body } => {
-            run.bind(*slot, value, work)?;
-            answer_plan(run, body, work)
-        }
-        other => paths::answer(run, other, work),
-    }
 }
 
 /// One term: a word's index, a node's number, a workspace's graph and number, or a value.

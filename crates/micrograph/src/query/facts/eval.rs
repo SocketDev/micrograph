@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashSet;
 
-use crate::query::engine::{ParamValue, Params};
+use crate::query::engine::{Params, arg_values};
 use crate::query::facts::engine::FactEngine;
 use crate::query::facts::join::matched;
 use crate::query::facts::paths;
@@ -81,14 +81,7 @@ impl<'e> Run<'e> {
     }
 
     pub fn values(&self, arg: &Arg) -> Done<Vec<String>> {
-        match arg {
-            Arg::Literal { value } => Ok(vec![value.clone()]),
-            Arg::Param { name } => match self.params.get(name) {
-                None => query_error(Rule::Param, format!("No value for ${name}")),
-                Some(ParamValue::One(value)) => Ok(vec![value.clone()]),
-                Some(ParamValue::Many(values)) => Ok(values.clone()),
-            },
-        }
+        arg_values(self.params, arg)
     }
 
     pub fn keep(&self, slot: usize, value: Slot) {

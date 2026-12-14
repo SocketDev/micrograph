@@ -5,7 +5,7 @@ use rustc_hash::FxHashSet;
 use crate::cache::{Cache, Ledger, Victims, locked};
 use crate::facts::Document;
 use crate::memory::Memory;
-use crate::query::engine::Params;
+use crate::query::engine::{ParamValue, Params};
 use crate::query::facts::answer::{self, Answer};
 use crate::query::facts::ast::Query;
 use crate::query::facts::eval::Run;
@@ -82,7 +82,6 @@ impl FactEngine {
             let run = Run::new(&engine, &params, compiled.slots);
             let marked = run.rows(rows, &mut work)?.column(0, &mut work)?;
             engine.marks = marked;
-            engine.indexes = Cache::default();
             engine.walks = Cache::default();
             engine.models = Cache::default();
             engine.reverses = engine
@@ -111,8 +110,20 @@ impl FactEngine {
     /// Runs a compiled query to its answer, as JSON.
     pub fn run(&self, compiled: &Compiled, params: &Params, work: &mut Work) -> Done<Answer> {
         for name in &compiled.params {
-            if !params.contains_key(name) {
-                return query_error(Rule::Param, format!("No value for ${name}"));
+            match params.get(name) {
+                None => return query_error(Rule::Param, format!("No value for ${name}")),
+                Some(ParamValue::Many(values))
+                    if values.len() as f64 > compiled.max_param_values =>
+                {
+                    return query_error(
+                        Rule::Limit,
+                        format!(
+                            "${name} has more than {} values",
+                            crate::util::js::number(compiled.max_param_values)
+                        ),
+                    );
+                }
+                Some(_) => {}
             }
         }
         let run = Run::new(self, params, compiled.slots);

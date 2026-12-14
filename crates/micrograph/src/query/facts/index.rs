@@ -1,4 +1,6 @@
-use crate::facts::{Column, Document, Relation};
+use std::ops::Range;
+
+use crate::facts::{Document, Relation};
 use crate::query::facts::plan::{Known, VSort};
 use crate::query::facts::rows::sort_rows;
 use crate::query::facts::space::Space;
@@ -61,6 +63,16 @@ impl Table<'_> {
             }
         }
         low
+    }
+
+    /// The rows of `from..to` whose `column` is `value`; the rows agree in the columns before.
+    pub fn range(&self, from: usize, to: usize, column: usize, value: u32) -> Range<usize> {
+        let low = self.seek(from, to, column, value);
+        let high = match value.checked_add(1) {
+            Some(next) => self.seek(low, to, column, next),
+            None => to,
+        };
+        low..high
     }
 }
 

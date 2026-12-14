@@ -508,8 +508,8 @@ impl Model {
         let mut found = (Vec::new(), Vec::new());
         let walk = self.walk_of();
         let any = match &self.data {
-            Data::Records { flagged, .. } => flagged.clone().map(|flags| flags.contains(&true)),
-            Data::Facts(_) => [true, true],
+            Data::Records { flagged, .. } => flagged.each_ref().map(|flags| flags.contains(&true)),
+            Data::Facts(walk) => return walk.lists().flagged(held, work),
         };
         let spans = [
             (walk.node, &self.nodes, &mut found.0),

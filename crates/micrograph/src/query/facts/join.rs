@@ -121,7 +121,6 @@ pub fn matched(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Rows> {
     for (at, atom) in plan.atoms.iter().enumerate() {
         specs.push(access_spec(
             run,
-            plan,
             atom,
             at,
             &level_of,
@@ -180,8 +179,7 @@ pub fn matched(run: &Run, plan: &MatchPlan, work: &mut Work) -> Done<Rows> {
         join.level(0, &mut held, work)?;
     }
     let width = plan.select.len();
-    let Join { out, tails, .. } = join;
-    let mut out = out;
+    let Join { mut out, tails, .. } = join;
     if tail {
         let (data, tails) = sort_tails(width, out, tails, work)?;
         return Ok(Rows {
@@ -312,7 +310,6 @@ impl Access<'_> {
 #[allow(clippy::too_many_arguments)]
 fn access_spec(
     run: &Run,
-    plan: &MatchPlan,
     atom: &Atom,
     at: usize,
     level_of: &[usize],
@@ -408,7 +405,6 @@ fn access_spec(
                 }
             };
             indexes.push(engine.index(*predicate, &[1, 0], &[], work)?);
-            let _ = plan;
             Spec::Closure {
                 forward,
                 back: indexes.len() - 1,
@@ -678,10 +674,6 @@ impl Join<'_, '_> {
                 self.sets.insert((atom, term), set.clone());
                 Some(set)
             }
-            Access::Walk { lists, source, .. } if *source == var => {
-                let _ = lists;
-                None
-            }
             Access::Closure {
                 table,
                 back,
@@ -692,16 +684,11 @@ impl Join<'_, '_> {
                 below,
                 first,
             } => {
-                let (start, table, other) = match (var == *to, var == *from) {
-                    (true, _) if self.level_of[*from] < self.level_of[*to] => {
-                        (bound[*from], table, *from)
-                    }
-                    (_, true) if self.level_of[*to] < self.level_of[*from] => {
-                        (bound[*to], back, *to)
-                    }
+                let (start, table) = match (var == *to, var == *from) {
+                    (true, _) if self.level_of[*from] < self.level_of[*to] => (bound[*from], table),
+                    (_, true) if self.level_of[*to] < self.level_of[*from] => (bound[*to], back),
                     _ => return Ok(None),
                 };
-                let _ = other;
                 if let Some(set) = self.sets.get(&(atom, start)) {
                     return Ok(Some(set.clone()));
                 }
@@ -778,9 +765,8 @@ impl Join<'_, '_> {
                 let Access::Table { table, .. } = &join.accesses[atom] else {
                     unreachable!("a table");
                 };
-                let low = table.seek(from, to, column, term);
-                let high = table.seek(low, to, column, term.saturating_add(1));
-                let high = if term == u32::MAX { to } else { high };
+                let rows = table.range(from, to, column, term);
+                let (low, high) = (rows.start, rows.end);
                 if low == high {
                     empty = true;
                     break;
@@ -940,8 +926,8 @@ fn closure(
         steps += 1;
         let mut next = Vec::new();
         for &node in &frontier {
-            let low = table.seek(0, table.len(), 0, node);
-            let high = table.seek(low, table.len(), 0, node.saturating_add(1));
+            let rows = table.range(0, table.len(), 0, node);
+            let (low, high) = (rows.start, rows.end);
             work.steps(high - low + 1)?;
             for row in low..high {
                 let child = table.get(row, 1);

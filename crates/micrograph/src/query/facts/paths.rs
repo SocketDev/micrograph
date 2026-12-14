@@ -4,13 +4,14 @@ use rustc_hash::FxHashMap;
 use serde_json::{Value as Json, json};
 
 use crate::query::counts::Count;
-use crate::query::facts::answer::{answer_plan, count_by, row_json, term_json};
+use crate::query::facts::answer::{count_by, row_json, term_json};
 use crate::query::facts::eval::{PathsValue, Run, Slot};
 use crate::query::facts::index::Table;
 use crate::query::facts::join::matched;
 use crate::query::facts::plan::{AnswerPlan, Attached, RowsPlan, Selector, VSort};
 use crate::query::facts::rows::{Rows, sort_rows};
-use crate::query::facts::walk::WalkLists;
+use crate::query::facts::spec::SpecDomain;
+use crate::query::facts::walk::{FROM, WalkLists};
 use crate::query::model::Model;
 use crate::query::relation::{
     Bounds, Chain, GraphItem, GraphItems, Reading, Relation, ShortestItems, WhyItems,
@@ -20,7 +21,15 @@ use crate::util::hybrid::HybridSet;
 use crate::util::lists::Lists;
 use crate::work::{Done, Ticket, Work};
 
-const FROM: i32 = 1;
+/// The domain a domain operator was compiled against.
+fn domain<'e>(run: &Run<'e>) -> &'e SpecDomain {
+    run.engine
+        .catalog
+        .spec
+        .domain
+        .as_ref()
+        .expect("compiled with a domain")
+}
 
 /// A walk read from the sources of some rows: each source, or each partition of them, an
 /// answer's source.
@@ -219,29 +228,19 @@ fn listers(
     work: &mut Work,
 ) -> Done<(Arc<Listers>, Vec<i32>, Vec<i32>)> {
     let engine = run.engine;
-    let domain = engine
-        .catalog
-        .spec
-        .domain
-        .as_ref()
-        .expect("compiled with a domain");
-    let package = engine
-        .catalog
-        .predicate(&engine.catalog.spec.predicates[domain.package].name)
-        .expect("a spec predicate");
-    let index = engine.index(package, &[1, 0], &[], work)?;
+    let domain = domain(run);
+    let index = engine.index(domain.package, &[1, 0], &[], work)?;
     let table = Table::Rows(&index.data, index.width);
     let mut listers: Listers = FxHashMap::default();
     let mut named = Vec::new();
     let mut targets = Vec::new();
     for word in packages.column(0, work)? {
-        let low = table.seek(0, table.len(), 0, word);
-        let high = table.seek(low, table.len(), 0, word.saturating_add(1));
-        work.steps(high - low + 1)?;
-        if low == high {
+        let rows = table.range(0, table.len(), 0, word);
+        work.steps(rows.len() + 1)?;
+        if rows.is_empty() {
             continue;
         }
-        let deps: Vec<i32> = (low..high).map(|row| table.get(row, 1) as i32).collect();
+        let deps: Vec<i32> = rows.map(|row| table.get(row, 1) as i32).collect();
         targets.extend_from_slice(&deps);
         listers.insert(word as i32, deps);
         named.push(word as i32);
@@ -254,16 +253,8 @@ fn listers(
 /// The package words a dependency names.
 fn named_by(run: &Run, node: i32, work: &mut Work) -> Done<Vec<i32>> {
     let engine = run.engine;
-    let domain = engine
-        .catalog
-        .spec
-        .domain
-        .as_ref()
-        .expect("compiled with a domain");
-    let known = &engine.catalog.predicates[engine
-        .catalog
-        .predicate(&engine.catalog.spec.predicates[domain.package].name)
-        .expect("a spec predicate")];
+    let domain = domain(run);
+    let known = &engine.catalog.predicates[domain.package];
     let Some(id) = known.id else {
         return Ok(Vec::new());
     };
@@ -330,12 +321,7 @@ pub fn reach(
     work: &mut Work,
 ) -> Done<Rows> {
     let engine = run.engine;
-    let domain = engine
-        .catalog
-        .spec
-        .domain
-        .as_ref()
-        .expect("compiled with a domain");
+    let domain = domain(run);
     let (_, _, targets) = listers(run, packages, work)?;
     let through = through(run, within, work)?;
     let mut found: Vec<i32> = Vec::new();
@@ -407,12 +393,7 @@ fn introductions(
     work: &mut Work,
 ) -> Done<(Walked, Relation, Arc<Listers>, Vec<i32>)> {
     let engine = run.engine;
-    let domain = engine
-        .catalog
-        .spec
-        .domain
-        .as_ref()
-        .expect("compiled with a domain");
+    let domain = domain(run);
     let (listers, named, targets) = listers(run, packages, work)?;
     let lists = engine.walk_lists(domain.walk, work)?;
     let every = every_source(&lists, work)?;
@@ -425,22 +406,10 @@ fn introductions(
 /// The source rows of each read source, with the root node appended.
 fn uses(run: &Run, walked: &Walked, rooted: &[(i32, i32)], work: &mut Work) -> Done<Rows> {
     let engine = run.engine;
-    let domain = engine
-        .catalog
-        .spec
-        .domain
-        .as_ref()
-        .expect("compiled with a domain");
-    let sources = engine
-        .catalog
-        .predicate(&engine.catalog.spec.predicates[domain.sources].name)
-        .expect("a spec predicate");
+    let domain = domain(run);
+    let sources = domain.sources;
     let known = &engine.catalog.predicates[sources];
-    let terms = known
-        .columns
-        .iter()
-        .take_while(|sort| !matches!(sort, VSort::Value(_)))
-        .count();
+    let terms = known.terms();
     let last = (terms - 1) as u32;
     let mut layout = vec![last];
     layout.extend(0..last);
@@ -450,10 +419,9 @@ fn uses(run: &Run, walked: &Walked, rooted: &[(i32, i32)], work: &mut Work) -> D
     let mut data = Vec::new();
     for &(source, node) in rooted {
         let term = walked.lists.source_term(source);
-        let low = table.seek(0, table.len(), 0, term);
-        let high = table.seek(low, table.len(), 0, term.saturating_add(1));
-        work.steps(high - low + 1)?;
-        for row in low..high {
+        let rows = table.range(0, table.len(), 0, term);
+        work.steps(rows.len() + 1)?;
+        for row in rows {
             held.room(&mut data, terms + 1)?;
             data.extend((1..terms).map(|column| table.get(row, column)));
             data.extend([term, node as u32]);
@@ -507,7 +475,10 @@ pub fn answer(run: &Run, plan: &AnswerPlan, work: &mut Work) -> Done<Json> {
             slot,
             attach,
         } => explain(run, (packages, sources, *slot), attach, work),
-        AnswerPlan::Let { .. } => answer_plan(run, plan, work),
+        AnswerPlan::Let { slot, value, body } => {
+            run.bind(*slot, value, work)?;
+            answer(run, body, work)
+        }
     }
 }
 
@@ -659,28 +630,52 @@ fn unwrap_one(mut out: Vec<Json>) -> Json {
     }
 }
 
+/// The domain walk read from the sources' rows, each partition one answer source, and its
+/// relation to the packages' dependencies.
+struct Packaged {
+    walked: Walked,
+    relation: Relation,
+    listers: Arc<Listers>,
+    named: Vec<i32>,
+    sources: Arc<Rows>,
+}
+
+fn packaged(
+    run: &Run,
+    (packages, sources, within): (&RowsPlan, &RowsPlan, Option<&RowsPlan>),
+    work: &mut Work,
+) -> Done<Packaged> {
+    let partition = &sources.sorts[..sources.sorts.len() - 1];
+    let packages = run.rows(packages, work)?;
+    let sources = run.rows(sources, work)?;
+    let within = within.map(|within| run.rows(within, work)).transpose()?;
+    let walked = Walked::new(run, domain(run).walk, &sources, partition, work)?;
+    let (listers, named, targets) = listers(run, &packages, work)?;
+    let through = through(run, within.as_deref(), work)?;
+    let (relation, _holding) = walked.relation(run, &targets, through.as_ref(), work)?;
+    let relation = Arc::try_unwrap(relation).ok().expect("one holder");
+    Ok(Packaged {
+        walked,
+        relation,
+        listers,
+        named,
+        sources,
+    })
+}
+
 fn why(
     run: &Run,
     (packages, sources, within): (&RowsPlan, &RowsPlan, Option<&RowsPlan>),
     (k, total, by_source): (usize, bool, bool),
     work: &mut Work,
 ) -> Done<Json> {
-    let engine = run.engine;
-    let domain = engine
-        .catalog
-        .spec
-        .domain
-        .as_ref()
-        .expect("compiled with a domain");
-    let partition = sources.sorts[..sources.sorts.len() - 1].to_vec();
-    let packages = run.rows(packages, work)?;
-    let sources = run.rows(sources, work)?;
-    let within = within.map(|within| run.rows(within, work)).transpose()?;
-    let walked = Walked::new(run, domain.walk, &sources, &partition, work)?;
-    let (listers, named, targets) = listers(run, &packages, work)?;
-    let through = through(run, within.as_deref(), work)?;
-    let (relation, _holding) = walked.relation(run, &targets, through.as_ref(), work)?;
-    let relation = Arc::try_unwrap(relation).ok().expect("one holder");
+    let Packaged {
+        walked,
+        relation,
+        listers,
+        named,
+        ..
+    } = packaged(run, (packages, sources, within), work)?;
     let listing = relation.why(listers, named, (k, total, by_source), work)?;
     let mut items = WhyItems::new(Arc::new(listing), work)?;
     let mut out = Vec::new();
@@ -709,19 +704,12 @@ fn dropped(
     by_source: bool,
     work: &mut Work,
 ) -> Done<Json> {
-    let engine = run.engine;
-    let domain = engine
-        .catalog
-        .spec
-        .domain
-        .as_ref()
-        .expect("compiled with a domain");
-    let partition = sources.sorts[..sources.sorts.len() - 1].to_vec();
-    let packages = run.rows(packages, work)?;
-    let sources = run.rows(sources, work)?;
-    let walked = Walked::new(run, domain.walk, &sources, &partition, work)?;
-    let (_, named, targets) = listers(run, &packages, work)?;
-    let (relation, _holding) = walked.relation(run, &targets, None, work)?;
+    let Packaged {
+        walked,
+        relation,
+        named,
+        ..
+    } = packaged(run, (packages, sources, None), work)?;
     let found = relation.dropped(
         by_source,
         &named,
@@ -754,22 +742,10 @@ fn dropped(
 
 fn variants(run: &Run, workspaces: Option<&RowsPlan>, work: &mut Work) -> Done<Json> {
     let engine = run.engine;
-    let domain = engine
-        .catalog
-        .spec
-        .domain
-        .as_ref()
-        .expect("compiled with a domain");
-    let sources = engine
-        .catalog
-        .predicate(&engine.catalog.spec.predicates[domain.sources].name)
-        .expect("a spec predicate");
+    let domain = domain(run);
+    let sources = domain.sources;
     let known = &engine.catalog.predicates[sources];
-    let terms = known
-        .columns
-        .iter()
-        .take_while(|sort| !matches!(sort, VSort::Value(_)))
-        .count();
+    let terms = known.terms();
     let index = engine.index(sources, &[0, (terms - 1) as u32], &[], work)?;
     let table = Table::Rows(&index.data, index.width);
     let asked: Option<Vec<u32>> = workspaces
@@ -784,7 +760,7 @@ fn variants(run: &Run, workspaces: Option<&RowsPlan>, work: &mut Work) -> Done<J
     let mut row = 0;
     while row < table.len() {
         let workspace = table.get(row, 0);
-        let end = table.seek(row, table.len(), 0, workspace.saturating_add(1));
+        let end = table.range(row, table.len(), 0, workspace).end;
         let wanted = asked
             .as_ref()
             .is_none_or(|asked| asked.binary_search(&workspace).is_ok());
@@ -841,22 +817,10 @@ fn variants(run: &Run, workspaces: Option<&RowsPlan>, work: &mut Work) -> Done<J
 
 fn introduced_by_package(run: &Run, packages: &RowsPlan, work: &mut Work) -> Done<Json> {
     let engine = run.engine;
-    let domain = engine
-        .catalog
-        .spec
-        .domain
-        .as_ref()
-        .expect("compiled with a domain");
-    let sources = engine
-        .catalog
-        .predicate(&engine.catalog.spec.predicates[domain.sources].name)
-        .expect("a spec predicate");
+    let domain = domain(run);
+    let sources = domain.sources;
     let known = &engine.catalog.predicates[sources];
-    let terms = known
-        .columns
-        .iter()
-        .take_while(|sort| !matches!(sort, VSort::Value(_)))
-        .count();
+    let terms = known.terms();
     let mut sorts: Vec<VSort> = known.columns[..terms].to_vec();
     sorts.push(VSort::Dependency);
     let packages = run.rows(packages, work)?;
@@ -901,25 +865,19 @@ fn explain(
     attach: &[Attached],
     work: &mut Work,
 ) -> Done<Json> {
-    let engine = run.engine;
-    let domain = engine
-        .catalog
-        .spec
-        .domain
-        .as_ref()
-        .expect("compiled with a domain");
-    let partition = sources.sorts[..sources.sorts.len() - 1].to_vec();
-    let packages = run.rows(packages, work)?;
-    let sources = run.rows(sources, work)?;
-    run.keep(slot, Slot::Rows(sources.clone()));
-    let walked = Walked::new(run, domain.walk, &sources, &partition, work)?;
-    let (listers, named, targets) = listers(run, &packages, work)?;
-    let (relation, _holding) = walked.relation(run, &targets, None, work)?;
+    let Packaged {
+        walked,
+        relation,
+        listers,
+        named,
+        sources,
+    } = packaged(run, (packages, sources, None), work)?;
+    run.keep(slot, Slot::Rows(sources));
+    let width = walked.partition.len();
     let mut held = work.ticket();
     let mut matches: Vec<Matches> = Vec::new();
     for attached in attach {
         let rows = matched(run, &attached.plan, work)?;
-        let width = partition.len();
         let mut found: Matches = Vec::new();
         rows.each(work, &mut |row| {
             let Some(read) = walked.lists.source_position(row[width]) else {
@@ -927,7 +885,10 @@ fn explain(
             };
             let owner = match width {
                 0 => -1,
-                _ => walked.owner(&row[..width]).unwrap_or(-1),
+                _ => match walked.owner(&row[..width]) {
+                    Some(owner) => owner,
+                    None => return Ok(()),
+                },
             };
             let node = match attached.at_node {
                 true => row[width + 1] as i32,
@@ -952,8 +913,7 @@ fn explain(
         if explained.states.is_empty() {
             continue;
         }
-        let mut routes = explained.routes.clone();
-        routes.sort_unstable();
+        let routes = &explained.routes;
         let admitted =
             |read: i32, owner: i32| owner < 0 || routes.binary_search(&(read, owner)).is_ok();
         let mut states = Vec::new();
