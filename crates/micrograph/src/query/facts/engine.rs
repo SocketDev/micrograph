@@ -16,9 +16,11 @@ use crate::query::facts::plan::{Catalog, Compiled, Plan, VSort, compile};
 use crate::query::facts::space::Space;
 use crate::query::facts::spec::FactSpec;
 use crate::query::facts::stream::{FactAnswer, FactCursor};
-use crate::query::facts::walk::{FactWalk, WalkLists, WalkSorts};
+use crate::query::facts::walk::{FROM, FactWalk, WalkLists, WalkSorts};
+use crate::query::members::{IdentityHits, Reads, Unresolved};
 use crate::query::model::{Model, Reverses};
 use crate::query::node::Limits;
+use crate::query::relation::{Bounds, Reading, Within};
 use crate::util::bytes::{HeapBytes, arc_bytes};
 use crate::util::hybrid::{Chunk, Chunks, HybridSet};
 use crate::work::{Done, Meter, Rule, Ticket, Work, default_cache_limit, error, query_error};
@@ -35,6 +37,9 @@ pub struct FactEngine {
     models: Cache<usize, Arc<Model>>,
     reverses: Vec<Arc<Reverses>>,
     readings: Cache<(usize, i32), Arc<SourceReading>>,
+    walk_readings: Cache<ReadingKey, Arc<Reading>>,
+    unresolved: Cache<usize, Arc<Unresolved>>,
+    hits: Cache<usize, Arc<IdentityHits>>,
     chunks: Mutex<Chunks>,
     marks: Vec<u32>,
     ledger: Arc<Ledger>,
@@ -69,6 +74,9 @@ impl FactEngine {
             models: Cache::default(),
             reverses,
             readings: Cache::default(),
+            walk_readings: Cache::default(),
+            unresolved: Cache::default(),
+            hits: Cache::default(),
             chunks: Mutex::default(),
             marks: Vec::new(),
             ledger: Ledger::new(default_cache_limit(bytes), Memory::engine().clone()),
@@ -102,6 +110,9 @@ impl FactEngine {
                 .map(|_| Arc::default())
                 .collect();
             engine.readings = Cache::default();
+            engine.walk_readings = Cache::default();
+            engine.unresolved = Cache::default();
+            engine.hits = Cache::default();
         }
         Ok(engine)
     }
@@ -176,6 +187,9 @@ impl FactEngine {
                 reverses.evict(&victims);
             }
             self.readings.evict(&victims);
+            self.walk_readings.evict(&victims);
+            self.hits.evict(&victims);
+            self.unresolved.evict(&victims);
             self.walks.evict(&victims);
             self.indexes.evict(&victims);
             held.extend(
@@ -297,6 +311,94 @@ impl FactEngine {
                     set.heap_bytes() + set.chunks() * arc_bytes::<Chunk>() + flagged.heap_bytes();
                 Ok((Arc::new(SourceReading { set, flagged }), bytes))
             })
+    }
+
+    /// A walk's reading from some of its sources, built once while the cache keeps it:
+    /// narrowed to the states on paths to the targets, or also from them, or bounded by
+    /// `through`, whose nodes the key lists.
+    pub fn walk_reading(
+        &self,
+        model: &Model,
+        key: &ReadingKey,
+        through: Option<&HybridSet>,
+        work: &mut Work,
+    ) -> Done<Arc<Reading>> {
+        work.steps(key.sources.len())?;
+        let _keyed = work.take(key.heap_bytes())?;
+        self.walk_readings.get(work, key, |held, work| {
+            let (reading, holding) = match &key.narrowed {
+                Some((onward, targets)) => {
+                    let within = Within::new(model, targets, *onward, work)?;
+                    let read = within.sources(&key.sources, work)?;
+                    let bounds = Bounds {
+                        within: Some(&within),
+                        through: None,
+                    };
+                    Reading::read(model, FROM, &read, bounds, work)?
+                }
+                None => {
+                    let bounds = Bounds {
+                        within: None,
+                        through,
+                    };
+                    Reading::read(model, FROM, &key.sources, bounds, work)?
+                }
+            };
+            held.join(holding);
+            Ok(reading)
+        })
+    }
+
+    /// The walk's nodes and sources whose lists may not be all.
+    pub fn unresolved(&self, walk: usize, model: &Model, work: &mut Work) -> Done<Arc<Unresolved>> {
+        self.unresolved.get(work, &walk, |held, work| {
+            let (unresolved, holding) = Unresolved::load(model, work, &[])?;
+            held.join(holding);
+            Ok(unresolved)
+        })
+    }
+
+    /// What reading the walk reads, by source (§7).
+    pub fn reads(&self, walk: usize, work: &mut Work) -> Done<Reads> {
+        let model = Arc::new(self.model(walk, None, work)?);
+        let unresolved = self.unresolved(walk, &model, work)?;
+        let reaching = match unresolved.nodes.is_empty() {
+            true => None,
+            false => {
+                let hits = self.hits.get(work, &walk, |held, work| {
+                    let (hits, holding) = unresolved.hits(&model, work)?;
+                    held.join(holding);
+                    Ok(hits)
+                })?;
+                Some((model.identities(work)?, hits))
+            }
+        };
+        Ok(Reads {
+            model,
+            unresolved,
+            reaching,
+        })
+    }
+}
+
+/// A walk's reading as the engine keeps it: from its sources, narrowed to the paths to
+/// `targets` (or also from them, `onward`), or bounded to edges out of `through`.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct ReadingKey {
+    pub walk: usize,
+    pub sources: Vec<i32>,
+    pub narrowed: Option<(bool, Vec<i32>)>,
+    pub through: Option<Vec<u32>>,
+}
+
+impl HeapBytes for ReadingKey {
+    fn heap_bytes(&self) -> usize {
+        self.sources.heap_bytes()
+            + self
+                .narrowed
+                .as_ref()
+                .map_or(0, |(_, targets)| targets.heap_bytes())
+            + self.through.as_ref().map_or(0, HeapBytes::heap_bytes)
     }
 }
 

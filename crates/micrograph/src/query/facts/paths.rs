@@ -5,7 +5,7 @@ use rustc_hash::FxHashMap;
 use crate::query::counts::Count;
 use crate::query::encode::Writer;
 use crate::query::facts::answer::count_by;
-use crate::query::facts::engine::FactEngine;
+use crate::query::facts::engine::{FactEngine, ReadingKey};
 use crate::query::facts::eval::{PathsValue, Run, Slot};
 use crate::query::facts::index::Table;
 use crate::query::facts::join::matched;
@@ -39,6 +39,7 @@ fn domain(engine: &FactEngine) -> &SpecDomain {
 /// A walk read from the sources of some rows: each source, or each partition of them, an
 /// answer's source.
 struct Walked {
+    walk: usize,
     model: Model,
     lists: Arc<WalkLists>,
     from: VSort,
@@ -99,6 +100,7 @@ impl Walked {
             }
         };
         Ok(Walked {
+            walk,
             model,
             from: engine.catalog.walks[walk].from.clone(),
             lists,
@@ -189,36 +191,88 @@ impl Walked {
         writer.list(&nodes, |writer, node| writer.number(node))
     }
 
+    /// The relation of the walk read from the sources to `targets`: of the paths toward
+    /// them, also those on from them (`Around`), or every state (`Whole`). Reads its caveat
+    /// into the run unless `caveat` is false, where the run has read it already.
     fn relation(
         &self,
         run: &Run,
         targets: &[i32],
         within: Option<&HybridSet>,
+        (span, caveat): (Span, bool),
         work: &mut Work,
     ) -> Done<Relation> {
-        let bounds = Bounds {
-            within: None,
-            through: within,
+        let engine = run.engine;
+        if !self.partition.is_empty() {
+            let bounds = Bounds {
+                within: None,
+                through: within,
+            };
+            let (reading, holding) = Reading::read(&self.model, FROM, &self.sources, bounds, work)?;
+            let mut relation = self.build(run, Arc::new(reading), targets, within, work)?;
+            relation.hold(holding);
+            return Ok(relation);
+        }
+        let mut key = ReadingKey {
+            walk: self.walk,
+            sources: self.sources.clone(),
+            narrowed: None,
+            through: within.map(|within| within.iter().collect()),
         };
-        let (reading, holding) = Reading::read(&self.model, FROM, &self.sources, bounds, work)?;
-        let mut held = work.ticket();
-        let (nodes, sources) = self.model.flagged(&mut held, work)?;
-        let mut unresolved: Vec<i32> = match within {
-            Some(within) => nodes
-                .into_iter()
+        if within.is_some() || span == Span::Whole {
+            let reading = engine.walk_reading(&self.model, &key, within, work)?;
+            return self.build(run, reading, targets, within, work);
+        }
+        key.narrowed = Some((span == Span::Around, targets.to_vec()));
+        let reading = engine.walk_reading(&self.model, &key, None, work)?;
+        let asked = (Arc::new(key.sources), self.walk);
+        let relation = Relation::narrowed(reading, targets, asked, work)?;
+        if caveat {
+            let reads = engine.reads(self.walk, work)?;
+            let (read, _held) = reads.caveat(&self.sources, work)?;
+            for position in read {
+                run.read(&self.lists, position)?;
+            }
+        }
+        Ok(relation)
+    }
+
+    fn build(
+        &self,
+        run: &Run,
+        reading: Arc<Reading>,
+        targets: &[i32],
+        within: Option<&HybridSet>,
+        work: &mut Work,
+    ) -> Done<Relation> {
+        let unresolved = run.engine.unresolved(self.walk, &self.model, work)?;
+        let mut read: Vec<i32> = match within {
+            Some(within) => unresolved
+                .nodes
+                .iter()
+                .copied()
                 .filter(|&node| within.contains(node as u32))
                 .collect(),
-            None => nodes,
+            None => unresolved.nodes.clone(),
         };
-        unresolved.extend(sources);
-        unresolved.sort_unstable();
-        let mut relation = Relation::build(Arc::new(reading), targets, &unresolved, work)?;
-        relation.hold(holding);
+        let _read = work.take(read.heap_bytes())?;
+        read.extend_from_slice(&unresolved.sources);
+        read.sort_unstable();
+        let relation = Relation::build(reading, targets, &read, work)?;
         for position in relation.caveat() {
             run.read(&self.lists, position)?;
         }
         Ok(relation)
     }
+}
+
+/// What of a walk's reading a relation keeps: the paths toward its targets, also those on
+/// from them, or every state.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Span {
+    Whole,
+    Toward,
+    Around,
 }
 
 fn nodes_of(rows: &Rows, work: &mut Work) -> Done<(Vec<i32>, Ticket)> {
@@ -286,7 +340,7 @@ pub fn sources(run: &Run, paths: &PathsValue, work: &mut Work) -> Done<Rows> {
     let walked = Walked::new(run, paths.walk, &paths.sources, &paths.partition, work)?;
     let (targets, _held) = nodes_of(&paths.targets, work)?;
     let within = through(run, paths.within.as_deref(), work)?;
-    let relation = walked.relation(run, &targets, within.as_ref(), work)?;
+    let relation = walked.relation(run, &targets, within.as_ref(), (Span::Toward, true), work)?;
     let width = paths.partition.len().max(1);
     let mut held = work.ticket();
     let mut data = Vec::new();
@@ -333,7 +387,11 @@ pub fn reach(
                 run.read(&lists, position)?;
             }
         }
-        let relation = walked.relation(run, &targets, None, work)?;
+        let span = match dependents {
+            true => (Span::Toward, false),
+            false => (Span::Around, true),
+        };
+        let relation = walked.relation(run, &targets, None, span, work)?;
         let depth = depth.map(f64::from);
         let (near, _held) = match dependents {
             true => relation.within(depth, through.as_ref(), work)?,
@@ -395,7 +453,7 @@ fn introductions(
     let lists = engine.walk_lists(domain.walk, work)?;
     let every = every_source(&lists, work)?;
     let walked = Walked::new(run, domain.walk, &every, &[], work)?;
-    let relation = walked.relation(run, &targets, None, work)?;
+    let relation = walked.relation(run, &targets, None, (Span::Toward, true), work)?;
     Ok((walked, relation, listers, named))
 }
 
@@ -512,7 +570,8 @@ fn select(
     )?);
     let (targets, _held) = nodes_of(&paths.targets, work)?;
     let within = through(run, paths.within.as_deref(), work)?;
-    let relation = Arc::new(walked.relation(run, &targets, within.as_ref(), work)?);
+    let span = (Span::Toward, true);
+    let relation = Arc::new(walked.relation(run, &targets, within.as_ref(), span, work)?);
     Ok(match selector {
         Selector::Count => listed("count", walked, relation.counts(work)?, write_count, work)?,
         Selector::Depth { by_source } => listed(
@@ -537,8 +596,12 @@ fn select(
             Indexed::boxed("all", (walked, placed), len, write_all, held)
         }
         Selector::Reaches => {
+            let reads = match relation.narrowed_walk() {
+                Some(walk) => Some(run.engine.reads(walk, work)?),
+                None => None,
+            };
             let split = |caveat| split(&walked, caveat);
-            let (reaches, held) = relation.reaches(work, None, split)?.into_parts();
+            let (reaches, held) = relation.reaches(work, reads.as_ref(), split)?.into_parts();
             let len = reaches.len();
             Indexed::boxed("reaches", (walked, reaches), len, write_reach, held)
         }
@@ -819,6 +882,7 @@ struct Packaged {
 fn packaged(
     run: &Run,
     (packages, sources, within): (&RowsPlan, &RowsPlan, Option<&RowsPlan>),
+    span: Span,
     work: &mut Work,
 ) -> Done<Packaged> {
     let partition = &sources.sorts[..sources.sorts.len() - 1];
@@ -828,7 +892,7 @@ fn packaged(
     let walked = Walked::new(run, domain(run.engine).walk, &sources, partition, work)?;
     let (listers, named, targets) = listers(run, &packages, work)?;
     let through = through(run, within.as_deref(), work)?;
-    let relation = walked.relation(run, &targets, through.as_ref(), work)?;
+    let relation = walked.relation(run, &targets, through.as_ref(), (span, true), work)?;
     Ok(Packaged {
         walked,
         relation,
@@ -850,7 +914,7 @@ fn why(
         listers,
         named,
         ..
-    } = packaged(run, (packages, sources, within), work)?;
+    } = packaged(run, (packages, sources, within), Span::Toward, work)?;
     let listing = relation.why(listers, named, (k, total, by_source), work)?;
     Ok(Box::new(Lazy {
         sort: "why",
@@ -871,7 +935,7 @@ fn dropped(
         relation,
         named,
         ..
-    } = packaged(run, (packages, sources, None), work)?;
+    } = packaged(run, (packages, sources, None), Span::Whole, work)?;
     let (found, held) = relation
         .dropped(
             by_source,
@@ -1290,7 +1354,7 @@ fn explain(
         listers,
         named,
         sources,
-    } = packaged(run, (packages, sources, None), work)?;
+    } = packaged(run, (packages, sources, None), Span::Toward, work)?;
     run.keep(slot, Slot::Rows(sources));
     let width = walked.partition.len();
     let mut held = work.ticket();
