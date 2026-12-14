@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::facts::{Document, PredicateId, Relation};
+use crate::facts::{Document, Place, PredicateId, Relation};
 use crate::spec::{Owner, Rewrite, Walk, WalkFlag};
 use crate::util::bytes::HeapBytes;
 use crate::util::lists::Lists;
@@ -142,10 +142,15 @@ impl WalkLists {
         let mut flagged = vec![0u64; size.div_ceil(64)];
         let mut incomplete = vec![0u64; size.div_ceil(64)];
         for &(predicate, is_incomplete) in flags {
-            for graph in document.graphs() {
-                let Some(relation) = graph.relation(predicate) else {
-                    continue;
-                };
+            let relations: Vec<Relation> = match document.predicates()[predicate as usize].place {
+                Place::Define => vec![document.define(predicate)],
+                Place::Graph => document
+                    .graphs()
+                    .iter()
+                    .filter_map(|graph| graph.relation(predicate))
+                    .collect(),
+            };
+            for relation in relations {
                 if relation.is_empty() {
                     continue;
                 }

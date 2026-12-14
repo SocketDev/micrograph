@@ -12,7 +12,9 @@
     { "name": "dependsOn", "key": "d", "columns": ["dependency", "dependency"], "roles": ["parent", "child"] },
     { "name": "name", "key": "n", "columns": ["group", "word"], "roles": ["group", "name"] },
     { "name": "direct", "key": "i", "columns": ["group", "dependency"] },
-    { "name": "replaced", "key": "r", "columns": ["group", "dependency", "dependency"], "roles": ["group", "from", "to"] }
+    { "name": "replaced", "key": "r", "columns": ["group", "dependency", "dependency"], "roles": ["group", "from", "to"] },
+    { "name": "unresolved", "key": "u", "columns": [["dependency", "group"]], "roles": ["node"] },
+    { "name": "incomplete", "key": "c", "columns": [["dependency", "group"]], "roles": ["node"] }
   ],
   "state": [
     { "name": "tool", "key": "t", "columns": ["word"], "roles": ["tool"] },
@@ -23,8 +25,6 @@
     { "name": "memberPackage", "key": "p", "columns": ["workspace", "word", "word"], "roles": ["workspace", "key", "package"] },
     { "name": "group", "key": "g", "columns": ["workspace", "word", "group"], "roles": ["workspace", "key", "group"] },
     { "name": "unreached", "key": "e", "columns": ["workspace", "dependency"] },
-    { "name": "unresolved", "key": "u", "columns": [["dependency", "group"]], "roles": ["node"] },
-    { "name": "incomplete", "key": "i", "columns": [["dependency", "group"]], "roles": ["node"] },
     { "name": "producer", "columns": [{ "ref": "generatedBy" }] },
     { "name": "environment", "columns": ["workspace", { "type": "map", "values": { "type": "string" } }] },
     { "name": "definedAt", "columns": ["workspace", "word", { "ref": "location" }], "roles": ["workspace", "key", "value"] },

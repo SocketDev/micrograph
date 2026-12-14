@@ -155,6 +155,18 @@ impl Catalog {
                     .map(|column| spec_sort(&spec, column))
                     .collect::<Done<Vec<VSort>>>()?,
             };
+            if id.is_some_and(|id| {
+                (document.predicates()[id as usize].place == crate::facts::Place::Define)
+                    != predicate.define
+            }) {
+                return query_error(
+                    Rule::Spec,
+                    format!(
+                        "The document states {} where the spec does not",
+                        predicate.name
+                    ),
+                );
+            }
             if columns.len() != predicate.roles.len() {
                 return query_error(
                     Rule::Spec,

@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use serde_json::{Value as Json, json};
 
+use crate::facts::predicates::{INCOMPLETE, UNRESOLVED};
 use crate::facts::{BNode, Builder, Document, Term};
 use crate::query::engine::Params;
 use crate::query::facts::ast::Query;
@@ -24,6 +25,12 @@ pub fn example() -> Document {
 
 /// The example and where its nodes, staged in the order §10 lists them, were numbered.
 pub fn example_numbered() -> (Document, Vec<u32>) {
+    example_of(false)
+}
+
+/// With `open`, the example also states failureaccess 1.0.1 unresolved and the first
+/// guava incomplete.
+fn example_of(open: bool) -> (Document, Vec<u32>) {
     let mut work = unmetered();
     let mut builder = Builder::new(&mut work);
     let predicate = |builder: &Builder, name: &str| builder.predicate(name).expect("a predicate");
@@ -90,6 +97,14 @@ pub fn example_numbered() -> (Document, Vec<u32>) {
             ],
         )
         .expect("a fact");
+    if open {
+        builder
+            .define(UNRESOLVED, &[node(dependencies[0])])
+            .expect("a fact");
+        builder
+            .define(INCOMPLETE, &[node(dependencies[2])])
+            .expect("a fact");
+    }
     let words: Vec<(&str, Term)> = [
         "maven",
         "pom.xml",
@@ -164,7 +179,12 @@ pub fn example_numbered() -> (Document, Vec<u32>) {
         graph.state(predicate, &terms).expect("a fact");
     }
     let (document, numbering) = builder.finish_numbered(&mut work).expect("a document");
-    (document, numbering.nodes)
+    let nodes = numbering
+        .nodes
+        .into_iter()
+        .map(|node| node.expect("every staged node is named"))
+        .collect();
+    (document, nodes)
 }
 
 pub fn engine_of(document: Document) -> FactEngine {
@@ -357,4 +377,22 @@ fn answers_the_example_queries() {
             "attributions": attributions,
         }])
     );
+}
+
+#[test]
+fn reports_the_open_lists_a_run_reads() {
+    let (document, nodes) = example_of(true);
+    let engine = engine_of(document);
+    let query = json!({
+        "op": "match",
+        "patterns": [{"walk": "group", "source": "?grp", "node": "?d"}],
+        "select": ["?grp", "?d"],
+    });
+    let query = Query::parse(&query.to_string()).expect("a query");
+    let compiled = engine.compile(&query, LIMITS).expect("compiled");
+    let answer = engine
+        .run(&compiled, &Params::default(), &mut unmetered())
+        .expect("an answer");
+    assert_eq!(answer.unresolved, [nodes[0]]);
+    assert_eq!(answer.incomplete, [nodes[2]]);
 }
