@@ -3,8 +3,8 @@ use std::sync::{Arc, LazyLock};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::facts::Sort;
 use crate::facts::predicates::built_ins;
+use crate::facts::{Document, Sort};
 use crate::overlay::ordered::Json;
 use crate::overlay::types::{Type, TypeError, ValueType, fail, value_type};
 use crate::util::i_json::i_json_text;
@@ -157,6 +157,29 @@ static MICRO_SBOM: LazyLock<Arc<FactSpec>> = LazyLock::new(|| {
 impl FactSpec {
     pub fn micro_sbom() -> Arc<FactSpec> {
         MICRO_SBOM.clone()
+    }
+
+    /// This spec with the predicates `document`'s host declares.
+    pub fn declaring_from(&self, document: &Document) -> Done<FactSpec> {
+        let mut spec = self.clone();
+        let declared = document.predicates().iter();
+        for predicate in declared.filter(|predicate| !predicate.built_in) {
+            if spec.predicate(&predicate.name).is_some() {
+                return refused(format!(
+                    "The document declares {} beside another predicate of that name; give the engine the predicates to read",
+                    predicate.name
+                ));
+            }
+            let columns = predicate
+                .columns
+                .iter()
+                .map(|sort| spec.column_of(sort))
+                .collect();
+            let compiled =
+                spec.predicate_of_columns(predicate.name.to_string(), columns, None, false)?;
+            spec.predicates.push(compiled);
+        }
+        Ok(spec)
     }
 
     /// This spec with a host's predicates, in the writer's declaration form: `[name, entry]`

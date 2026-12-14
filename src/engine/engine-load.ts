@@ -34,6 +34,8 @@ function isGraphQueryNative(value: unknown): value is GraphQueryNative {
     typeof value.composeFactDocuments === 'function' &&
     'factEngineOf' in value &&
     typeof value.factEngineOf === 'function' &&
+    'factFormBreaks' in value &&
+    typeof value.factFormBreaks === 'function' &&
     'NativeLockfileWriter' in value &&
     typeof value.NativeLockfileWriter === 'function' &&
     'singleMemberGraphOf' in value &&
